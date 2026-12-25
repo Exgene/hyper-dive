@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlparse
 import lab
 from gi.repository import GLib
 from lab import hands, hypr, observe, shot  # first: it sends all input to the private desktop
+from hyperdive import picture
 from hyperdive.agent import Agent, Eyes, Talk
 from hyperdive.config import without_keys
 from hyperdive.providers import load_providers
@@ -234,7 +235,9 @@ async def act(goal: str, planner: Planner, judge: Judge, *, eyes: Eyes | None = 
         return "you decide"
 
     def emit(kind: str, text: str) -> None:
-        if kind not in ("time", "target"):
+        if kind == "target" and run.actions:
+            run.actions[-1] += f" at {text}"
+        elif kind != "time":
             run.actions.append(f"{kind} {text}")
         if kind == "act" and on_act:
             on_act(text)
@@ -251,12 +254,23 @@ async def act(goal: str, planner: Planner, judge: Judge, *, eyes: Eyes | None = 
     return run
 
 
-async def live(goal: str, *, approve: Approve = careful, steps: int = 12, seconds: float = 45) -> Run:
+@dataclass
+class Camera:
+    """Counts the pictures that are taken, and of what."""
+    of: list[str] = field(default_factory=list)
+
+    def take(self, window: Window) -> bytes | None:
+        self.of.append(f"{window.app}: {window.title}"[:60])
+        return picture.take(window)
+
+
+async def live(goal: str, *, approve: Approve = careful, steps: int = 12, seconds: float = 45,
+               camera: Camera | None = None, pictures: bool = True) -> Run:
     """Real models. One goal at a time across all labs, because of the rate limit."""
     ai = models()
     with open(os.environ["LAB"] + "/model.lock", "w") as lock:
         await asyncio.to_thread(fcntl.flock, lock, fcntl.LOCK_EX)
-        return await act(goal, ai.planner, ai.judge, eyes=Eyes(ai.vision) if ai.vision else None,
+        return await act(goal, ai.planner, ai.judge, eyes=Eyes(ai.vision, take=(camera or Camera()).take) if ai.vision and pictures else None,
                          approve=approve, steps=steps, seconds=seconds)
 
 
@@ -305,9 +319,11 @@ class Trusting:
 
 
 async def scripted(steps: list[str], *, goal: str = "do what I said", during: Callable[[], None] | None = None,
-                   approve: Approve = careful, seconds: float = 15, on_act: Callable[[str], None] | None = None) -> Run:
+                   approve: Approve = careful, seconds: float = 15, on_act: Callable[[str], None] | None = None,
+                   camera: Camera | None = None) -> Run:
+    """With a camera, pictures are possible and the same script answers them."""
     script = Script(steps)
-    return await act(goal, script, Trusting(during), see=script.see, approve=approve, steps=len(steps) + 1,
+    return await act(goal, script, Trusting(during), see=script.see, eyes=Eyes(script, take=camera.take) if camera else None, approve=approve, steps=len(steps) + 1,
                      seconds=seconds, on_act=on_act)
 
 
