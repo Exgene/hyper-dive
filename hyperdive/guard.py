@@ -354,7 +354,7 @@ def places(screen: Screen, goal: str) -> tuple[str, str]:
 
 # What cannot be brought back, for those who chose to approve everything else automatically.
 _LOST = re.compile(
-    r"\b(delete|erase|wipe|shred|discard|overwrite|format|deactivate|drop (database|table)|empty (the )?(trash|bin)|move to (trash|bin)"
+    r"\b(delete|erase|wipe|shred|discard|overwrite|format|deactivate|terminate|drop (database|table)|empty (the )?(trash|bin)|move to (trash|bin)"
     r"|force push|factory reset|reset (device|all|everything)|(clear|erase) (history|browsing data|all data)"
     r"|pay|buy|purchase|transfer|donate|order now|place (your |the )?order|proceed to (pay|payment)"
     r"|(delete|pay|payment|reset|transfer) (karo|kare|karen|karein|kariye|kar do)|mitao|mita do|hatao|hata do|kharido|kharid lo)\b")
@@ -381,7 +381,7 @@ def _pressed(cmd: Command, screen: Screen) -> Element | None:
     """The control that this presses, also with the keyboard."""
     if cmd.verb in CLICKS | {"set"}:
         return screen.element(cmd.arg.split()[0])
-    if cmd.verb == "key" and cmd.arg.lower() in {"enter", "return", "space"}:
+    if cmd.verb == "key" and cmd.arg.lower() in {"enter", "return", "space", "ctrl+m", "ctrl+j"}:
         return next((e for e in screen.elements if "focused" in e.states and e.role not in FIELDS | {"terminal", "password text"}), None)
     return None
 
@@ -402,9 +402,7 @@ async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Seque
     if cmd.verb == "run":
         return not SAFE_SHELL.fullmatch(cmd.arg.strip())
     if is_terminal(screen.active) or any(e.role == "terminal" for e in screen.elements):
-        typed = "".join(c.arg for c in (*before, cmd) if c.verb == "type").strip()
-        safe = cmd.verb == "type" or cmd.verb == "key" and cmd.arg.lower() in {"enter", "return"}
-        return not (safe and SAFE_SHELL.fullmatch(typed))
+        return True  # what the line already holds, and what it will be when Enter comes, cannot be known here
     if cmd.verb == "key" and frozenset(key_names(cmd.arg)) in LOST_KEYS:
         return True
     target, text = _pressed(cmd, screen), _around(screen)

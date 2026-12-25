@@ -483,3 +483,11 @@ async def test_with_the_judge_down_a_second_thing_is_not_closed_without_asking()
                                          elements=[Element(1, "button", "Close", 10, 20)]))
     await a.run("close this tab")
     assert len(h.log) == 1 and len(a.asked) == 1
+
+
+async def test_nothing_is_typed_into_a_terminal_without_asking():
+    """Two harmless looking halves once made up a command that nobody had approved."""
+    h, f = Hands(), Fake("type cd /tmp/x\nkey enter\ntype ./setup.sh\nkey enter\nlook", "done ok")
+    a = still(f, h, lambda: screen("com.mitchellh.ghostty"), yes=False, auto=True)
+    await a.run("g")
+    assert h.log == [] and a.asked
