@@ -11,7 +11,7 @@ from . import guard, hypr, picture
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands
 from .media import Playing
-from .outcome import MET, WRITABLE, Kind, Outcome, Review, Senses, answered, find_again, flipped, holds, new_playback, only_focus, only_selected, pictured, review, same_control, typed, window_done
+from .outcome import MET, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, find_again, flipped, holds, new_playback, only_focus, only_selected, pictured, review, same_control, typed, window_done
 from .screen import Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -101,6 +101,7 @@ class Eyes:
     planner: Planner
     take: Callable[[Window], bytes | None] = picture.take
     show: Callable[[Window], bytes | None] | None = None  # the same, for a picture the model gets to see
+    aim: Planner | None = None  # asked before each tap whether that place shows the control that was named
     fps: int = 30         # of the live view, while pictures are used
     pixels: bool = False  # the model counts in pixels of the picture, not 0 to 1000
 
@@ -129,6 +130,7 @@ class Draft:
         self.goal, self.created = goal, time.monotonic()
         self.screen: Screen | None = None
         self.checker: guard.Checker | None = None
+        self.aims: dict[int, asyncio.Task[bool]] = {}  # whether each place in the picture shows what it was called
         self.items: asyncio.Queue[Planned | Exception | None] = asyncio.Queue()
         self.checks: list[asyncio.Task] = []
         self.task = asyncio.create_task(self._produce(planner, judge, see, list(history)))
@@ -197,7 +199,12 @@ class Draft:
         if not (place := picture.to_desktop(window, float(x) / side, float(y) / side)):
             raise CommandError("tap is outside the window")
         spotted = self.screen.spot(*place, name)
+        if self.eyes.aim:
+            self.aims[spotted.id] = asyncio.create_task(self._aim(self.eyes.aim, name, float(x) / side, float(y) / side))
         return Command("click", str(spotted.id))
+
+    async def _aim(self, planner: Planner, name: str, across: float, down: float) -> bool:
+        return await aimed(planner, name, await asyncio.to_thread(picture.marked, self.image, across, down))
 
     def _add(self, commands: list[Command]) -> None:
         for command in commands:
@@ -218,7 +225,7 @@ class Draft:
         return same_words(goal, self.goal) and time.monotonic() - self.created < self.MAX_AGE
 
     def cancel(self) -> None:
-        for task in (self.task, *self.checks, *([self.photo] if self.photo else [])):
+        for task in (self.task, *self.checks, *self.aims.values(), *([self.photo] if self.photo else [])):
             task.cancel()
         if self.checker:
             self.checker.cancel()
@@ -245,13 +252,19 @@ def _label(cmd: Command, screen: Screen, target: Element | None, tabs: Sequence[
     return str(cmd)
 
 
+def _in_page(screen: Screen, e: Element) -> bool:
+    return any(p.holds((e.x, e.y)) for p in screen.pages)
+
+
+def keyboard_in_page(screen: Screen) -> bool:
+    return any("focused" in e.states and _in_page(screen, e) for e in screen.elements)
+
+
 def page_entry(screen: Screen) -> Element | None:
     """What to give the keyboard, so that the page gets a key and not the address bar. None if there is no need."""
-    def inside(e: Element) -> bool:
-        return any(p.holds((e.x, e.y)) for p in screen.pages)
-    if any("focused" in e.states and inside(e) for e in screen.elements):
+    if keyboard_in_page(screen):
         return None
-    return next((e for e in screen.elements if e.node and inside(e) and e.role not in WRITABLE and not e.offscreen
+    return next((e for e in screen.elements if e.node and _in_page(screen, e) and e.role not in WRITABLE and not e.offscreen
                  and "disabled" not in e.states), None)
 
 
@@ -541,6 +554,9 @@ class Agent:
         if cmd.verb in TO_FRONT and not self._in_front(screen):
             self._record(label, "skipped", "skipped, a different window came to the front")
             return "look"
+        if target and target.id in draft.aims and not await draft.aims[target.id]:
+            self._record(label, "skipped", "not pressed: that place in the picture does not seem to be this control")
+            return "look"
         if target:
             self.now = await asyncio.to_thread(self.senses.see)
             target, gone = find_again(target, self.now, screen)
@@ -669,9 +685,16 @@ class Agent:
             case "set":
                 return await self._slide(label, screen, target, float(cmd.arg.split()[1]))
             case "scroll" if cmd.arg in {"top", "bottom"}:
-                if way := page_entry(before):
-                    await asyncio.to_thread(h.keyboard_to, way)
-                await asyncio.to_thread(h.key, "ctrl+home" if cmd.arg == "top" else "ctrl+end")
+                way = page_entry(before)
+                if way or not before.pages or keyboard_in_page(before):
+                    if way:
+                        await asyncio.to_thread(h.keyboard_to, way)
+                    await asyncio.to_thread(h.key, "ctrl+home" if cmd.arg == "top" else "ctrl+end")
+                else:  # only text, so nothing can take the keyboard from the address bar
+                    x, y = (round(v) for v in before.pages[0].middle)
+                    await asyncio.to_thread(h.point, x, y)
+                    for _ in range(15):
+                        await asyncio.to_thread(h.scroll, "up" if cmd.arg == "top" else "down", 20)
             case "scroll":
                 height = screen.active.height if screen.active else 0
                 await asyncio.to_thread(h.scroll, cmd.arg, min(12, max(3, round(0.8 * height / NOTCH))))
@@ -687,7 +710,7 @@ class Agent:
                 again = name != cmd.arg or self.opened.get(name) is screen
                 self.opened[name] = screen
                 opened = await asyncio.to_thread(h.open, name, again)
-                self.now = await asyncio.to_thread(self.senses.see)
+                await self._controls()
                 if opened is None:
                     return self._record(label, "confirmed", "done")
                 title = guard.clean(opened.window.title) or guard.clean(opened.window.app)
@@ -734,6 +757,15 @@ class Agent:
         if cmd.verb in CLICKS | {"key"} and tabs and (told := await self._tab_news(tabs)):
             return self._record(label, "changed", told)
         return self._record(label, "unchanged", "nothing changed")
+
+    async def _controls(self) -> None:
+        """An app that has just started lists its controls a moment after its window is there."""
+        end = time.monotonic() + self.CONTENT
+        self.now = await asyncio.to_thread(self.senses.see)
+        while not self.now.elements and not self.now.blocked and not self.hands.dry and time.monotonic() < end \
+                and self.now.active and not guard.is_terminal(self.now.active):
+            await asyncio.sleep(self.LOOK_AGAIN)
+            self.now = await asyncio.to_thread(self.senses.see)
 
     async def _tab_news(self, before: Sequence[Tab]) -> str:
         """A browser may show a tab long before the page in it."""

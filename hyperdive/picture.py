@@ -60,7 +60,30 @@ def to_picture(window: Window, x: int, y: int) -> tuple[float, float]:
 SPOT, DIFFERENT = 28, 14  # pixels around a point; mean difference of brightness, of 255. JPEG alone makes about 2
 BESIDE, TILE = 160, 40    # a label can be much wider than the spot; it is compared in tiles, so a word is not lost in them
 FAINT, FEW = 40, 10       # an unchanged picture has no pixel that differs by more; one more letter changes about 40
+AROUND, ZOOM = (100, 46), 4  # of a point, in the picture; and how much larger it is shown
 CARET = 3                 # a text cursor is not wider
+
+
+def marked(data: bytes, across: float, down: float) -> bytes | None:
+    """The part around a point, larger, with a red square around the point: to ask what is there."""
+    from gi.repository import GdkPixbuf, GLib
+    try:
+        image = _open(data)
+        wide, high = image.get_width(), image.get_height()
+        x, y = int(across * wide), int(down * high)
+        part = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 2 * AROUND[0], 2 * AROUND[1])
+        part.fill(0x808080ff)
+        left, top = max(0, x - AROUND[0]), max(0, y - AROUND[1])
+        width, height = min(wide, x + AROUND[0]) - left, min(high, y + AROUND[1]) - top
+        image.copy_area(left, top, width, height, part, left - x + AROUND[0], top - y + AROUND[1])
+        part = part.scale_simple(2 * AROUND[0] * ZOOM, 2 * AROUND[1] * ZOOM, GdkPixbuf.InterpType.BILINEAR)
+        middle, arm, thick = (AROUND[0] * ZOOM, AROUND[1] * ZOOM), 34, 3
+        for box in ((-arm, -arm, 2 * arm, thick), (-arm, arm - thick, 2 * arm, thick), (-arm, -arm, thick, 2 * arm), (arm - thick, -arm, thick, 2 * arm)):
+            part.new_subpixbuf(middle[0] + box[0], middle[1] + box[1], box[2], box[3]).fill(0xff0000ff)
+        ok, made = part.save_to_bufferv("jpeg", ["quality"], ["85"])
+    except (GLib.Error, TypeError, AttributeError):
+        return None
+    return bytes(made) if ok else None
 
 
 def _open(data: bytes) -> GdkPixbuf.Pixbuf:
