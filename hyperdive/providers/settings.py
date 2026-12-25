@@ -1,0 +1,68 @@
+"""Which AI services to use. Every role is chosen on its own, from the environment.
+
+Each value is provider:model, or provider:model@effort to set reasoning effort
+(none, minimal, low, medium, high, max). The model may be left out where a default exists.
+
+HYPERDIVE_PLANNERS     models that choose actions, separated by commas. Several race and the
+                       first valid answer wins. Default sarvam:qwen38-27b,sarvam:gemma4
+HYPERDIVE_JUDGE        safety checks. Default sarvam (Prism). Any chat model works too.
+HYPERDIVE_TRANSCRIBER  speech to text. Default sarvam
+HYPERDIVE_SPEAKER      spoken replies. Default sarvam
+HYPERDIVE_SPEAK        0 turns spoken replies off
+HYPERDIVE_TTS_MODEL    voice model used when HYPERDIVE_SPEAKER names none
+HYPERDIVE_VISION       finds controls in a picture of the screen. Off unless set.
+
+Providers and their keys (a key is only needed if a role uses that provider):
+  sarvam      SARVAM_API_KEY      every role
+  openai      OPENAI_API_KEY      planner, judge, speaker, vision
+  groq        GROQ_API_KEY        same
+  openrouter  OPENROUTER_API_KEY  same
+  ollama      no key              same
+
+Any other OpenAI-compatible service NAME needs only settings; the first two also override
+the services above, except sarvam:
+  HYPERDIVE_<NAME>_URL      base address, for example http://localhost:8000/v1
+  HYPERDIVE_<NAME>_KEY_ENV  name of the variable that holds its key, if it needs one
+  HYPERDIVE_<NAME>_VOICE    voice for spoken replies. Default alloy
+
+Example: HYPERDIVE_PLANNERS=groq:some-model,ollama:qwen3:8b HYPERDIVE_JUDGE=ollama:qwen3:8b
+"""
+from __future__ import annotations
+
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from ..types import ProviderError
+from .registry import Choice, Env
+
+# Fastest pair measured: Qwen usually wins, Gemma covers its occasional long stalls.
+DEFAULT_PLANNERS = "sarvam:qwen38-27b,sarvam:gemma4"
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    planners: tuple[Choice, ...] = Field(min_length=1)
+    judge: Choice
+    transcriber: Choice
+    speaker: Choice
+    vision: Choice | None = None
+    speak: bool = True
+
+    @classmethod
+    def from_env(cls, env: Env) -> Self:
+        def value(name: str, default: str = "") -> str:
+            return env.get(f"HYPERDIVE_{name}", "").strip() or default  # empty counts as unset
+        vision = value("VISION")
+        try:
+            return cls.model_validate({
+                "planners": tuple(Choice.parse(s) for s in value("PLANNERS", DEFAULT_PLANNERS).split(",")
+                                  if s.strip()),
+                "judge": Choice.parse(value("JUDGE", "sarvam")),
+                "transcriber": Choice.parse(value("TRANSCRIBER", "sarvam")),
+                "speaker": Choice.parse(value("SPEAKER", "sarvam")),
+                "vision": Choice.parse(vision) if vision else None,
+                "speak": value("SPEAK", "1")})
+        except ValidationError as e:
+            problems = "; ".join(f"HYPERDIVE_{str(p['loc'][0]).upper()}: {p['msg']}" for p in e.errors())
+            raise ProviderError(f"bad settings: {problems}") from None
