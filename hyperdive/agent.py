@@ -628,7 +628,7 @@ class Agent:
         # What follows was planned for a click or a text that arrived.
         # A field shows nothing when it is clicked; whether it was is seen when text is typed.
         waits = cmd.verb in {"double", "right", "type", "set"} or cmd.verb == "click" and target.role not in WRITABLE
-        return "look" if outcome.kind == "unchanged" and waits else "next"
+        return "look" if outcome.kind == "unchanged" and waits and not self.on_page else "next"
 
     async def _snap(self, screen: Screen) -> bytes | None:
         """The window in front. Never a terminal or a private app: a picture could give away secrets."""
@@ -800,6 +800,8 @@ class Agent:
             return self._record(label, "unseen", "it looks different now, but the app does not say what that means")
         if cmd.verb in CLICKS | {"key"} and tabs and (told := await self._tab_news(tabs)):
             return self._record(label, "changed", told)
+        if cmd.verb == "click" and target.id > 1000 and _in_page(before, target) and self._no_keyboard(self.now):
+            return self._record(label, "unchanged", "nothing to see changed; what is typed now goes to this place as key presses")
         return self._record(label, "unchanged", "nothing changed")
 
     async def _controls(self) -> None:
