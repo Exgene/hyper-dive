@@ -143,12 +143,12 @@ def start(*args: str, **env: str) -> subprocess.Popen[str]:
     return STARTS[-1]
 
 
-def chrome(url: str, profile: str = "one", readable: bool = True) -> None:
+def chrome(url: str, profile: str = "one", readable: bool = True, tab: bool = False) -> None:
     """A throwaway Chrome. The same profile again opens a second window of the same process."""
     extra = ["--force-renderer-accessibility"] if readable else []
     log = open(ISO / "chrome.log", "a")
     STARTS.append(subprocess.Popen(["google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
-                      "--ozone-platform=wayland", "--disable-sync", "--new-window", f"--user-data-dir={ISO}/{profile}",
+                      "--ozone-platform=wayland", "--disable-sync", *([] if tab else ["--new-window"]), f"--user-data-dir={ISO}/{profile}",
                       *extra, url], env=without_keys(os.environ) | ({"ACCESSIBILITY_ENABLED": "1"} if readable else {}),
                      stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True))
 
@@ -166,6 +166,14 @@ def window(text: str, seconds: float = 15, front: bool = True, controls: int = 0
                     return w
         time.sleep(0.2)
     raise SystemExit(f"no window {text!r}; there are {[(w.app, w.title) for w in hypr.windows()]}")
+
+
+def spot(window: Window, x: float, y: float) -> str:
+    """X and Y for `tap`, for a place counted from the corner of the window."""
+    if not hasattr(picture, "to_picture"):  # pictures were not square at first
+        return f"{1000 * x / window.width:.0f} {1000 * y / window.height:.0f}"
+    across, down = picture.to_picture(window, round(window.x + x), round(window.y + y))
+    return f"{1000 * across:.0f} {1000 * down:.0f}"
 
 
 def where(text: str) -> str:
@@ -266,7 +274,7 @@ class Camera:
     of: list[str] = field(default_factory=list)
     shown: int = 0
 
-    def take(self, window: Window) -> bytes | None:
+    def take(self, window: Window, show: bool = False) -> bytes | None:
         self.of.append(f"{window.app}: {window.title}"[:60])
         return picture.take(window)
 
