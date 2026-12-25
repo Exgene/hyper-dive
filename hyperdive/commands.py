@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from . import media
+
 ARITY = {
     "click": 1, "double": 1, "right": 1, "focus": 1,   # element or window id
     "scroll": 1, "key": 1, "type": 1, "open": 1, "wait": 1,
@@ -15,9 +17,6 @@ ARITY = {
 WINDOW_VERBS = {"focus", "move", "place", "float", "fullscreen", "close"}
 CLICKS = {"click", "double", "right"}
 READ_ONLY = {"say", "ask", "done", "look", "see", "wait"}
-MEDIA = {"play", "pause", "next", "previous"}
-
-
 WORKSPACE = re.compile(r"[1-9][0-9]{0,2}|next|previous|last|empty|special")
 
 
@@ -72,9 +71,11 @@ def parse_line(line: str) -> Command | None:
             raise CommandError("tap needs the name of the control")
         arg = f"{x:g} {y:g} {words[2]}"
     if verb == "media":
-        arg = arg.lower()
-        if arg not in MEDIA:
-            raise CommandError("media needs play, pause, next or previous")
+        arg = " ".join(arg.split())
+        try:
+            media.parse(arg)
+        except ValueError as e:
+            raise CommandError(f"media: {e}") from None
     if verb == "scroll" and arg.split()[0] not in {"up", "down"}:
         raise CommandError("scroll needs up or down")
     if verb == "wait":

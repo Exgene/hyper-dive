@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Literal
 from pathlib import Path
 
-from . import hypr
+from . import hypr, media
 from .config import without_keys
 
 Button = Literal["left", "right"]
@@ -151,7 +151,7 @@ class DryHands:
     def open(self, app: str) -> None: pass
     def run(self, command: str, terminal: str) -> None: pass
     def workspace(self, target: str) -> None: pass
-    def media(self, action: str) -> None: pass
+    def media(self, action: str) -> str: return ""
     def arrange(self, verb: str, address: str, where: str = "") -> None: pass
     def release(self) -> None: pass
     def close(self) -> None: pass
@@ -244,19 +244,9 @@ class RealHands(DryHands):
         subprocess.Popen(args, env=without_keys(os.environ) | extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, cwd=os.path.expanduser("~"))
 
-    def media(self, action: str) -> None:
-        """Control whatever is playing, without needing its window."""
-        try:
-            listed = subprocess.run(["playerctl", "-a", "status", "-f", "{{playerInstance}} {{status}}"],
-                                    capture_output=True, text=True, timeout=2).stdout
-            players = dict(line.split()[:2] for line in listed.splitlines() if len(line.split()) == 2)
-            wanted = "Paused" if action == "play" else "Playing"
-            if not players:
-                raise RuntimeError("nothing is playing")
-            player = next((p for p, status in players.items() if status == wanted), next(iter(players)))
-            subprocess.run(["playerctl", "-p", player, action], check=True, capture_output=True, timeout=2)
-        except (OSError, subprocess.SubprocessError) as e:
-            raise RuntimeError(f"could not control playback: {type(e).__name__}") from e
+    def media(self, action: str) -> str:
+        """Control the player itself, without its window. Returns what the player then reported."""
+        return media.control(media.parse(action))
 
     def workspace(self, target: str) -> None:
         hypr.go_to(target)

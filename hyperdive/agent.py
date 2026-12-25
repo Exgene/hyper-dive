@@ -7,7 +7,7 @@ import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
-from . import guard, hypr, picture
+from . import guard, hypr, media, picture
 from .commands import CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import DryHands
 from .screen import Element, Screen, apps, clean, observe
@@ -23,7 +23,8 @@ move wN WORKSPACE               send a window to a workspace, without following 
 place wN left|right|up|down     move a window within its workspace
 float wN | fullscreen wN        turn it on or off
 close wN                        close a window
-media play|pause|next|previous   control the music or video that is on, without its window
+media ACTION                    control the music or video that is on, without its window: play, pause, stop, next, \
+previous, seek +10, seek -10, seek 1:30, restart, volume 40, volume +10, mute, unmute, shuffle on|off, repeat off|one|all
 run COMMAND                     run a shell command in a new terminal window. You cannot read its output
 type TEXT                       type into the focused field, in the language the user wants
 key COMBO                       e.g. key ctrl+l, key enter
@@ -97,7 +98,9 @@ class Draft:
 
     def __init__(self, planner: Planner, judge: Judge, see: Callable[[], Screen], goal: str,
                  history: list[str], recent: Sequence[Command] = (), talk: Talk = Talk(),
-                 eyes: Eyes | None = None, look_closely: bool = False) -> None:
+                 eyes: Eyes | None = None, look_closely: bool = False,
+                 playing: Callable[[], str] = media.describe) -> None:
+        self.playing = playing
         self.eyes, self.look_closely, self.pictured = eyes, look_closely, False
         self.talk = talk
         self.recent = tuple(recent)
@@ -111,10 +114,16 @@ class Draft:
     async def _produce(self, planner: Planner, judge: Judge, see: Callable[[], Screen],
                        history: list[str]) -> None:
         try:
+            player = asyncio.create_task(asyncio.to_thread(self.playing))
             screen = self.screen = await asyncio.to_thread(see)
             self.checker = guard.Checker(screen, self.goal, judge, self.recent)
             view = "(a private app is in front; its contents are hidden)" if screen.blocked \
                 else screen.text()
+            try:
+                async with asyncio.timeout(0.2):
+                    view += f"\nPLAYER\n{line}" if (line := await player) else ""
+            except (TimeoutError, RuntimeError, OSError):
+                pass  # the screen alone will do
             image = await self._picture(screen)
             self.pictured = image is not None
             commands = SYSTEM + (PICTURE.format(scale=self._scale(screen)) if image else SEE if self.eyes else "")
@@ -315,7 +324,7 @@ class Agent:
         if target:
             self.emit("target", f"{target.x},{target.y}")
         try:
-            await self._act(cmd, screen, target)
+            fact = await self._act(cmd, screen, target)
         except (ValueError, RuntimeError, OSError) as e:
             history.append(f"{label}: failed ({e})")
             self.emit("error", str(e))
@@ -325,10 +334,11 @@ class Agent:
         elif cmd.verb not in TO_FRONT:
             self.recent.clear()
         self.last, self.repeats = Done(label, screen), 0
-        history.append(label)
+        history.append(f"{label} → {fact}" if fact else label)
         return "next"
 
-    async def _act(self, cmd: Command, screen: Screen, target: Element | None) -> None:
+    async def _act(self, cmd: Command, screen: Screen, target: Element | None) -> str | None:
+        """Do it. Returns what is known to be true afterwards, if anything."""
         h = self.hands
         match cmd.verb:
             case "click": await asyncio.to_thread(h.click, target.x, target.y)
@@ -344,7 +354,7 @@ class Agent:
             case "workspace":
                 await asyncio.to_thread(h.workspace, cmd.arg)
             case "media":
-                await asyncio.to_thread(h.media, cmd.arg)
+                return guard.clean(await asyncio.to_thread(h.media, cmd.arg) or "", 200)
             case "focus":
                 window = screen.window(cmd.arg)
                 if not window:

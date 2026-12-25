@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from hyperdive import guard
+from hyperdive import guard, media
 from hyperdive.agent import Agent, Draft, Eyes, same_words
 from hyperdive.commands import Command, CommandError, LineParser, parse_line
 from hyperdive.hands import DryHands, key_names
@@ -11,6 +11,11 @@ from hyperdive.screen import Element, Screen, clean, is_blocked
 from hyperdive.config import without_keys
 from hyperdive.stop import StopWatch
 from hyperdive.types import ProviderError, Window
+
+
+@pytest.fixture(autouse=True)
+def no_real_player(monkeypatch):
+    monkeypatch.setattr(media._media, "describe", lambda: "")
 
 
 def screen(cls="org.gnome.TextEditor", **kw):
@@ -96,7 +101,9 @@ class Hands(DryHands):
     def key(self, combo): self.log.append(("key", combo))
     def open(self, app): self.log.append(("open", app))
     def run(self, command, terminal): self.log.append(("run", command, terminal))
-    def media(self, action): self.log.append(("media", action))
+    def media(self, action):
+        self.log.append(("media", action))
+        return f"{action}: confirmed"
     def workspace(self, target): self.log.append(("workspace", target))
     def arrange(self, verb, address, where=""): self.log.append((verb, address, where))
 
@@ -335,6 +342,14 @@ async def test_media_needs_no_window():
     h = Hands()
     await agent(Fake("media next\ndone"), h).run("g")
     assert h.log == [("media", "next")]
+
+
+async def test_the_planner_reads_what_the_player_confirmed():
+    f = Fake("media seek +10\nlook", "done")
+    await agent(f, Hands()).run("g")
+    assert "media seek +10 → seek +10: confirmed" in f.seen[1][1].content
+    with pytest.raises(CommandError):
+        parse_line("media dance")
 
 
 def test_playing_a_song_needs_no_approval():
