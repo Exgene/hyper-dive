@@ -12,7 +12,8 @@ HYPERDIVE_SPEAK        0 turns spoken replies off
 HYPERDIVE_TTS_MODEL    voice model used when HYPERDIVE_SPEAKER names none
 HYPERDIVE_VISION       planner used when an app does not list its controls. It gets a picture of
                        that window, so the model must accept images. Off unless set.
-HYPERDIVE_THINKER      works out long tasks. Default sarvam:glm5.3-flash
+HYPERDIVE_THINKERS     work out long tasks and write programs for them. All are asked, the first counts most.
+                       Default sarvam:glm5.3-flash@low,sarvam:deepseekv4.1-flash-1214
 HYPERDIVE_SEARCH       web search for long tasks, in order of preference, or off.
                        Default firecrawl,tavily. Both work without a key, a limited number of times a day
 
@@ -45,6 +46,8 @@ from .registry import Choice, Env
 # Fastest pair measured: Qwen usually wins, Gemma covers its occasional long stalls.
 DEFAULT_PLANNERS = "sarvam:qwen38-27b,sarvam:gemma4"
 
+DEFAULT_THINKERS = "sarvam:glm5.3-flash@low,sarvam:deepseekv4.1-flash-1214"
+
 
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -53,7 +56,7 @@ class Settings(BaseModel):
     transcriber: Choice
     speaker: Choice
     vision: Choice | None = None
-    thinker: Choice
+    thinkers: tuple[Choice, ...] = Field(min_length=1)
     search: tuple[Choice, ...] = ()
     speak: bool = True
 
@@ -70,7 +73,7 @@ class Settings(BaseModel):
                 "transcriber": Choice.parse(value("TRANSCRIBER", "sarvam")),
                 "speaker": Choice.parse(value("SPEAKER", "sarvam")),
                 "vision": Choice.parse(vision) if vision else None,
-                "thinker": Choice.parse(value("THINKER", "sarvam:glm5.3-flash")),
+                "thinkers": tuple(Choice.parse(s) for s in value("THINKERS", DEFAULT_THINKERS).split(",") if s.strip()),
                 "search": tuple(Choice.parse(s) for s in search.split(",") if s.strip() and search.lower() != "off"),
                 "speak": value("SPEAK", "1")})
         except ValidationError as e:

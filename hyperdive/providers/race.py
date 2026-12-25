@@ -91,3 +91,42 @@ class RacingPlanner:
     async def aclose(self) -> None:
         await asyncio.gather(*self._cleanup)
         await asyncio.gather(*(p.aclose() for p in self.planners))
+
+
+class Council:
+    """For answers that are read as a whole, such as a plan. All models work at once. The first in the list is
+    the one that counts, unless it is still busy `grace` seconds after another has finished."""
+
+    def __init__(self, planners: Sequence[Planner], grace: float = 6.0) -> None:
+        self.planners, self.grace = tuple(planners), grace
+
+    async def stream(self, messages: list[ChatMessage]) -> AsyncGenerator[str]:
+        async def whole(planner: Planner) -> str:
+            stream = planner.stream(messages)
+            try:
+                if text := "".join([piece async for piece in stream]).strip():
+                    return text
+                raise ProviderError("empty answer")
+            finally:
+                await _close(stream)
+        asked = [asyncio.create_task(whole(p)) for p in self.planners]
+        try:
+            waiting, patience = set(asked), None
+            while waiting:
+                done, waiting = await asyncio.wait(waiting, timeout=patience, return_when=asyncio.FIRST_COMPLETED)
+                good = [t for t in asked if t.done() and not t.exception()]
+                if good and (not done or not any(t in waiting for t in asked[:asked.index(good[0])])):
+                    yield good[0].result()
+                    return
+                patience = self.grace if good else None
+            raise ProviderError("every model failed: " + "; ".join(str(t.exception()) for t in asked))
+        finally:
+            for t in asked:
+                t.cancel()
+            await asyncio.gather(*asked, return_exceptions=True)
+
+    async def warm(self) -> None:
+        await asyncio.gather(*(p.warm() for p in self.planners), return_exceptions=True)
+
+    async def aclose(self) -> None:
+        await asyncio.gather(*(p.aclose() for p in self.planners))

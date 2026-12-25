@@ -14,7 +14,8 @@ from .http import JSON, Connections, ErrorReply
 from .registry import REGISTRY, Choice, Effort, Env, Provider, api_key, register
 from .text import speakable
 
-MAX_TOKENS = 3000  # only a bound: Indian scripts take several tokens a word
+MAX_TOKENS = 1500  # only a bound: Indian scripts take several tokens a word
+THINKING = 16_000  # what a model writes to itself first counts too
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,10 @@ class Endpoint:
     headers: dict[str, str] = field(default_factory=dict, repr=False)
     effort: Effort | None = None
     modern_limits: bool = False  # OpenAI's own models reject max_tokens and a custom temperature
+
+    @property
+    def thinks(self) -> bool:
+        return self.effort not in (None, "none")
 
     def connect(self, size: int, transport: httpx.AsyncBaseTransport | None) -> Connections:
         return Connections(f"{self.name} {self.model}", self.base_url.rstrip("/") + "/", self.headers,
@@ -103,7 +108,8 @@ class OpenAIPlanner:
         self.net = endpoint.connect(2, transport)
 
     async def stream(self, messages: list[ChatMessage]) -> AsyncGenerator[str]:
-        body = self.endpoint.request(messages, stream=True, limit=MAX_TOKENS, temperature=0.1)
+        body = self.endpoint.request(messages, stream=True, temperature=0.1,
+                                     limit=THINKING if self.endpoint.thinks else MAX_TOKENS)
         with self.net.request():
             async with self.net.http.stream("POST", "chat/completions", content=body, headers=JSON) as r:
                 await self.net.check(r)
