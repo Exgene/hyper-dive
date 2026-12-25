@@ -55,7 +55,7 @@ def strokes(text: str) -> list[str]:
 
 def us_keyboard() -> bool:
     boards = json.loads(hypr._request("j/devices"))["keyboards"]
-    return bool(boards) and all(b["active_keymap"].startswith("English (US") for b in boards)
+    return all(b["active_keymap"].startswith("English (US") for b in boards)
 
 
 @dataclass(frozen=True)
