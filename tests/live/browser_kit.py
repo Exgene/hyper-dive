@@ -130,7 +130,9 @@ def seen() -> str:
 
 def quit_all() -> None:
     kit.clear()
-    until(lambda: not tabs(), 5)
+    if not until(lambda: not tabs(), 5):  # left running without a window, it would keep the port of the next one
+        subprocess.run(["pkill", "-KILL", "-f", f"user-data-dir={ISO}/profile-"])
+        until(lambda: not tabs(), 5)
     install()
 
 

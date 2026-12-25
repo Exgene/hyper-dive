@@ -14,6 +14,9 @@ site = Site({
     "news": "<title>Mysuru News</title><h1>Mysuru News</h1><a href='/care'>A story</a>" + FILL,
     "wiki": "<title>Garden Wiki</title><h1>Garden Wiki</h1><input type=search placeholder='Search Garden Wiki'>" + FILL,
     "tube": "<title>YouTube</title><h1>YouTube</h1><input type=search placeholder='Search'>" + FILL,
+    "bulbs": "<title>Bulb House</title><h1>Bulb House</h1><p>Red tulips: 40 rupees each</p>",
+    "barn": "<title>Flower Barn</title><h1>Flower Barn</h1><p>Red tulips: 55 rupees each</p>",
+    "budget": "<title>Budget</title><h1>Budget</h1><label>Tulip price <input oninput=\"say('price',this.value)\"></label>",
 })
 
 
@@ -145,7 +148,32 @@ async def back() -> None:
     report("forward", run, until(lambda: "Care guide" in front(), 2), seen())
 
 
+# Going to another tab and back again is what these ask for; it must not be taken for aimless switching.
+
+async def cheaper() -> None:
+    quit_all(); started(site, "barn", "bulbs")  # the answer is the tab in front, known only after seeing the other
+    run = await live("compare the red tulip price in the bulb house and flower barn tabs, and leave me on the cheaper one")
+    await asyncio.sleep(.5)
+    report("compare two tabs, stay on the better", run, "Bulb House" in front() and len(tabs()) == 2, seen())
+
+
+async def carry() -> None:
+    quit_all(); started(site, "barn", "budget")
+    run = await live("fill in the tulip price here with the one from the flower barn tab")
+    await asyncio.sleep(.5)
+    prices = [e for e in site.events if "price" in str(e)]
+    report("carry a value from another tab", run, "Budget" in front() and bool(prices) and "55" in str(prices[-1]), f"{prices[-2:]} {seen()}")
+
+
+async def there_and_back() -> None:
+    quit_all(); started(site, "barn", "bulbs", "shop")
+    run = await live("check the red tulip price in the flower barn tab, then come back to the tulip shop tab and tell me the price")
+    await asyncio.sleep(.5)
+    report("look at another tab and come back", run, "Tulip Shop" in front() and "55" in f"{run.result} {run.actions}", seen())
+
+
 CASES = {f.__name__: f for f in (cold, warm, app_elsewhere, new_tab, address, address_cold, by_name, search, search_here, switch, switch_far,
-                                 close, close_this, reopen, back)}
+                                 close, close_this, reopen, back,
+                                 cheaper, carry, there_and_back)}
 if __name__ == "__main__":
     main(CASES)
