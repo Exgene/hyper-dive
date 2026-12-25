@@ -83,22 +83,34 @@ class App(Tree):
     def _ask(self, calls):
         return [self._one(c) for c in calls]
 
+    def _find(self, root, state):
+        """Like the app would: what is below root, in that state, in order."""
+        def below(k):
+            while k in self.nodes and k != root:
+                k = self.nodes[k].parent
+            return k == root
+        return [("b", k) for k in self.matches if (k != root and below(k) or root == "frame")
+                and (self.nodes[k].shown or not state & screen.SHOWING)]
+
     def _one(self, c):
         n = self.nodes.get(c.node.path)
         match c.method:
-            case "GetMatches": return self.matches and [("b", m) for m in self.matches]
+            case "GetMatches": return self.matches and self._find(c.node.path, c.args.unpack()[0][0][0])
+            case "GetText": return n.value if isinstance(n.value, str) else None
+            case "GetAll": return n.value if isinstance(n.value, dict) else None
             case "GetItems": return self.cache
             case _ if n is None: return None
-            case "Get": return {"Name": n.name, "Description": "hint", "Parent": ("b", n.parent)}[c.args.unpack()[1]]
+            case "GetAttributes": return getattr(self, "attributes", {}).get(c.node.path, {})
+            case "DoAction": return True
+            case "Get": return {"Name": n.name, "Description": n.hint, "Parent": ("b", n.parent)}[c.args.unpack()[1]]
             case "GetRole": return n.role
             case "GetExtents": return n.box
-            case "GetState": return [screen.SHOWING if n.shown else 0, 0]
+            case "GetState": return [n.state | (screen.SHOWING if n.shown else 0), 0]
             case "GetChildren": return [("b", k) for k, v in self.nodes.items() if v.parent == c.node.path]
-            case "GetAttributes": return {"tag": "button"} if n.web else {}
 
 
-def node(role, name="", box=(0, 0, 10, 10), parent="frame", shown=True, web=False):
-    return SimpleNamespace(role=role, name=name, box=box, parent=parent, shown=shown, web=web)
+def node(role, name="", box=(0, 0, 10, 10), parent="frame", shown=True, state=screen.SENSITIVE, value=None, hint=""):
+    return SimpleNamespace(role=role, name=name, box=box, parent=parent, shown=shown, state=state, value=value, hint=hint)
 
 
 FRAME, BUTTON, PAGE = 23, 43, screen.WEB_PAGE
@@ -106,13 +118,14 @@ FRAME, BUTTON, PAGE = 23, 43, screen.WEB_PAGE
 
 def read(app, size=(0, 0, 800, 600)):
     pytest.importorskip("gi")
-    return app._elements(window(), Node("b", "frame"), Box(*size))
+    return app._view(window(), Node("b", "frame"), Box(*size))
 
 
 def test_walk_skips_hidden_branches_and_keeps_order():
     app = App({"frame": node(FRAME, parent=""), "p": node(39), "a": node(BUTTON, "A", parent="p"),
                "h": node(39, shown=False), "x": node(BUTTON, "X", parent="h"), "b": node(BUTTON, "B")})
-    found, cut = read(app)
+    view = read(app)
+    found, cut = view.elements, view.truncated
     assert [(e.id, e.name) for e in found] == [(1, "A"), (2, "B")] and not cut
     assert (found[0].x, found[0].y) == (105, 55)
 
@@ -122,33 +135,34 @@ def test_cache_with_a_gap_is_completed():
     def item(path, parent, index, count, role):
         return ("b", path), ("b", "root"), ("b", parent), index, count, [], "", role, "", [screen.SHOWING, 0]
     app = App(nodes, cache=[item("frame", "root", 0, 2, FRAME), item("a", "frame", 0, 0, BUTTON)])
-    assert [e.name for e in read(app)[0]] == ["A", "B"]
+    assert [e.name for e in read(app).elements] == ["A", "B"]
 
 
 def test_web_content_is_scaled_but_toolbar_is_not():
     app = App({"frame": node(FRAME, parent=""), "view": node(39, box=(0, 100, 800, 500)),
                "page": node(PAGE, "Page", (0, 200, 1600, 1000), "view"),
-               "tool": node(BUTTON, "Tool", (400, 20, 20, 20)), "web": node(BUTTON, "Web", (400, 400, 40, 40), web=True)},
+               "tool": node(BUTTON, "Tool", (400, 20, 20, 20)), "web": node(BUTTON, "Web", (400, 400, 40, 40), "page")},
               matches=["tool", "page", "web"])
-    assert [(e.name, e.x - 100, e.y - 50) for e in read(app)[0]] == [("Tool", 410, 30), ("Web", 210, 210)]
+    assert [(e.name, e.x - 100, e.y - 50) for e in read(app).elements] == [("Tool", 410, 30), ("Web", 210, 210)]
 
 
 def test_x11_app_on_scaled_monitor():
     app = App({"b": node(BUTTON, "B", (1000, 1000, 100, 100))}, matches=["b"])
-    e = read(app, (0, 0, 1600, 1200))[0][0]
+    e = read(app, (0, 0, 1600, 1200)).elements[0]
     assert (e.x, e.y) == (100 + 525, 50 + 525)
 
 
 def test_off_window_nameless_and_duplicates():
-    app = App({"off": node(BUTTON, "Off", (900, 0, 10, 10)), "d1": node(BUTTON, "D"), "d2": node(62, "D"),
-               "n": node(BUTTON, "", (50, 50, 10, 10))}, matches=["off", "d1", "d2", "n"])
-    assert [e.name for e in read(app)[0]] == ["D", "hint"]
+    app = App({"frame": node(FRAME, parent=""), "off": node(BUTTON, "Off", (900, 0, 10, 10)), "d1": node(BUTTON, "D"), "d2": node(62, "D"),
+               "n": node(BUTTON, "", (50, 50, 10, 10), hint="hint")}, matches=["off", "d1", "d2", "n"])
+    assert [(e.name, e.offscreen) for e in read(app).elements] == [("Off", True), ("D", False), ("hint", False)]
 
 
 def test_too_many_controls_is_reported():
-    nodes = {f"n{i}": node(BUTTON, f"B{i}") for i in range(121)}
-    found, cut = read(App(nodes, matches=list(nodes)))
-    assert len(found) == 120 and cut
+    nodes = {f"n{i}": node(BUTTON, f"B{i}") for i in range(screen.MAX_ELEMENTS + 1)}
+    view = read(App(nodes, matches=list(nodes)))
+    assert len(view.elements) == screen.MAX_ELEMENTS and view.truncated
+    assert view.elements[-1].name == f"B{screen.MAX_ELEMENTS}"  # what opened on top comes last
 
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (2000).to_bytes(4) + (1000).to_bytes(4)
@@ -210,3 +224,116 @@ def test_a_browser_note_after_the_title_still_matches(monkeypatch):
         return found and found[0]
     assert ask("Inbox") == Node(*one) and ask("Inbox zero") == Node(*two)
     assert ask("In") is None and ask("") is None
+
+
+def test_states_values_and_parts_are_told():
+    on = screen.SENSITIVE | screen.PRESSED
+    app = App({"frame": node(FRAME, parent=""), "bar": node(63, "Player", (0, 500, 800, 100)),
+               "a": node(62, "Shuffle", (10, 510, 20, 20), "bar", state=on), "b": node(62, "Like", (40, 510, 20, 20), "bar"),
+               "c": node(BUTTON, "Lyrics", (70, 510, 20, 20), "bar", state=0),
+               "v": node(51, "Volume", (100, 510, 100, 20), "bar"), "f": node(79, "Search", (10, 10, 100, 20), value="abc"),
+               "p": node(40, "Secret", (10, 40, 100, 20), value="hunter2")},
+              matches=["f", "p", "bar", "a", "b", "c", "v"])
+    app.attributes = {"v": {"valuetext": "40"}}
+    assert Screen([], read(app).elements, words=read(app).words).text().splitlines()[2:] == [
+        "[1] entry: Search = abc", "[2] password text: Secret", "# tool bar: Player", "[3] toggle button: Shuffle (on)",
+        "[4] toggle button: Like (off)", "[5] button: Lyrics (disabled)", "[6] slider: Volume = 40"]
+
+
+def test_value_interface_is_never_read_in_apps_that_can_search():
+    """libatk-bridge aborts the whole browser if a page gives no limits."""
+    nodes = {"frame": node(FRAME, parent=""), **{f"n{r}": node(r, f"N{r}", value="1") for r in (42, 51, 52)}}
+    asked = []
+
+    class Spy(App):
+        def _ask(self, calls):
+            asked.extend(calls)
+            return super()._ask(calls)
+    read(Spy(nodes, matches=["n42", "n51", "n52"]))
+    assert asked and not any("GetAll" == c.method or c.interface == screen.VALUE for c in asked)
+
+
+def test_equal_names_get_the_text_beside_them():
+    app = App({"frame": node(FRAME, parent=""), "h": node(83, "Songs"), "t1": node(116, "Blue Harbor by The Pines"),
+               "b1": node(BUTTON, "Listen", (0, 20, 10, 10)), "t2": node(116, "Blue Harbor by The Lanterns"),
+               "b2": node(BUTTON, "Listen", (0, 40, 10, 10)), "c": node(BUTTON, "Close", (0, 60, 10, 10))},
+              matches=["h", "t1", "b1", "t2", "b2", "c"])
+    view = read(app)
+    assert [e.context for e in view.elements] == ["Blue Harbor by The Pines", "Blue Harbor by The Lanterns", "Songs"]
+    assert "[2] button: Listen -- Blue Harbor by The Lanterns" in Screen([], view.elements, words=view.words).text()
+
+
+def test_what_is_behind_a_menu_or_dialog_is_left_out():
+    nodes = {"frame": node(FRAME, parent=""), "x": node(BUTTON, "Behind", (100, 100, 20, 20)), "y": node(BUTTON, "Beside", (500, 100, 20, 20)),
+             "m": node(33, "", (50, 50, 200, 200)), "i": node(35, "Play next", (60, 90, 100, 20), "m")}
+    view = read(App(nodes, matches=["x", "y", "m", "i"]))
+    assert {e.name: "covered" in e.states for e in view.elements} == {"Behind": True, "Beside": False, "Play next": False}
+    text = Screen([], view.elements, words=view.words).text()
+    assert "Behind" not in text and "1 more controls are behind" in text
+    nodes["m"] = node(16, "Sure?", (50, 50, 200, 200), state=screen.MODAL)
+    assert [e.name for e in read(App(nodes, matches=["x", "y", "m", "i"])).elements if "covered" in e.states] == ["Behind", "Beside"]
+
+
+def test_controls_out_of_view_are_listed_after_the_visible_one_before_them():
+    nodes = {"frame": node(FRAME, parent=""), "a": node(BUTTON, "A"), "far": node(BUTTON, "Far", (0, 900, 10, 10), shown=False),
+             "b": node(BUTTON, "[7] B | C", (0, 950, 10, 10), shown=False), "z": node(BUTTON, "Z", (50, 0, 10, 10))}
+    view = read(App(nodes, matches=["a", "far", "b", "z"]))
+    assert [(e.name, e.offscreen) for e in view.elements] == [("A", False), ("Far", True), ("[7] B | C", True), ("Z", False)]
+    assert "  not visible now: [2] button: Far | [3] button: (7) B / C" in Screen([], view.elements).text()
+
+
+def shot(*elements, words=(), at=0.0, title="t"):
+    return Screen([window(title=title)], list(elements), words=[screen.Words(w, 0) for w in words], taken=at)
+
+
+def el(name, role="button", id=1, **kw):
+    return Element(id, role, name, 5, 5, node=Node("b", kw.pop("path", name)), **kw)
+
+
+def test_changes_say_what_an_action_did():
+    before = shot(el("Pause", path="p"), el("Shuffle", "toggle button", states=("off",)), words=["idle"])
+    after = shot(el("Play", path="p"), el("Shuffle", "toggle button", states=("on",)), el("Undo"), words=["playing 2"], at=1)
+    assert screen.changes(before, after) == "“Pause” became “Play”; “Shuffle” is now on; new: “Undo”; now reads: “playing 2”"
+    assert screen.changes(before, before) == ""
+
+
+def test_time_going_by_is_no_change_but_a_jump_is():
+    def at(text, bar, seconds):
+        return shot(el("Seek", "progress bar", value=f"0 Minutes {bar} Seconds of 3 Minutes"),
+                    el(f"Page - Memory usage - {bar}.4 MB", "page tab", path="tab"), words=[text], at=seconds)
+    assert screen.changes(at("0:05 / 3:18", 5, 0), at("0:07 / 3:18", 7, 2)) == ""
+    assert "1:05 / 3:18" in screen.changes(at("0:05 / 3:18", 5, 0), at("1:05 / 3:18", 5, 2))
+    assert "Seek" in screen.changes(at("0:05 / 3:18", 5, 0), at("0:07 / 3:18", 45, 2))
+
+
+def test_settle_waits_for_the_page_and_not_for_a_clock(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(screen.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(screen.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    box, clock = el("Search", "combo box"), lambda: f"0:{int(now[0]) + 10} / 3:18"
+    many = [el(f"suggestion {i}") for i in range(3)]
+    results = [el(f"result {i}") for i in range(9)]
+
+    def page():
+        t = now[0]
+        return shot(box, *(many if t < 0.1 else results if t > 1.5 else []), words=[clock()], at=t)
+    before = page()
+    after = screen.settle(before, 5, page)
+    assert after.elements[-1].name == "result 8" and now[0] < 2.6
+    start = now[0]
+    screen.settle(page(), 5, page)
+    assert now[0] - start < 1
+
+
+def test_activate_refuses_what_it_should_not_press():
+    class Live(App):
+        def _session(self, seconds=1.0):
+            return __import__("contextlib").nullcontext()
+    pytest.importorskip("gi")
+    app = Live({"b": node(BUTTON, "Delete"), "d": node(BUTTON, "Off", state=0), "p": node(40, "Secret")})
+    def seen(path, name, role="button"):
+        return Element(1, role, name, 0, 0, node=Node("b", path))
+    assert app.act(seen("b", "Delete"))
+    assert not app.act(seen("b", "Open"))  # it has another name by now
+    assert not app.act(seen("d", "Off")) and not app.act(seen("gone", "X")) and not app.act(seen("p", "Secret", "password text"))
+    assert not app.act(Element(1, "button", "no node", 0, 0))
