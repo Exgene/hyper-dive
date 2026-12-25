@@ -11,9 +11,9 @@ from . import guard, hypr, picture
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands
 from .media import Playing
-from .outcome import MET, WRITABLE, Kind, Outcome, Review, Senses, answered, find_again, holds, new_playback, only_focus, pictured, review, same_control, typed, window_done
-from .screen import Element, Screen, apps, clean, observe
-from .web import Tab
+from .outcome import MET, UNSURE, WRITABLE, Kind, Outcome, Review, Senses, answered, find_again, holds, new_playback, only_focus, pictured, review, same_control, typed, window_done
+from .screen import Node, Element, Screen, apps, clean, observe
+from .web import Tab, address
 from .types import ChatMessage, Judge, Planner, Window
 
 SYSTEM = """You operate a Linux desktop for the user. Understand any Indian language, romanized \
@@ -279,7 +279,10 @@ class Agent:
         self.photo: asyncio.Task[bytes | None] | None = None  # of the window before the first action of a step
         self.picture: bytes | None = None  # of the window in front, if it lists no controls
         self.idle = self.challenges = self.pictures = 0
+        self.situated = False
         self.risky = False               # the action being done needed approval
+        self.checked: asyncio.Task[Review | None] | None = None  # was the request met by what the last step did?
+        self.names: dict[Node, list[str]] = {}  # what a button was called each time it was pressed
         self.spent: list[str] = []       # risky controls that were pressed, maybe with success
         self.look_closely = False
         self.native = False              # the last click was the app's own action, without the pointer
@@ -304,6 +307,13 @@ class Agent:
                 if result is not None:
                     return result
                 news = self.outcomes[before:]
+                if len(self.history) and not self.situated and step.screen and (front := step.screen.active):
+                    self.situated = True
+                    self.history.insert(0, f"(when the user asked, “{guard.clean(front.title)}” was in front"
+                                        + "".join(f", with the tab “{clean(t.title)}”" for t in step.tabs
+                                                  if t.selected and t.window.address == front.address) + ")")
+                if news and news[-1].worked:
+                    self.checked = asyncio.create_task(self._review(news[-1].fact, goal))
                 useful = any(o.worked or o.kind == "unseen" for o in news)
                 self.idle = 0 if useful else self.idle + 1
                 steps += useful
@@ -314,6 +324,8 @@ class Agent:
                     return f"stopped: I am stuck. {self._account()}"
             return f"stopped: step limit reached. {self._account()}"
         finally:
+            if self.checked:
+                self.checked.cancel()
             self.hands.release()
 
     def _route_fails(self, last: Outcome | None) -> bool:
@@ -443,11 +455,11 @@ class Agent:
         target = screen.element(cmd.arg.split()[0]) if cmd.verb in BY_NUMBER else None
         label = _label(cmd, screen, target, draft.tabs)
         self.risky = by_pointer = False
-        if target and cmd.verb in CLICKS and any(same_control(target.name, name) for name in self.spent):
+        if self._pressed_already(cmd, target, screen):
             self._record(label, "skipped", "not pressed again: it may have worked the first time")
             return "look"
-        if self._again(cmd, label, screen, target) and await self._met(goal):
-            return f"Done: {self.last.outcome.fact}"
+        if enough := await self._enough(target):
+            return enough
         verdict = await item.verdict
         if (cmd.verb in ONCE and self.last and self.last.label == label
                 and self.last.screen is not screen  # twice within one plan is on purpose: "open two terminals"
@@ -513,18 +525,34 @@ class Agent:
             return None
         return await asyncio.to_thread(self.eyes.take, window)
 
-    def _again(self, cmd: Command, label: str, screen: Screen, target: Element | None) -> bool:
-        """A planner that forgot to say done does the same thing once more: another song skipped, or a
-        button pressed back to what it was, often under its new name."""
-        last = self.last
-        if not last or not last.outcome.worked or last.screen is screen or cmd.verb not in ONCE | {"media"}:
+    def _pressed_already(self, cmd: Command, target: Element | None, screen: Screen) -> bool:
+        """A risky control is pressed once, whichever way: Enter and space press what has the keyboard."""
+        if target and cmd.verb in CLICKS:
+            return any(same_control(target.name, name) for name in self.spent)
+        if not self.spent or cmd.verb != "key" or cmd.arg.lower() not in {"enter", "return", "space"}:
             return False
-        same = target and last.target and target.node and target.node == last.target.node
-        return last.label == label or bool(same)
+        focus = next((e for e in (self.now or screen).elements if "focused" in e.states), None)
+        if focus:
+            return any(same_control(focus.name, name) for name in self.spent)
+        return self.last is not None and self.last.outcome.risky
 
-    async def _met(self, goal: str) -> bool:
-        found = await self._review(self.last.outcome.fact, goal)
-        return found is not None and found.met >= MET
+    async def _enough(self, target: Element | None) -> str | None:
+        """Planners forget to say done and go on: one more song skipped, a button pressed back to what it
+        was. So before acting again on what just worked, know whether that was already all of it."""
+        found = await self.checked if self.checked else None
+        self.checked = None
+        last = self.last
+        if not found or not last:
+            return None
+        if found.met >= MET:
+            return f"Done: {last.outcome.fact}"
+        if not (target and last.target and target.node and target.node == last.target.node and target.name != last.target.name):
+            return None
+        # The press gave the button this new name, so another one may well take it back.
+        self.names.setdefault(target.node, []).append(last.target.name)
+        if found.met > UNSURE or target.name in self.names[target.node]:
+            return f"stopped: I am not sure that this is what you wanted. {self._account()}"
+        return None
 
     async def _looks_the_same(self, draft: Draft, target: Element) -> bool:
         """A control known only from a picture is still there if that spot has not changed."""
@@ -552,8 +580,8 @@ class Agent:
                 if page is None:
                     return self._record(label, "confirmed", "done")
                 at = f" ({guard.clean(page.address, 120)})" if page.address else ""
-                return self._record(label, "changed" if page.loading else "confirmed",
-                                    f"“{guard.clean(page.title)}”{at} is in front in a new tab" + (", still loading" if page.loading else ""))
+                what = "the page" if address(cmd.arg) else "searched the web, the results page"
+                return self._record(label, "confirmed", f"{what} “{guard.clean(page.title)}”{at} is open in front now")
             case "tab" | "close" if cmd.tab is not None:
                 await asyncio.to_thread(h.switch_tab if cmd.verb == "tab" else h.close_tab, tabs[cmd.tab])
                 self.now = await asyncio.to_thread(self.senses.see)
@@ -692,6 +720,8 @@ class Agent:
 
     async def _finish(self, claim: str, goal: str, draft: Draft) -> str:
         """`done` is a claim. It reaches the user as a success only if the facts agree."""
+        if self.checked and (found := await self.checked) and found.met >= MET:
+            return claim
         last = self.outcomes[-1] if self.outcomes else None
         if last and self.now and (last.kind == "unseen" or not self.now.elements) and not last.label.startswith("run "):
             image = await self._snap(self.now)
@@ -729,8 +759,8 @@ class Agent:
             player = await asyncio.to_thread(self.senses.playing)
         except (RuntimeError, OSError):
             player = ""
-        self.now = self.now or await asyncio.to_thread(self.senses.see)
-        return await review(self.judge, goal, claim, self.outcomes, player, self.now)
+        screen = self.now or await asyncio.to_thread(self.senses.see)
+        return await review(self.judge, goal, claim, self.outcomes, player, screen, self.history[0] if self.situated else "")
 
     async def _doubt(self, claim: str, goal: str) -> tuple[str, bool]:
         """Why the claim does not hold, or nothing, and whether it admits that it was not done."""

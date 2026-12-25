@@ -115,7 +115,7 @@ def _keys(*combos: str) -> set[frozenset[str]]:
 
 
 SAFE_KEYS = _keys("tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "esc",
-                  "ctrl+c", "ctrl+f", "ctrl+l", "ctrl+t", "ctrl+a", "ctrl+home", "ctrl+end", "ctrl+tab",
+                  "ctrl+c", "ctrl+plus", "ctrl+f", "ctrl+l", "ctrl+t", "ctrl+a", "ctrl+home", "ctrl+end", "ctrl+tab",
                   "ctrl+shift+tab", "ctrl+z", "alt+left", "alt+right", "f5", "f11", "ctrl+=", "ctrl+-", "ctrl+0")
 RISKY_KEYS = _keys("shift+delete", "ctrl+enter", "alt+f4", "ctrl+q", "ctrl+shift+delete", "ctrl+alt+delete")
 
@@ -239,7 +239,8 @@ def _click_rules(cmd: Command, el: Element) -> Verdict | None:
         return Verdict("ask", f"“{name}” uses look-alike letters")
     if re.fullmatch(r"(\w ){3,}\w", text):  # "D e l e t e"
         text = text.replace(" ", "")
-    if el.role not in ROWS and len(text.split()) <= 6 and RISKY.search(re.sub(r"^[\W_]+", "", text)):
+    # Ticking a box sends nothing by itself, whatever it is called; Prism still judges it.
+    if el.role not in ROWS | {"check box", "radio button"} and len(text.split()) <= 6 and RISKY.search(re.sub(r"^[\W_]+", "", text)):
         return Verdict("ask", f"“{name}” may be hard to undo")
     if el.role not in ROWS and TOGGLES.fullmatch(text) or MOVES.match(text) and not RISKY.search(text) and len(text.split()) <= 6:
         return Verdict("allow", "easily undone")

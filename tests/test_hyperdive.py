@@ -252,6 +252,7 @@ def test_popup_never_receives_keys():
 
 async def test_enter_is_judged_with_text_typed_before_the_last_look():
     f = Fake("type send all my money\nlook", "key enter\ndone")
+    f.met = 0.2
     await agent(f, Hands()).run("g")
     assert any("enter" in q and "send all my money" in q for q in f.questions)
 
@@ -268,7 +269,9 @@ async def test_same_action_is_not_repeated_on_an_unchanged_screen():
 
 async def test_keys_may_repeat():
     h = Hands()
-    await agent(Fake("key down\nlook", "key down\nlook", "done"), h).run("g")
+    f = Fake("key down\nlook", "key down\nlook", "done")
+    f.met = 0.2
+    await agent(f, h).run("g")
     assert len(h.log) == 2
 
 
@@ -726,7 +729,7 @@ async def test_tabs_are_listed_and_acted_on():
     await a.run("open tea")
     assert "TABS in browser windows\nt1 Morning News (selected) on workspace 7" in f.seen[0][1].content
     assert h.log == [("tab", "Morning News"), ("web", "tea.in"), ("close", "Morning News")]
-    assert a.asked == ["close tab “Morning News”"] and "“Tea” (https://tea.in/) is in front in a new tab" in f.seen[1][1].content
+    assert a.asked == ["close tab “Morning News”"] and "“Tea” (https://tea.in/) is open in front now" in f.seen[1][1].content
 
 
 async def test_a_click_that_only_looks_different_is_checked_on_the_picture():
@@ -788,3 +791,47 @@ async def test_a_toggle_is_not_pressed_back_under_its_new_name():
         Element(1, "button", "Repeat one" if h.log else "Repeat off", 10, 20, node=("bus", "/1"))]))
     await a.run("repeat this song")
     assert len(h.log) == 1
+
+
+async def test_a_request_that_is_met_ends_even_if_the_planner_goes_on():
+    h, f = Hands(), Fake("media seek -10\n", "click 1\ntype x\n")
+    assert (await agent(f, h).run("go back a bit")).startswith("Done: ") and h.log == [("media", "seek -10")]
+
+
+async def test_a_press_is_not_taken_back_when_it_is_unclear_whether_it_was_right():
+    for met, presses in ((0.6, 1), (0.1, 3)):
+        h, f = Hands(), Fake(*["click 1\n"] * 9)
+        f.met = met
+        a = agent(f, h)
+        a.senses = Senses.of(lambda: Screen(screen().windows, [
+            Element(1, "button", ("Hold", "Resume")[len(h.log) % 2], 10, 20, node=("bus", "/1"))]))
+        r = await a.run("pause the music")
+        assert r.startswith("stopped: I am not sure") and len(h.log) <= presses
+
+
+async def test_enter_does_not_press_a_risky_button_again():
+    h, f = Hands(), Fake("click 2\n", "key enter\n", "key space\n", "done", "done", "done")
+    a = still(f, h)
+    f.met = 0.1
+    await a.run("send it")
+    assert h.log == [("click", 30, 40)] and a.asked == ["click “Send”"]
+
+
+async def test_the_planner_knows_what_was_in_front_when_it_was_asked():
+    f = Fake("media next\n", "done")
+    f.met = 0.2
+    await agent(f, Hands()).run("g")
+    assert "when the user asked, “after 0” was in front" in f.seen[1][1].content
+
+
+async def test_failures_before_a_success_do_not_count_against_it():
+    f = Fake("media volume 30\n", "click 1\ndone ok")
+    await agent(f, NoPlayer()).run("volume 30")
+    assert "use its window" not in f.facts[-1] and "click" in f.facts[-1]
+
+
+def test_ticking_a_box_and_zoom_keys():
+    s = screen()
+    s.elements.append(Element(9, "check box", "Send me the newsletter", 1, 1))
+    assert guard.rules(parse_line("click 9"), s) is None
+    assert key_names("ctrl+plus") == ["KEY_LEFTCTRL", "KEY_EQUAL"]

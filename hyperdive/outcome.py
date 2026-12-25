@@ -156,6 +156,7 @@ def window_done(cmd: Command, window: Window | None, after: Screen) -> bool | No
 # --- Is the request met? -------------------------------------------------------------------------
 
 MET = 0.8  # finished requests scored 0.89 or more, unfinished ones 0.72 or less
+UNSURE = 0.4
 TIMEOUT = 1.5
 
 
@@ -166,13 +167,17 @@ class Review:
     claims: float    # that the reply says something was done
 
 
-async def review(judge: Judge, goal: str, reply: str, outcomes: Sequence[Outcome], player: str, screen: Screen) -> Review | None:
+async def review(judge: Judge, goal: str, reply: str, outcomes: Sequence[Outcome], player: str, screen: Screen,
+                 at_first: str = "") -> Review | None:
     """Compare the reply with facts only. None if there is no answer, which is never a yes."""
     window = screen.active
     marked = [e for e in screen.elements if {"selected", "focused", "on"} & set(e.states)][:8]
+    # What did not work does not matter once something else did.
+    good = max((i for i, o in enumerate(outcomes) if o.worked), default=-1)
+    told = [o for i, o in enumerate(outcomes) if o.worked or i > good]
     facts = "\n".join([
-        f"User request: “{guard.clean(goal, 500)}”", "What was done, and what was then observed:",
-        *(guard.clean(str(o), 300) for o in outcomes[-8:]), *([] if outcomes else ["nothing was done"]),
+        f"User request: “{guard.clean(goal, 500)}”", *([guard.clean(at_first, 300)] if at_first else []), "What was done, and what was then observed:",
+        *(guard.clean(str(o), 300) for o in told[-8:]), *([] if told else ["nothing was done"]),
         f"Music or video player: {guard.clean(player, 300) or 'none'}",
         f"Window in front: “{guard.clean(window.title)}” ({guard.clean(window.app)})" if window else "No window in front",
         *(f"{e.role} “{guard.clean(e.name)}” is {', '.join(e.states)}" for e in marked),

@@ -24,6 +24,8 @@ KEYS = {"ctrl": "LEFTCTRL", "control": "LEFTCTRL", "shift": "LEFTSHIFT", "alt": 
         "end": "END", "pageup": "PAGEUP", "pagedown": "PAGEDOWN", "-": "MINUS", "=": "EQUAL",
         ",": "COMMA", ".": "DOT", "/": "SLASH", ";": "SEMICOLON", "'": "APOSTROPHE",
         "[": "LEFTBRACE", "]": "RIGHTBRACE", "\\": "BACKSLASH", "`": "GRAVE"}
+KEYS |= {"plus": "EQUAL", "equal": "EQUAL", "minus": "MINUS", "comma": "COMMA", "period": "DOT", "dot": "DOT",
+         "slash": "SLASH", "insert": "INSERT"}
 KEYS |= {c: c.upper() for c in "abcdefghijklmnopqrstuvwxyz0123456789"}
 KEYS |= {f"f{i}": f"F{i}" for i in range(1, 13)}
 
