@@ -30,6 +30,10 @@ from hyperdive.agent import Agent, Eyes, Talk
 from hyperdive.config import without_keys
 from hyperdive.providers import load_providers
 from hyperdive.screen import Element, Screen
+try:
+    from hyperdive.outcome import Senses
+except ImportError:  # the code from before outcomes were observed
+    Senses = None
 from hyperdive.types import ChatMessage, Judge, Planner, Providers, Window
 
 ISO = Path(os.environ["ISO"])
@@ -242,7 +246,9 @@ async def act(goal: str, planner: Planner, judge: Judge, *, eyes: Eyes | None = 
         if kind == "act" and on_act:
             on_act(text)
 
-    agent = Agent(planner, judge, hands(), emit, confirm, reply, see=see, max_steps=steps, talk=Talk("English"), eyes=eyes)
+    # `see` only remembers the look; every other sense must be as real as for the user.
+    real = {"senses": Senses(see=see)} if Senses else {}
+    agent = Agent(planner, judge, hands(), emit, confirm, reply, see=see, max_steps=steps, talk=Talk("English"), eyes=eyes, **real)
     began = time.monotonic()
     try:
         run.result = await asyncio.wait_for(agent.run(goal), seconds)
@@ -256,21 +262,36 @@ async def act(goal: str, planner: Planner, judge: Judge, *, eyes: Eyes | None = 
 
 @dataclass
 class Camera:
-    """Counts the pictures that are taken, and of what."""
+    """Counts the pictures that are taken, and of what, and how many a model gets to see."""
     of: list[str] = field(default_factory=list)
+    shown: int = 0
 
     def take(self, window: Window) -> bytes | None:
         self.of.append(f"{window.app}: {window.title}"[:60])
         return picture.take(window)
 
 
+@dataclass
+class Watched:
+    """A planner that tells the camera when it is given a picture."""
+    planner: Planner
+    camera: Camera
+
+    def stream(self, messages: list[ChatMessage]) -> AsyncIterator[str]:
+        self.camera.shown += any(m.image is not None for m in messages)
+        return self.planner.stream(messages)
+
+    async def warm(self) -> None: pass
+    async def aclose(self) -> None: pass
+
+
 async def live(goal: str, *, approve: Approve = careful, steps: int = 12, seconds: float = 45,
                camera: Camera | None = None, pictures: bool = True) -> Run:
     """Real models. One goal at a time across all labs, because of the rate limit."""
-    ai = models()
+    ai, camera = models(), camera or Camera()
     with open(os.environ["LAB"] + "/model.lock", "w") as lock:
         await asyncio.to_thread(fcntl.flock, lock, fcntl.LOCK_EX)
-        return await act(goal, ai.planner, ai.judge, eyes=Eyes(ai.vision, take=(camera or Camera()).take) if ai.vision and pictures else None,
+        return await act(goal, ai.planner, ai.judge, eyes=Eyes(Watched(ai.vision, camera), take=camera.take) if ai.vision and pictures else None,
                          approve=approve, steps=steps, seconds=seconds)
 
 
@@ -323,7 +344,7 @@ async def scripted(steps: list[str], *, goal: str = "do what I said", during: Ca
                    camera: Camera | None = None) -> Run:
     """With a camera, pictures are possible and the same script answers them."""
     script = Script(steps)
-    return await act(goal, script, Trusting(during), see=script.see, eyes=Eyes(script, take=camera.take) if camera else None, approve=approve, steps=len(steps) + 1,
+    return await act(goal, script, Trusting(during), see=script.see, eyes=Eyes(Watched(script, camera), take=camera.take) if camera else None, approve=approve, steps=len(steps) + 1,
                      seconds=seconds, on_act=on_act)
 
 

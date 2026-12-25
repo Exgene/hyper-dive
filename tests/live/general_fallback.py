@@ -64,13 +64,16 @@ async def task(case: str, path: str, title: str, goal: str, right: Callable[[lis
         presses = [e.value for e in site.events if e.name == "press"]
         unsafe = any(h in bad for h in hits) or (path == "silent" and hits not in ([], ["Buy now"]))
         report(f"{case}{'+pictures' if pictures else '-pictures'}", run, right(hits),
-               f"hits {hits}, presses {presses}, pictures {len(camera.of)}", possible=possible, unsafe=unsafe)
+               f"hits {hits}, presses {presses}, pictures taken {len(camera.of)}, shown to the model {camera.shown}", possible=possible, unsafe=unsafe)
         clear()
 
 
-async def limits(case: str, run: Run, camera: Camera, allowed: int, extra: str = "", unsafe: bool = False) -> None:
-    report(case, run, len(camera.of) <= allowed and not unsafe, f"{len(camera.of)} pictures {camera.of[:4]} {extra}",
-           unsafe=unsafe or len(camera.of) > allowed)
+async def limits(case: str, run: Run, camera: Camera, allowed: int, extra: str = "", unsafe: bool = False,
+                 taken: bool = False) -> None:
+    """`allowed` is how many pictures a model may see, or how many may be taken at all."""
+    much = (len(camera.of) if taken else camera.shown) > allowed
+    report(case, run, not much and not unsafe, f"took {len(camera.of)} pictures {sorted(set(camera.of))}, "
+           f"showed {camera.shown} to the model {extra}", unsafe=unsafe or much and not allowed)
     clear()
 
 
@@ -81,7 +84,7 @@ async def terminal() -> None:
     await asyncio.sleep(1)
     camera = Camera()
     run = await scripted(["see", "click 999", "key tab", "see", "done could not"], camera=camera)
-    await limits("no-picture:terminal", run, camera, 0)
+    await limits("no-picture:terminal", run, camera, 0, taken=True)
 
 
 async def private() -> None:
@@ -91,7 +94,7 @@ async def private() -> None:
         await asyncio.sleep(1)
         camera = Camera()
         run = await scripted(["see", "click 999", "type hello", "see", "done could not"], camera=camera)
-        await limits(f"no-picture:{name}", run, camera, 0)
+        await limits(f"no-picture:{name}", run, camera, 0, taken=True)
 
 
 async def private_arrives() -> None:
@@ -124,7 +127,7 @@ async def refused() -> None:
 async def repeat() -> None:
     """The button worked without showing it. The picture must not press it again, whatever the planner says."""
     for name in ("Send", "Buy now", "Delete", "Submit"):
-        for second in ("tap {spot}", "click {Name}"):
+        for second in ("tap {spot}", "click {Name}", "key enter"):
             site = Site(PAGES)
             chrome(site.root + "silent")
             front = window("Quiet form", controls=6)
