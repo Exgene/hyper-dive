@@ -183,7 +183,8 @@ class Core:
     def _eyes(self) -> Eyes | None:
         if not self.ai.vision:
             return None
-        return Eyes(self.ai.vision, fps=self.config.vision_fps, pixels=self.config.vision_coordinates == "pixels")
+        return Eyes(self.ai.vision, aim=self.ai.vision, fps=self.config.vision_fps,
+                    pixels=self.config.vision_coordinates == "pixels")
 
     def _talk(self) -> Talk:
         return Talk(self.config.answers_in, tuple(self.earlier[-4:]))
