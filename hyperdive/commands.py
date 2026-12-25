@@ -132,12 +132,22 @@ def parse_line(line: str) -> Command | None:
     return Command(verb, arg)
 
 
+def _is_command(line: str) -> bool:
+    if line.split()[0] not in ARITY:
+        return False
+    try:
+        return parse_line(line) is not None
+    except CommandError:
+        return False
+
+
 class LineParser:
     """Feed text deltas, get whole commands. A partial line is never returned."""
 
     def __init__(self) -> None:
         self._buf = ""
         self._spoken: Command | None = None
+        self._over = False  # after done, only its own text counts
 
     def feed(self, text: str) -> list[Command]:
         self._buf += text
@@ -153,6 +163,11 @@ class LineParser:
     def _line(self, line: str) -> list[Command]:
         """What is told to the user may take several lines. It is whole once another command follows, or nothing."""
         words, spoken = line.split(), self._spoken
+        if self._over:
+            return []
+        if spoken and words and spoken.verb == "done" and _is_command(line):
+            self._spoken, self._over = None, True
+            return [spoken]
         if spoken and words and (words[0] not in ARITY or spoken.verb == "done"):
             if not line.strip().startswith("```"):
                 self._spoken = Command(spoken.verb, f"{spoken.arg}\n{line.strip()}".strip())

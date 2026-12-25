@@ -29,7 +29,7 @@ class Planner:
 class Judge(Planner):
     async def judge(self, state, questions):
         met = any("everything the user asked for" in q for q in questions)
-        return [0.0, 1.0, 0.0, 1.0] if met else [0.0] * len(questions)
+        return [0.0, 1.0, 0.0, 1.0, 0.0] if met else [0.0] * len(questions)
 
 
 class Ear(Planner):

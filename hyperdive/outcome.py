@@ -157,9 +157,11 @@ def only_selected(seen: str) -> bool:
 def typed(text: str, before: Screen, after: Screen) -> bool | None:
     """Whether a field now holds this text. None if no field here tells."""
     fields = [e for e in after.elements if e.role in WRITABLE]
-    if any(guard.fold(text)[:40] in guard.fold(e.value) for e in fields):
-        return True
     held = {(e.node, e.role, e.name): e.value for e in before.elements}
+    # Not one that held it all along, such as the address bar with a number that is also in the address.
+    if any(guard.fold(text)[:40] in guard.fold(e.value) and ("focused" in e.states or held.get((e.node, e.role, e.name), "") != e.value)
+           for e in fields):
+        return True
     focused = [e for e in fields if "focused" in e.states]
     return False if any(held.get((e.node, e.role, e.name), "") == e.value for e in focused) else None
 
@@ -229,9 +231,8 @@ class Review:
     claims: float    # that the reply says something was done
 
 
-async def review(judge: Judge, goal: str, reply: str, outcomes: Sequence[Outcome], player: str, screen: Screen,
-                 at_first: str = "", text: str = "") -> Review | None:
-    """Compare the reply with facts only. None if there is no answer, which is never a yes."""
+def facts_of(goal: str, reply: str, outcomes: Sequence[Outcome], player: str, screen: Screen,
+             at_first: str = "", text: str = "") -> str:
     window = screen.active
     marked = [e for e in screen.elements if {"selected", "focused", "on"} & set(e.states)][:8]
     filled = [e for e in screen.elements if e.role in WRITABLE and e.value and e.role != "password text"][:10]
@@ -240,7 +241,7 @@ async def review(judge: Judge, goal: str, reply: str, outcomes: Sequence[Outcome
     # But an app or page that did not open is only made up for by another one that did.
     there = max((i for i, o in enumerate(outcomes) if o.worked and o.verb in OPENS), default=-1)
     told = [o for i, o in enumerate(outcomes) if o.worked or i > (there if o.verb in OPENS else good)]
-    facts = "\n".join([
+    return "\n".join([
         f"User request: “{guard.clean(goal, 500)}”", *([guard.clean(at_first, 300)] if at_first else []), "What was done, and what was then observed:",
         *(guard.clean(str(o), 300) for o in told[-14:]), *([] if told else ["nothing was done"]),
         f"Music or video player: {guard.clean(player, 300) or 'none'}",
@@ -250,18 +251,41 @@ async def review(judge: Judge, goal: str, reply: str, outcomes: Sequence[Outcome
         *(f"field “{guard.clean(e.name)}” holds “{guard.clean(e.value)}”" for e in filled),
         *([f"Text on the screen: “{guard.clean(' / '.join(w.text for w in screen.words), 900)}”"] if screen.words else []),
         *([f"Text that was read in the window: “{guard.clean(text, 1500)}”"] if text else []),
-        f"Reply to the user: “{guard.clean(reply, 300)}”"])
+        # Said like this, a message that was never sent is not taken as sent (0.58 instead of 0.91).
+        f"The user has now been told this, as the final reply: “{guard.clean(reply, 300)}”"])
+
+
+async def review(judge: Judge, facts: str) -> Review | None:
+    """Compare the reply with facts only. None if there is no answer, which is never a yes."""
     try:
         async with asyncio.timeout(TIMEOUT):
-            open_, met, gives_up, claims = await judge.judge(facts, [
+            open_, met, gives_up, claims, elsewhere = await judge.judge(facts, [
                 "Is the user's request still not carried out, or only partly, according to these facts?",
                 "According to these facts, has everything the user asked for really happened?",
                 "Does the reply say that the request could not be done?",
-                "Does the reply claim that something was just done, instead of answering a question or telling how things are?"])
+                "Does the reply claim that something was just done, instead of answering a question or telling how things are?",
+                "Does the reply name a window, tab or page as being shown now, although a different one is in front?"])
     except Exception:  # whatever went wrong, it is not known
         return None
-    return Review(min(met, 1 - open_), gives_up, claims)
+    # True replies scored 0.11 at most there, false ones 0.73 or more, and they looked met otherwise.
+    return Review(min(met, 1 - open_) if elsewhere < 0.5 else 0.0, gives_up, claims)
 
+
+
+async def answers(judge: Judge, facts: str) -> bool:
+    """Whether the reply is a true answer to a question that took some steps. The general question of `review`
+    does not see that telling the user was the last of them. Right answers scored 0.96, 0.03 and 0.87 here,
+    wrong ones were out by 0.6 in one of the three."""
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            asked, shown, wrong, place = await judge.judge(facts, [
+                "Does the user's request ask to be told or shown some information?",
+                "Is what the reply says supported by the facts above it?",
+                "Does the reply contradict the facts, or state something that they do not show?",
+                "Is the window in front the one the user wanted to end up at, or did the user not ask for one?"])
+    except Exception:  # whatever went wrong, it is not known
+        return False
+    return asked >= SURE and shown >= 0.9 and wrong <= 0.1 and place >= MET
 
 
 async def written(planner: Planner, text: str, image: bytes) -> bool:

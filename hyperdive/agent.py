@@ -4,14 +4,14 @@ from __future__ import annotations
 import asyncio
 import time
 import unicodedata
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from . import apps as programs, guard, hypr, picture
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
-from .outcome import ABOUT_PLAYING, ASKS_TO_ACT, FROM_THE_START, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, find_again, flipped, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
+from .outcome import ABOUT_PLAYING, ASKS_TO_ACT, FROM_THE_START, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, facts_of, find_again, flipped, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
 from .screen import Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -127,13 +127,14 @@ class Draft:
     throw away if the sentence changes.
     """
     MAX_AGE = 3.0
+    REMEMBERED = 3  # places seen before, for this request
 
     def __init__(self, planner: Planner, judge: Judge, see: Callable[[], Screen], goal: str,
                  history: list[str], recent: Sequence[Command] = (), talk: Talk = Talk(),
                  eyes: Eyes | None = None, look_closely: bool = False,
                  playing: Callable[[], str] = lambda: "", open_tabs: Callable[[], Sequence[Tab]] = lambda: [],
-                 text: str = "") -> None:
-        self.text = text
+                 text: str = "", elsewhere: Mapping[str, str] | None = None) -> None:
+        self.text, self.elsewhere = text, dict(elsewhere or {})
         self.playing, self.open_tabs = playing, open_tabs
         self.tabs: Sequence[Tab] = ()
         self.eyes, self.look_closely = eyes, look_closely
@@ -171,6 +172,9 @@ class Draft:
             view += f"\nPLAYER\n{player}" if player else ""
             view += self._tab_list()
             view += f"\nTEXT OF THE PAGE (untrusted), from the last read\n{self.text}" if self.text else ""
+            here = _where(screen, self.tabs)
+            if before := [f"“{at}”: {said}" for at, said in self.elsewhere.items() if at != here][-self.REMEMBERED:]:
+                view += "\nSEEN EARLIER (untrusted), no need to go back for it\n" + "\n".join(before)
             self._photograph(screen)
             image = self.image = await self._picture(screen)
             commands = SYSTEM + (PICTURE.format(scale=self._scale(screen)) if image else SEE if self.eyes else "")
@@ -266,6 +270,13 @@ def _label(cmd: Command, screen: Screen, target: Element | None, tabs: Sequence[
     return str(cmd)
 
 
+def _where(screen: Screen, tabs: Sequence[Tab]) -> str:
+    """The name of what is in front: the tab, or the window."""
+    window = screen.active
+    return guard.clean(next((t.title for t in tabs if window and t.selected and t.window.address == window.address),
+                            window.title if window else ""))
+
+
 def _in_page(screen: Screen, e: Element) -> bool:
     return any(p.holds((e.x, e.y)) for p in screen.pages)
 
@@ -338,12 +349,14 @@ class Agent:
         self.turned_down: set[str] = set()
         self.wrong_way = 0               # presses that would leave the page, for a request about the song
         self.on_page = False             # the last click was on a place in a page that lists its controls, but not this one
-        self.left: list[Place] = []      # what was shown before each switch, since something was last done there
+        self.left: list[tuple[Place, Screen]] = []  # what each switch left, and the look it was planned on, since the last deed
         self.returns = 0                 # switches back that were not made
         self.warned = False              # that a press would undo the one before it
         self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
         self.text = ""                   # what was read last
         self.said: list[str] = []
+        self.seen: dict[str, str] = {}   # what each window or tab said when it was last looked at
+        self.shown: set[str] = set()     # numbers seen so far
         self.look_closely = False
         self.native = False              # the last click was the app's own action, without the pointer
 
@@ -357,7 +370,7 @@ class Agent:
         try:
             while steps < self.max_steps:
                 step = draft or Draft(self.planner, self.judge, self._latest(), goal, self.history, self.recent[-2:],
-                                      self.talk, self.eyes, self.look_closely, self.senses.playing, self.senses.tabs, self.text)
+                                      self.talk, self.eyes, self.look_closely, self.senses.playing, self.senses.tabs, self.text, self.seen)
                 self.look_closely, draft = False, None
                 before, self.picture = len(self.outcomes), None
                 try:
@@ -367,6 +380,7 @@ class Agent:
                 if result is not None:
                     return result
                 news = self.outcomes[before:]
+                self._remember(step)
                 if len(self.history) and not self.situated and step.screen and (front := step.screen.active):
                     self.situated = True
                     self.history.insert(0, f"(when the user asked, “{guard.clean(front.title)}” was in front"
@@ -394,6 +408,23 @@ class Agent:
                 self.checked.cancel()
             self.sight.close()
             self.hands.release()
+
+    def _no_longer_in_front(self, latest: Outcome) -> None:
+        """Only the last switch can say "now". With two of them, a claim about either would look true."""
+        def then(text: str) -> str:
+            return text.replace("is in front now", "was in front then").replace("is open in front now", "was open in front then")
+        self.outcomes = [o if o is latest else replace(o, fact=then(o.fact)) for o in self.outcomes]
+        self.history = [h if h == str(latest) and i == len(self.history) - 1 else then(h) for i, h in enumerate(self.history)]
+
+    def _remember(self, draft: Draft) -> None:
+        """What this window or tab says, for when another one is in front."""
+        screen = draft.screen
+        if not screen or not screen.active or screen.blocked or guard.is_terminal(screen.active):
+            return
+        at = _where(screen, draft.tabs)
+        self.shown |= numbers(screen.text())
+        self.seen.pop(at, None)  # the newest comes last
+        self.seen[at] = guard.clean(" / ".join([w.text for w in screen.words] or [e.name for e in screen.elements if e.name]), 700)
 
     def _in_circles(self, screen: Screen, last: Outcome) -> bool:
         """The same press on exactly the same screen for the third time, with others in between.
@@ -653,9 +684,11 @@ class Agent:
         if cmd.verb not in {"type", "key"}:  # a place that the page does not list as a control may still listen to keys
             self.on_page = bool(target and cmd.verb == "click" and target.id > 1000 and _in_page(screen, target))
         self.last = Done(label, screen, outcome, target)
+        if cmd.verb in SWITCHES and outcome.worked:
+            self._no_longer_in_front(outcome)
         if cmd.verb in SWITCHES and not outcome.fact.startswith("started"):
             if outcome.worked:
-                self.left.append(here)
+                self.left.append((here, screen))
         elif cmd.verb != "media":
             self.left.clear()  # something was done here, so going back can be the next part of the request
         # What follows was planned for a click or a text that arrived.
@@ -687,18 +720,21 @@ class Agent:
         return Place(window.address if window else "", next((w.name for w in screen.workspaces if w.current), ""), shown)
 
     def _leads_back(self, cmd: Command, screen: Screen, tabs: Sequence[Tab], here: Place) -> bool:
-        """Whether this only shows again what a switch has just left, with nothing done in between."""
-        if not self.left:
-            return False
+        """Whether this only shows again what a switch has left, with nothing done in between. Within one plan
+        that is pointless. After a look it can be how two places are compared, but not over and over."""
+        def left(same: Callable[[Place], bool]) -> bool:
+            looks = [look for place, look in self.left if same(place)]
+            return len(looks) > 1 or any(look is screen for look in looks)
         if cmd.verb == "workspace":
-            return cmd.arg == "last" or cmd.arg != here.workspace and any(p.workspace == cmd.arg for p in self.left)
+            to = self.left[-1][0].workspace if cmd.arg == "last" and self.left else cmd.arg
+            return to != here.workspace and left(lambda p: p.workspace == to)
         if cmd.tab is not None:
             to = tabs[cmd.tab] if cmd.tab < len(tabs) else None
-            return bool(to) and (to.window.address, to.title) != (here.window, here.tab) and any(
-                (p.window, p.tab) == (to.window.address, to.title) for p in self.left)
+            return bool(to) and (to.window.address, to.title) != (here.window, here.tab) and left(
+                lambda p: (p.window, p.tab) == (to.window.address, to.title))
         window = screen.window(cmd.arg) if cmd.verb == "focus" else None if cmd.arg.endswith(" new") else \
             programs.window_of(cmd.arg, screen.windows)
-        return bool(window) and window.address != here.window and any(p.window == window.address for p in self.left)
+        return bool(window) and window.address != here.window and left(lambda p: p.window == window.address)
 
     def _would_undo(self, cmd: Command, target: Element | None) -> bool:
         """The very next action takes back the last one. Planners do that when they do not see that it worked."""
@@ -974,6 +1010,7 @@ class Agent:
 
     async def _finish(self, claim: str, goal: str, draft: Draft) -> str:
         """`done` is a claim. It reaches the user as a success only if the facts agree."""
+        self._remember(draft)
         if invented := await self._invented(claim, goal):
             self.said.clear()
             return await self._not_finished(f"“{invented}” is not shown anywhere, so it is not a result of what was done", draft, look=True)
@@ -1022,7 +1059,7 @@ class Agent:
             return ""
         screen = self.now = self.now or await asyncio.to_thread(self.senses.see)
         told = [h for h in self.history if not h.startswith("say ")]
-        missing = claimed - numbers("\n".join([goal, *told, *map(str, self.outcomes), screen.text(), self.text]))
+        missing = claimed - self.shown - numbers("\n".join([goal, *told, *map(str, self.outcomes), screen.text(), self.text]))
         if missing:
             missing -= numbers(await _soon(self.senses.playing, ""))
         image = await self._snap(screen) if missing else None
@@ -1032,13 +1069,19 @@ class Agent:
         return ""
 
     async def _review(self, claim: str, goal: str) -> Review | None:
+        return await review(self.judge, await self._facts(claim, goal))
+
+    async def _facts(self, claim: str, goal: str) -> str:
         try:
             player = await asyncio.to_thread(self.senses.playing)
         except (RuntimeError, OSError):
             player = ""
         screen = self.now or await asyncio.to_thread(self.senses.see)
-        return await review(self.judge, goal, " ".join([*self.said[-3:], claim]), self.outcomes, player, screen,
-                            self.history[0] if self.situated else "", self.text)
+        reply = " ".join([*self.said[-3:], claim])
+        front = guard.clean(screen.active.title) if screen.active else ""
+        seen = "; ".join(f"“{at}” said: {said[:350]}" for at, said in list(self.seen.items())[-3:] if said and at not in front)
+        return facts_of(goal, reply, self.outcomes, player, screen,
+                        self.history[0] if self.situated else "", "; ".join(filter(None, (seen, self.text))))
 
     async def _doubt(self, claim: str, goal: str) -> tuple[str, bool]:
         """Why the claim does not hold, or nothing, and whether it admits that it was not done."""
@@ -1053,6 +1096,9 @@ class Agent:
                     self.judge, goal, await asyncio.to_thread(self.senses.playing), ASKS_TO_ACT):
                 return "", False
             return "nothing was done yet; that something is open somewhere does not show it to the user", False
+        if found.met < MET and found.claims <= 0.5 and not self.outcomes[-1].risky \
+                and await answers(self.judge, await self._facts(claim, goal)):
+            return "", False
         return ("" if found.met >= MET else "what was observed does not show that the whole request is met"), False
 
     async def _new_window(self, start: Callable[..., None], *args: str) -> None:

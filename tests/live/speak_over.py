@@ -51,7 +51,7 @@ class Script:
         yield f"done {self.reply}" if not self.works else "done ok"
 
     async def judge(self, state, questions):
-        return [0.0, 1.0, 0.0, 1.0] if len(questions) == 4 else [0.0] * len(questions)
+        return [0.0, 1.0, 0.0, 1.0, 0.0] if len(questions) == 5 else [0.0] * len(questions)
 
     async def warm(self) -> None: ...
     async def aclose(self) -> None: ...

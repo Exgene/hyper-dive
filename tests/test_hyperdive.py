@@ -63,7 +63,7 @@ class Fake:
             self.facts.append(state)
             if self.fail:
                 raise ProviderError("down")
-            return [1 - self.met, self.met, self.gives_up, self.claims]
+            return [1 - self.met, self.met, self.gives_up, self.claims, 0.0]
         self.judged.append(len(questions))
         self.questions += questions
         await asyncio.sleep(self.delay)
@@ -415,7 +415,7 @@ async def test_it_does_not_switch_back_unless_that_was_asked_for():
         s.windows = [replace(s.windows[0], workspace=now, title=f"on {now}")]
         return s
     for asked_back, went in ((0.0, ["10"]), (1.0, ["10", "1"])):
-        h, f = Hands(), Fake("workspace 10\nworkspace 1\nlook", "done The music is here.\n- one song\n- another song")
+        h, f = Hands(), Fake("workspace 10\nworkspace 1\nlook", "done The music is here.\n- one song\n- another song\nworkspace 1\ndone Back.")
         judge = f.judge
 
         async def answer(state, questions):
@@ -425,6 +425,18 @@ async def test_it_does_not_switch_back_unless_that_was_asked_for():
         a.senses = agents.Senses.of(lambda: desk(h))
         assert await a.run("open the music") == "The music is here.\n- one song\n- another song"  # every line of it
         assert [e[1] for e in h.log] == went
+    # To look something up there and come back is no switching back and forth, as long as it ends.
+    h, f = Hands(), Fake("workspace 10\nlook", "workspace 1\nlook", "workspace 10\nlook", "workspace 1\nlook", "done ok")
+    judge = f.judge
+    a = agent(f, h)
+    a.senses = agents.Senses.of(lambda: desk(h))
+
+    async def unsure(state, questions):
+        return [0.0] * len(questions) if "go back" in questions[-1] else [0.5 if len(questions) == 5 else p for p in await judge(state, questions)]
+    f.judge = unsure
+    await a.run("which of the two is cheaper")
+    assert [e[1] for e in h.log][:2] == ["10", "1"] and len(h.log) <= 4
+    assert "SEEN EARLIER" in f.seen[1][1].content and "“on 1”: Open / Send" in f.seen[1][1].content
 
 
 @pytest.mark.parametrize("plan, lost, asks", [
