@@ -178,7 +178,7 @@ def test_only_a_window_that_is_drawn_again_is_copied(desk: Compositor) -> None:
         assert (first.width, first.height, first.changed) == (256, 128, None)
         assert bytes(first.pixels) == bytes(desk.pixels)
         time.sleep(0.15)
-        assert eyes.copied == 1
+        assert eyes.copied == 1 and not eyes.changed(0)
         desk.fill(Box(70, 40, 10, 10), b"\0\0\xff\0")
         assert soon(lambda: eyes.latest() is not first)
         assert eyes.latest().changed == Box(64, 32, 64, 32)
@@ -250,6 +250,7 @@ def test_what_never_stops_does_not_hold_up_settle(desk: Compositor, monkeypatch:
         began = time.monotonic()
         eyes.settle(3, since=began - 0.05)
         assert time.monotonic() - began < 0.8
+        assert not eyes.changed(time.monotonic() - 0.1)
         old = eyes.latest()
         time.sleep(0.1)
         assert eyes.find(old, Box(10, 5, 30, 20)).kind == "restless"
@@ -265,6 +266,7 @@ def test_short_lived_things_are_kept(desk: Compositor) -> None:
         time.sleep(0.09)
         desk.fill(Box(100, 50, 40, 20), b"\xff\xff\xff\0")
         eyes.settle(1, since=since)
+        assert eyes.changed(since) and not eyes.changed(time.monotonic())
         kept = eyes.key_frames(since)
         assert [f.row(110, 60, 1) for f in kept] == [b"\0\xff\0\0"]
         assert eyes.key_frames(time.monotonic()) == []

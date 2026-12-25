@@ -463,6 +463,11 @@ class Watcher:
                 self._news.wait(until - now)
             return self._latest
 
+    def changed(self, since: float) -> bool:
+        """Whether anything was drawn after that, other than what never stops changing."""
+        with self._news:
+            return self._last_news > 0 and self._last_news >= since
+
     def key_frames(self, since: float, limit: int = KEYS) -> list[Frame]:
         """Pictures of what has been on the screen since then and is gone now, oldest first."""
         with self._news:
