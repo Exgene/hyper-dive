@@ -23,6 +23,7 @@ from .script import Finished, Item, Script, ScriptError, Stopped
 from .types import ChatMessage, Judge, Planner, ProviderError, Window
 from .watch import Frame, WatchError, Watcher
 
+GAME_FRAME = 0.4  # of the page: a frame larger than this is what the page is about
 GRID = 4         # real pixels between two that are looked at when searching for a colour
 FRESH = 0.35     # seconds a look at the controls stays good for a click
 ROUNDS = 12      # programs for one go
@@ -115,7 +116,21 @@ def area_of(screen: Screen) -> Box | None:
     window = screen.active
     if not window:
         return None
-    return max(screen.pages, key=lambda b: b.width * b.height) if screen.pages else Box(window.x, window.y, window.width, window.height)
+    if not screen.pages:
+        return Box(window.x, window.y, window.width, window.height)
+    page = max(screen.pages, key=size_of)
+    # Some sites show the game itself in a frame, which then fills much of the page.
+    games = [f for f in screen.frames if GAME_FRAME * size_of(page) < size_of(f) < size_of(page) and page.holds(f.middle)]
+    return max(games, key=size_of) if games else page
+
+
+def size_of(box: Box) -> int:
+    return box.width * box.height
+
+
+def others_in(screen: Screen, area: Box) -> list[Box]:
+    """Frames of others within this area. They are mostly adverts, so programs neither see nor press what is there."""
+    return [f for f in screen.frames if area.holds(f.middle) and 0 < size_of(f) < size_of(area)]
 
 
 def matching(frame: Frame, area: Box, rgb: list[int], near: int) -> list[tuple[int, int, int, int]]:
@@ -152,13 +167,14 @@ def page_words(screen: Screen, area: Box) -> list[str]:
     """What the page says: its texts, and its controls in brackets."""
     return [t.text.strip() for t in _pieces(screen, area)] + [
         f"[{e.name}{' = ' + e.value if e.value else ''}]" for e in screen.elements
-        if e.name and area.holds((e.x, e.y)) and not e.offscreen and "missing image descriptions" not in e.name]
+        if e.name and area.holds((e.x, e.y)) and not any(f.holds((e.x, e.y)) for f in others_in(screen, area)) and not e.offscreen and "missing image descriptions" not in e.name]
 
 
 def _pieces(screen: Screen, area: Box) -> list[Text]:
     """Without the words of links and buttons, which are controls, and without what Chromium adds for the blind."""
     names = {e.name for e in screen.elements}
-    return [t for t in screen.texts if area.holds(t.box.middle) and t.text.strip() not in names and "missing image descriptions" not in t.text]
+    others = others_in(screen, area)
+    return [t for t in screen.texts if area.holds(t.box.middle) and not any(f.holds(t.box.middle) for f in others) and t.text.strip() not in names and "missing image descriptions" not in t.text]
 
 
 def told(story: list[str]) -> str:
@@ -168,6 +184,13 @@ def told(story: list[str]) -> str:
 
 class Stalled(BaseException):
     """Programs cannot catch this either."""
+
+
+def site_of(window: Window) -> str:
+    """The host of the page it shows, or the title of a window that is no browser."""
+    pages = web.pages([window]) if web.browser_of(window) else []
+    found = re.match(r"(?:[a-z]+://)?([^/?#]+)", pages[0].address) if pages else None
+    return found[1].removeprefix("www.") if found else window.title if not pages else ""
 
 
 class Page:
@@ -188,6 +211,7 @@ class Page:
         self.log: list[str] = []
         self.shown: set[str] = set()
         self.clicks = 0
+        self.listens = False  # the page was seen to react to keys
         self.awaited = 0.0  # when something that the program waited for happened
         self.end = float("inf")
         self.began = self.acted = time.monotonic()
@@ -211,10 +235,7 @@ class Page:
             raise Stalled
 
     def _site(self) -> str:
-        """The host of the page in front, or the title of a window that is no browser."""
-        pages = web.pages([self.window]) if web.browser_of(self.window) else []
-        found = re.match(r"(?:[a-z]+://)?([^/?#]+)", pages[0].address) if pages else None
-        return found[1].removeprefix("www.") if found else self.window.title if not pages else ""
+        return site_of(self.window)
 
     def _here(self) -> None:
         self._alive()
@@ -249,10 +270,13 @@ class Page:
             raise ScriptError(f"{place} is outside the page")
         return place
 
+    def _foreign(self, x: float, y: float) -> bool:
+        return any(f.holds((x, y)) for f in others_in(self.screen, self.area))
+
     # eyes
 
     def _in_page(self, e: Element) -> bool:
-        return self.area.holds((e.x, e.y)) and not e.offscreen and "covered" not in e.states and "missing image descriptions" not in e.name
+        return self.area.holds((e.x, e.y)) and not self._foreign(e.x, e.y) and not e.offscreen and "covered" not in e.states and "missing image descriptions" not in e.name
 
     def text(self) -> str:
         named = [e.name for e in self.items()]
@@ -305,7 +329,7 @@ class Page:
             if min(width, height) >= smallest:
                 found.append(Spot(round(self.window.x + (area.x + (left + right + 1) * GRID / 2) / real),
                                   round(self.window.y + (area.y + (top + bottom + 1) * GRID / 2) / real), width, height))
-        return sorted(found, key=lambda s: (round(s.y / 20), s.x))
+        return sorted((s for s in found if not self._foreign(s.x, s.y)), key=lambda s: (round(s.y / 20), s.x))
 
     def colours(self) -> list[list[int]]:
         frame = self._frame()
@@ -397,6 +421,8 @@ class Page:
         # A reaction to what the program waited for must not wait for another look at the controls.
         quick = now - self.awaited < 0.1 and now - self.screen.taken < 30
         screen = self.screen if quick or now - self.screen.taken < FRESH else self.look()
+        if self._foreign(*place):
+            raise ScriptError(f"{place} is in a frame of another site, probably an advert; keep away from it")
         under = [e for e in screen.elements if e.box and e.box.holds(place) and self._in_page(e)]
         target = min(under, key=lambda e: e.box.width * e.box.height) if under else None
         if target and (target.role, guard.fold(target.name)) not in self.cleared:
@@ -429,12 +455,15 @@ class Page:
             while time.monotonic() < end and not any(words.strip() in e.value for e in self.look().elements if "focused" in e.states):
                 self.wait(0.01)
             return
-        keys = strokes(words.replace("\n", " "))
-        for start in range(0, len(keys), 10):  # so that it can be stopped in the middle
-            before = time.monotonic()
-            self._press(lambda: self.hands.press_all(keys[start:start + 10]), f"type {words[start:start + 10]}")
-            if not start and not self.wait_until(lambda: self.watcher.changed(before), 0.6):
-                raise ScriptError("the page did not react to these keys: click on the very text or place that should take them first")
+        words = words.replace("\n", " ")
+        first = len(words.split(" ", 1)[0]) or 1  # a space would scroll a page that does not listen, as if it had reacted
+        for start, end in [(0, first), *((n, n + 10) for n in range(first, len(words), 10))]:  # it can be stopped in between
+            before, part = time.monotonic(), words[start:end]
+            self._press(lambda: self.hands.press_all(strokes(part)), f"type {part}")
+            if not start and part.strip() and not self.listens:
+                if not self.wait_until(lambda: self._frame().at > before and self._frame().changed, 0.8):
+                    raise ScriptError("the page did not react to these keys: click on the text or field itself that should take them, not on a hint near it")
+                self.listens = True
 
     def key(self, combo: str) -> None:
         screen, command = self.look(), Command("key", str(combo).lower().replace("return", "enter"))
@@ -492,9 +521,12 @@ class Player:
             return "stopped: this window is not for programs"
         if not await self._may_play(screen):
             return "stopped: playing on this page was not approved"
+        tab = await asyncio.to_thread(self._tab)
         for number in range(ROUNDS):
             if end - time.monotonic() < 8:
                 break
+            if number and not await asyncio.to_thread(self._back_to, tab):
+                return "stopped: the page went somewhere else, and I could not get back"
             self.show("Writing a program for this" if not number else "Improving the program")
             source: str | None = ""
             for last in (False, True):
@@ -510,6 +542,32 @@ class Player:
             self.rounds.append(latest)
         best = next((r.result for r in reversed(self.rounds) if r.result), "")
         return best or f"stopped: no result after {len(self.rounds)} programs"
+
+    def _tab(self) -> tuple[web.Tab, str] | None:
+        """The tab in front, and the site it shows."""
+        active = next((w for w in hypr.windows() if w.active), None)
+        tab = next((t for t in web.tabs() if t.selected and active and t.window.address == active.address), None)
+        return (tab, site_of(active)) if tab and active else None
+
+    def _back_to(self, before: tuple[web.Tab, str] | None) -> bool:
+        """A stray click can have opened something else. Nothing is played there."""
+        def there() -> bool:
+            return (now := self._tab()) is not None and now[0].node == tab.node and now[1] == site
+        if not before:
+            return True
+        tab, site = before
+        if there():
+            return True
+        try:
+            now = self._tab()
+            if not now or now[0].node != tab.node:
+                self.hands.switch_tab(tab)
+            if not there():
+                self.hands.key("alt+left")
+                time.sleep(1.5)
+        except (RuntimeError, OSError):
+            return False
+        return there()
 
     async def _loaded(self, seconds: float = 10.0) -> Screen:
         """The page once it has something to say and has stopped changing."""
@@ -554,7 +612,8 @@ class Player:
         area = area_of(screen)
         if not area:
             return "(nothing is in front)"
-        inside = [e for e in screen.elements if area.holds((e.x, e.y)) and not e.offscreen]
+        others = others_in(screen, area)
+        inside = [e for e in screen.elements if area.holds((e.x, e.y)) and not e.offscreen and not any(f.holds((e.x, e.y)) for f in others)]
         lines = [f"title: {guard.clean(screen.active.title) if screen.active else ''}", f"area: LEFT {area.x} TOP {area.y} RIGHT {area.x + area.width} BOTTOM {area.y + area.height}",
                  "texts: " + "; ".join(f"“{guard.clean(t.text, 700)}” at {round(t.box.middle[0])},{round(t.box.middle[1])}" for t in _pieces(screen, area)[:60]),
                  "items: " + "; ".join(f"{e.role} “{e.name[:200]}” at {e.x},{e.y}" + (f" {e.box.width}x{e.box.height}" if e.box else "") for e in inside[:45])]
@@ -562,7 +621,7 @@ class Player:
             try:
                 with Watcher(screen.active) as watcher:
                     eyes = object.__new__(Page)
-                    eyes.window, eyes.area, eyes.watcher, eyes.stop = screen.active, area, watcher, threading.Event()
+                    eyes.window, eyes.area, eyes.watcher, eyes.stop, eyes.screen = screen.active, area, watcher, threading.Event(), screen
                     eyes.end, eyes.acted = float("inf"), time.monotonic()
                     lines.append("colours, and the largest spots of each: " + "; ".join(
                         f"{rgb}: " + " ".join(f"{s.width}x{s.height} at {s.x},{s.y}" for s in sorted(eyes.spots(rgb, 24, 16), key=lambda s: -s.width * s.height)[:4])

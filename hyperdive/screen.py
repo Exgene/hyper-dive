@@ -42,6 +42,7 @@ NAMELESS_OK = {"entry", "text", "password text", "slider", "spin button", "combo
 NOT_PRESSED = {"password text", "terminal", "slider", "progress bar"}
 FIELDS = {"entry", "text", "combo box"}
 WEB_PAGE, HEADING, STATIC, PARAGRAPH = 95, 83, 116, 73
+FRAME = 28  # a page within the page, as most adverts are
 WORDS = {STATIC, 29, PARAGRAPH}  # 29 is a label
 MENUS = {33, 41}  # menu, popup menu
 DIALOG = 16
@@ -150,6 +151,7 @@ class Screen:
     nodes: frozenset[Node] = field(default=frozenset(), compare=False)  # everything visible, even if not listed
     pages: tuple[Box, ...] = field(default=(), compare=False)  # where the web page is, in a browser
     texts: list[Text] = field(default_factory=list, compare=False)  # only if asked for: every text, with its place
+    frames: list[Box] = field(default_factory=list, compare=False)  # the same: pages within the page
 
     @property
     def active(self) -> Window | None:
@@ -278,6 +280,7 @@ def observe(active: str | None = None, brief: bool = False, places: bool = False
         view = _tree().read(front, alone=sum(w.pid == front.pid for w in all_windows) == 1, brief=brief, places=places)
         screen.elements, screen.words, screen.truncated = view.elements, view.words, view.truncated
         screen.nodes, screen.pages, screen.texts = view.nodes, view.pages, view.texts
+        screen.frames = view.frames
     return screen
 
 
@@ -566,6 +569,7 @@ class View:
     nodes: frozenset[Node] = frozenset()
     pages: tuple[Box, ...] = ()
     texts: list[Text] = field(default_factory=list)
+    frames: list[Box] = field(default_factory=list)
 
 
 ACCESSIBLE, COMPONENT = "org.a11y.atspi.Accessible", "org.a11y.atspi.Component"
@@ -846,7 +850,8 @@ class Tree:
         cut = len(nodes) > MAX_ASKED or long and not brief
         if len(nodes) > MAX_ASKED and not places:  # what is open on top usually comes last
             nodes = nodes[:MAX_ASKED * 2 // 3] + nodes[-MAX_ASKED // 3:]
-        items = self._describe(nodes[:2500], unseen, window, _scale(size, window), brief, places)
+        inner = self._search(frame, SHOWING, (FRAME,)) or [] if places else []
+        items = self._describe([*nodes[:2500], *inner], unseen, window, _scale(size, window), brief, places)
         self.pages = [(i.node, i.box) for i in items if i.role == WEB_PAGE and i.box]
         if window.active and self._woke(items):
             return self._view(window, frame, size, brief, places)
@@ -855,7 +860,8 @@ class Tree:
         if menus:
             items += self._describe(menus, {}, replace(window, x=ELSEWHERE, y=ELSEWHERE), 1.0, brief)
         view = _arrange(items, covered, window)
-        return replace(view, nodes=frozenset([*nodes, *menus]), texts=_joined(items) if places else [], pages=tuple(b for _, b in self.pages),
+        return replace(view, nodes=frozenset([*nodes, *menus]), texts=_joined(items) if places else [],
+                       frames=[*(i.box for i in items if i.role == FRAME and i.box), *(b for _, b in self.pages[1:])] if places else [], pages=tuple(b for _, b in self.pages),
                        truncated=view.truncated or cut or time.monotonic() > self.deadline)
 
     def _woke(self, items: list[Item]) -> bool:
@@ -991,7 +997,7 @@ class Tree:
             around = self._ask([_box(Node(*parent))])[0] if parent and parent[1] != NO_NODE else None
             ratio = _ratio(page.box, Box(*around)) if around else 1.0
             if ratio != 1.0:
-                inside = self._search(page.node, VISIBLE, ROLES) or []
+                inside = self._search(page.node, VISIBLE, (*ROLES, FRAME)) or []
                 web |= dict.fromkeys([page.node, *inside], ratio)
 
         def place(i: Item) -> Item:
