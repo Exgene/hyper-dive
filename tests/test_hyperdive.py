@@ -784,29 +784,38 @@ async def test_what_already_worked_is_not_done_again_once_the_request_is_met():
     assert h.log == [("media", "next")] * 2
 
 
-async def test_a_toggle_is_not_pressed_back_under_its_new_name():
-    h, f = Hands(), Fake("click 1\n", "click 1\n", "click 1\n")
-    a = agent(f, h)
-    a.senses = Senses.of(lambda: Screen(screen().windows, [
-        Element(1, "button", "Repeat one" if h.log else "Repeat off", 10, 20, node=("bus", "/1"))]))
-    await a.run("repeat this song")
-    assert len(h.log) == 1
-
-
 async def test_a_request_that_is_met_ends_even_if_the_planner_goes_on():
     h, f = Hands(), Fake("media seek -10\n", "click 1\ntype x\n")
     assert (await agent(f, h).run("go back a bit")).startswith("Done: ") and h.log == [("media", "seek -10")]
 
 
-async def test_a_press_is_not_taken_back_when_it_is_unclear_whether_it_was_right():
-    for met, presses in ((0.6, 1), (0.1, 3)):
-        h, f = Hands(), Fake(*["click 1\n"] * 9)
-        f.met = met
+@pytest.mark.parametrize("met", [0.1, 0.6, 0.95])
+async def test_a_press_is_never_taken_back(met):
+    h, f = Hands(), Fake(*["click 1\n"] * 9)
+    f.met = met
+    a = agent(f, h)
+    a.senses = Senses.of(lambda: Screen(screen().windows, [
+        Element(1, "button", ("Hold", "Resume")[len(h.log) % 2], 10, 20, node=("bus", "/1"))]))
+    r = await a.run("pause the music")
+    assert len(h.log) == 1 and "would undo" in r and "“Hold” took effect" in r
+
+
+async def test_a_button_with_several_choices_may_be_pressed_until_it_comes_round():
+    names = ["Repeat off", "Repeat all", "Repeat one"]
+    for plan, presses, want in ((["click 1\n", "click 1\n", "done ok"], 2, "ok"), (["click 1\n"] * 9, 3, "stopped: I am not sure")):
+        h, f = Hands(), Fake(*plan)
         a = agent(f, h)
-        a.senses = Senses.of(lambda: Screen(screen().windows, [
-            Element(1, "button", ("Hold", "Resume")[len(h.log) % 2], 10, 20, node=("bus", "/1"))]))
-        r = await a.run("pause the music")
-        assert r.startswith("stopped: I am not sure") and len(h.log) <= presses
+        a.senses = Senses.of(lambda: Screen(screen().windows, [Element(1, "button", names[len(h.log) % 3], 10, 20, node=("bus", "/1"))]))
+        assert (await a.run("keep repeating this song")).startswith(want) and len(h.log) == presses
+
+
+def test_a_step_of_a_dialog_is_not_a_toggle():
+    from hyperdive.outcome import flipped
+    def at(name, *others): return Screen(screen().windows, [Element(1, "button", name, 1, 1, node=("b", "/1")),
+                                                           *(Element(i, "button", o, i, i) for i, o in enumerate(others, 2))])
+    one = at("Next", "Name", "Street")
+    assert flipped(one.elements[0], one, at("Finish", "Card", "Date")) == ""
+    assert flipped(one.elements[0], one, at("Pause", "Name", "Street")) == "Pause"
 
 
 async def test_enter_does_not_press_a_risky_button_again():

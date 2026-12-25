@@ -98,6 +98,16 @@ def same_control(a: str, b: str) -> bool:
     return bool(x and y) and (x <= y or y <= x)
 
 
+def flipped(target: Element, before: Screen, after: Screen) -> str:
+    """The new name of a button that did its work and now offers to undo it, as Pause becomes Play. Not one that
+    goes through choices and shares a word with the next ("Repeat off", "Repeat all"), nor a step of a dialog."""
+    now = next((e for e in after.elements if target.node and e.node == target.node), None)
+    if not now or now.name == target.name or set(guard.fold(now.name).split()) & set(guard.fold(target.name).split()):
+        return ""
+    old, new = ({(e.role, e.name) for e in s.elements if e.node != target.node} for s in (before, after))
+    return now.name if len(old ^ new) <= 2 else ""
+
+
 def only_focus(seen: str) -> bool:
     """The keyboard went to what was clicked, but nothing else happened (yet)."""
     return seen.startswith("the keyboard is in") and "; " not in seen
@@ -156,7 +166,6 @@ def window_done(cmd: Command, window: Window | None, after: Screen) -> bool | No
 # --- Is the request met? -------------------------------------------------------------------------
 
 MET = 0.8  # finished requests scored 0.89 or more, unfinished ones 0.72 or less
-UNSURE = 0.4
 TIMEOUT = 1.5
 
 

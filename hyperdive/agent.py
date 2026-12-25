@@ -11,7 +11,7 @@ from . import guard, hypr, picture
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands
 from .media import Playing
-from .outcome import MET, UNSURE, WRITABLE, Kind, Outcome, Review, Senses, answered, find_again, holds, new_playback, only_focus, pictured, review, same_control, typed, window_done
+from .outcome import MET, WRITABLE, Kind, Outcome, Review, Senses, answered, find_again, flipped, holds, new_playback, only_focus, pictured, review, same_control, typed, window_done
 from .screen import Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -285,6 +285,8 @@ class Agent:
         self.risky = False               # the action being done needed approval
         self.checked: asyncio.Task[Review | None] | None = None  # was the request met by what the last step did?
         self.names: dict[Node, list[str]] = {}  # what a button was called each time it was pressed
+        self.undo: dict[Node, str] = {}  # buttons that did their work and now offer the opposite
+        self.warned = False              # that a press would undo the one before it
         self.spent: list[str] = []       # risky controls that were pressed, maybe with success
         self.look_closely = False
         self.native = False              # the last click was the app's own action, without the pointer
@@ -465,6 +467,12 @@ class Agent:
         if self._pressed_already(cmd, target, screen):
             self._record(label, "skipped", "not pressed again: it may have worked the first time")
             return "look"
+        if self._would_undo(cmd, target):
+            if self.warned:
+                return f"I stopped, because {label} would undo what I did. {self._account()}"
+            self.warned = True
+            self._note(f"{label}: not pressed, that would undo what was just done")
+            return "look"
         if enough := await self._enough(target):
             return enough
         verdict = await item.verdict
@@ -546,6 +554,12 @@ class Agent:
             return any(same_control(focus.name, name) for name in self.spent)
         return self.last is not None and self.last.outcome.risky
 
+    def _would_undo(self, cmd: Command, target: Element | None) -> bool:
+        """The very next action takes back the last one. Planners do that when they do not see that it worked."""
+        last = self.last
+        return bool(target and target.node and cmd.verb in CLICKS and last and last.target
+                    and last.target.node == target.node and self.undo.get(target.node) == target.name)
+
     async def _enough(self, target: Element | None) -> str | None:
         """Planners forget to say done and go on: one more song skipped, a button pressed back to what it
         was. So before acting again on what just worked, know whether that was already all of it."""
@@ -554,13 +568,12 @@ class Agent:
         last = self.last
         if not found or not last:
             return None
-        if found.met >= MET:
-            return f"Done: {last.outcome.fact}"
-        if not (target and last.target and target.node and target.node == last.target.node and target.name != last.target.name):
-            return None
-        # The press gave the button this new name, so another one may well take it back.
+        renamed = target and last.target and target.node and target.node == last.target.node and target.name != last.target.name
+        if not renamed:
+            return f"Done: {last.outcome.fact}" if found.met >= MET else None
+        # A button that goes through several choices ("Repeat off", "Repeat all") may need another press.
         self.names.setdefault(target.node, []).append(last.target.name)
-        if found.met > UNSURE or target.name in self.names[target.node]:
+        if target.name in self.names[target.node]:
             return f"stopped: I am not sure that this is what you wanted. {self._account()}"
         return None
 
@@ -644,6 +657,9 @@ class Agent:
                                          else ("unchanged", "the text did not arrive in the field with the keyboard")))
         if cmd.verb == "click" and target.role not in WRITABLE and only_focus(seen):
             seen = ""
+        if seen and target and (now := flipped(target, before, self.now)):
+            self.undo = {target.node: now}
+            return self._record(label, "changed", f"“{guard.clean(target.name)}” took effect. To undo it, the same button now offers “{guard.clean(now)}”")
         if seen:
             return self._record(label, "changed", seen)
         if cmd.verb == "click" and target.role in WRITABLE and any(
