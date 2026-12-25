@@ -8,18 +8,39 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from .types import Window
+from .types import Window, Workspace
 
 ADDRESS = re.compile(r"0x[0-9a-f]+")
+DIRECTIONS = {"left": "l", "right": "r", "up": "u", "down": "d"}
+# What the planner may say, and what Hyprland calls it.
+RELATIVE = {"next": "e+1", "previous": "e-1", "last": "previous", "empty": "empty"}
+SPECIAL = "special"
 
 
 @dataclass(frozen=True)
 class Client(Window):
     first_app: str = ""  # the class it started with, so an app cannot rename itself past the block list
+    capture_id: str = ""
 
 
 class _Active(BaseModel):
     address: str = ""  # Hyprland answers {} when nothing has focus
+
+
+class _Place(BaseModel):
+    name: str = ""
+
+
+class _Workspace(_Place):
+    monitor: str = ""
+    windows: int = 0
+
+
+class _Monitor(BaseModel):
+    name: str
+    focused: bool = False
+    shown: _Place = Field(_Place(), alias="activeWorkspace")
+    overlay: _Place = Field(_Place(), alias="specialWorkspace")
 
 
 class _Client(BaseModel):
@@ -32,9 +53,14 @@ class _Client(BaseModel):
     size: tuple[int, int]
     mapped: bool = True
     recent: int = Field(99, alias="focusHistoryID")
+    workspace: _Place = _Place()
+    floating: bool = False
+    fullscreen: int = 0
+    capture_id: str = Field("", alias="stableId")
 
 
 _CLIENTS = TypeAdapter(list[_Client])
+_WORKSPACES, _MONITORS = TypeAdapter(list[_Workspace]), TypeAdapter(list[_Monitor])
 
 
 def _request(message: str) -> str:
@@ -66,8 +92,21 @@ def windows(active: str | None = None) -> list[Client]:
         address = _Active.model_validate_json(front).address if active is None else active
     except ValidationError as e:
         raise RuntimeError(f"unexpected answer from Hyprland: {e.errors()[0]['msg']}") from e
-    return [Client(c.address, c.app, c.title, c.pid, *c.at, *c.size, c.address == address, c.first_app)
+    return [Client(c.address, c.app, c.title, c.pid, *c.at, *c.size, c.address == address, c.workspace.name,
+                   c.floating, c.fullscreen > 0, c.first_app, c.capture_id)
             for c in sorted(clients, key=lambda c: c.recent) if c.mapped]
+
+
+def workspaces() -> list[Workspace]:
+    try:
+        listed, _, monitors = _request("[[BATCH]]j/workspaces;j/monitors").partition("\n\n\n")
+        found, screens = _WORKSPACES.validate_json(listed), _MONITORS.validate_json(monitors)
+    except ValidationError as e:
+        raise RuntimeError(f"unexpected answer from Hyprland: {e.errors()[0]['msg']}") from e
+    shown = {name for m in screens for name in (m.shown.name, m.overlay.name) if name}
+    current = {m.overlay.name or m.shown.name for m in screens if m.focused}
+    return [Workspace(w.name, w.monitor, w.windows, w.name in shown, w.name in current)
+            for w in sorted(found, key=lambda w: (not w.name.isdecimal(), w.name.zfill(4)))]
 
 
 def active_address() -> str:
@@ -81,7 +120,45 @@ def move_cursor(x: int, y: int) -> None:
     dispatch(f"hl.dsp.cursor.move({{ x = {int(x)}, y = {int(y)} }})")
 
 
-def focus(address: str) -> None:
+def _window(address: str) -> str:
     if not ADDRESS.fullmatch(address):
         raise ValueError("bad window address")
-    dispatch(f'hl.dsp.focus({{ window = "address:{address}" }})')
+    return f'window = "address:{address}"'
+
+
+def _workspace(target: str) -> str:
+    if target != SPECIAL and target not in RELATIVE and not re.fullmatch(r"[1-9][0-9]{0,2}", target):
+        raise ValueError(f"no workspace {target!r}")
+    return f'workspace = "{RELATIVE.get(target, target)}"'
+
+
+def focus(address: str) -> None:
+    dispatch(f"hl.dsp.focus({{ {_window(address)} }})")
+
+
+def go_to(target: str) -> None:
+    """Show a workspace: a number, a word from RELATIVE, or the special (scratchpad) one."""
+    where = _workspace(target)
+    dispatch("hl.dsp.workspace.toggle_special()" if target == SPECIAL else f"hl.dsp.focus({{ {where} }})")
+
+
+def send_to(address: str, target: str) -> None:
+    """Move a window to a workspace without following it."""
+    dispatch(f"hl.dsp.window.move({{ {_workspace(target)}, follow = false, {_window(address)} }})")
+
+
+def shift(address: str, direction: str) -> None:
+    dispatch(f'hl.dsp.window.move({{ direction = "{DIRECTIONS[direction]}", {_window(address)} }})')
+
+
+def toggle_floating(address: str) -> None:
+    dispatch(f'hl.dsp.window.float({{ action = "toggle", {_window(address)} }})')
+
+
+def toggle_fullscreen(address: str) -> None:
+    dispatch(f"hl.dsp.window.fullscreen({{ {_window(address)} }})")
+
+
+def close(address: str) -> None:
+    """Ask the window to close, as its own close button would."""
+    dispatch(f"hl.dsp.window.close({{ {_window(address)} }})")

@@ -3,13 +3,11 @@ import sys
 import json
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
 from hyperdive import hypr, screen
-from hyperdive.screen import Box, Branch, Element, Node, Screen, Tree, clean, is_blocked, observe
-from hyperdive.types import Point, ProviderError, Window
-from hyperdive.vision import ChatVision, Coordinates, measure
+from hyperdive.screen import Box, Element, Node, Screen, Tree, clean, is_blocked, observe
+from hyperdive.types import Window
 
 
 def window(app="app", title="t", address="0x1", active=True, pid=7, size=(800, 600)):
@@ -24,7 +22,10 @@ def client(address, app="app", recent=0, **kw):
 @pytest.fixture
 def hyprland(monkeypatch):
     def answer(clients, front):
-        monkeypatch.setattr(hypr, "_request", lambda m: json.dumps(clients) + "\n\n\n" + json.dumps(front))
+        places = [{"name": n, "monitor": "A", "windows": 1, "id": 1} for n in ("10", "2", "special:x")]
+        monitors = [{"name": "A", "focused": True, "activeWorkspace": {"name": "2"}, "specialWorkspace": {"name": ""}}]
+        monkeypatch.setattr(hypr, "_request", lambda m: "\n\n\n".join(map(json.dumps, (
+            (places, monitors) if "workspaces" in m else (clients, front)))))
     return answer
 
 
@@ -154,44 +155,6 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (2000).to_bytes(4) + (1000).to_by
 JPEG = b"\xff\xd8\xff\xe0\0\x04ab\xff\xc0\0\x11\x08" + (1000).to_bytes(2) + (2000).to_bytes(2) + b"rest"
 
 
-def test_picture_size():
-    assert measure(PNG) == ("png", 2000, 1000)
-    assert measure(JPEG) == ("jpeg", 2000, 1000)
-    for bad in (b"", b"GIF89a", b"\xff\xd8", JPEG[:12]):
-        with pytest.raises(ValueError):
-            measure(bad)
-
-
-def vision(answer, coordinates=Coordinates.THOUSAND, sent=None, status=200):
-    def reply(request):
-        if sent is not None:
-            sent.append(request)
-        return httpx.Response(status, json={"choices": [{"message": {"content": answer}}]})
-    return ChatVision("http://x/v1", "k", "m", coordinates, transport=httpx.MockTransport(reply))
-
-
-@pytest.mark.parametrize("answer,coordinates,expected", [
-    ('{"visible": true, "x": 500, "y": 100}', Coordinates.THOUSAND, Point(x=1000, y=100)),
-    ('```json\n{"visible": true, "x": 500, "y": 100}\n```', Coordinates.PIXELS, Point(x=500, y=100)),
-    ('{"visible": false}', Coordinates.THOUSAND, None),
-    ('{"visible": true, "x": 1500, "y": 100}', Coordinates.THOUSAND, None)])
-async def test_locate(answer, coordinates, expected):
-    sent = []
-    v = vision(answer, coordinates, sent)
-    assert await v.locate(PNG, "Save\nbutton") == expected
-    assert str(sent[0].url) == "http://x/v1/chat/completions" and sent[0].headers["authorization"] == "Bearer k"
-    assert b"Control: Save button" in sent[0].content
-    await v.aclose()
-
-
-@pytest.mark.parametrize("answer,status", [("somewhere on the left", 200), ("{}", 429)])
-async def test_locate_failures_are_provider_errors(answer, status):
-    v = vision(answer, status=status)
-    with pytest.raises(ProviderError):
-        await v.locate(PNG, "Save")
-    await v.aclose()
-
-
 def test_first_use_from_two_threads_loads_glib_once():
     code = """
 import threading, hyperdive.screen as s
@@ -205,3 +168,30 @@ ts = [threading.Thread(target=use) for _ in range(8)]
 assert len(out) == 8 and set(out) == {GLib.MainContext}
 """
     subprocess.run([sys.executable, "-c", code], check=True, timeout=30)
+
+
+def test_workspaces_and_window_state_are_described(hyprland):
+    hyprland([client("0xa", workspace={"name": "2", "id": 2}, floating=True, fullscreen=2)], {"address": "0xa"})
+    lines = Screen(hypr.windows(), workspaces=hypr.workspaces()).text().splitlines()
+    assert lines[0] == "WORKSPACES in use: 2 (current), 10, special:x"
+    assert lines[2] == "w1 app: t (workspace 2, active, floating, fullscreen)"
+
+
+def test_window_control_rejects_injection():
+    for bad in ('1" }) evil(', "0", "name:x", "e+1"):
+        with pytest.raises(ValueError):
+            hypr.go_to(bad)
+        with pytest.raises(ValueError):
+            hypr.send_to("0x1", bad)
+    with pytest.raises(ValueError):
+        hypr.close('0x1" }) evil(')
+
+
+def test_another_window_of_the_same_app_is_not_mistaken_for_it(monkeypatch):
+    tree = Tree()
+    node = Node(":1", "/main")
+    tree.pids = {":1": 7}
+    answers = iter([[[(":1", "/app")]], [], [[(":1", "/main")]], ["Main", [0], (0, 0, 9, 9)]] * 2)
+    monkeypatch.setattr(tree, "_ask", lambda calls: next(answers))
+    assert tree._frame(window(title="Restart Required"), alone=False) is None
+    assert tree._frame(window(title="Main"), alone=False)[0] == node

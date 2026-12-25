@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import hypr
-from .types import Window
+from .types import Window, Workspace
 
 try:  # first use from two threads at once would load GLib twice, and its types would not match
     from gi.repository import Gio as _gio, GLib as _glib  # noqa: F401
@@ -55,13 +55,20 @@ class Screen:
     elements: list[Element] = field(default_factory=list)
     blocked: bool = False
     truncated: bool = False
+    workspaces: list[Workspace] = field(default_factory=list)
+    spotted: list[Element] = field(default_factory=list)  # found by looking at a picture, not listed by the app
 
     @property
     def active(self) -> Window | None:
         return next((w for w in self.windows if w.active), None)
 
     def element(self, id: str) -> Element | None:
-        return next((e for e in self.elements if str(e.id) == id.strip()), None)
+        return next((e for e in [*self.elements, *self.spotted] if str(e.id) == id.strip()), None)
+
+    def spot(self, x: int, y: int, name: str) -> Element:
+        """Remember a control seen in a picture, so it is checked and clicked like any other."""
+        self.spotted.append(Element(1001 + len(self.spotted), "button", clean(name), x, y))
+        return self.spotted[-1]
 
     def window(self, ref: str) -> Window | None:
         ref = ref.strip().lower().removeprefix("w")
@@ -70,9 +77,15 @@ class Screen:
         return None
 
     def text(self) -> str:
-        lines = ["WINDOWS"]
+        lines = []
+        if self.workspaces:
+            several = len({w.monitor for w in self.workspaces}) > 1
+            lines.append("WORKSPACES in use: " + ", ".join(
+                clean(w.name, 30) + (f" on {clean(w.monitor, 30)}" if several else "")
+                + (" (current)" if w.current else " (visible)" if w.visible else "") for w in self.workspaces))
+        lines.append("WINDOWS")
         for i, w in enumerate(self.windows, 1):
-            lines.append(f"w{i} {clean(w.app)}: {clean(w.title)}{' (active)' if w.active else ''}")
+            lines.append(f"w{i} {clean(w.app)}: {clean(w.title)}{_notes(w)}")
         lines.append("ELEMENTS in active window")
         lines += [f"[{e.id}] {e.role}: {e.name}" for e in self.elements]
         if not self.elements:
@@ -80,6 +93,12 @@ class Screen:
         if self.truncated:
             lines.append("(list cut short)")
         return "\n".join(lines)
+
+
+def _notes(w: Window) -> str:
+    notes = [f"workspace {clean(w.workspace, 30)}" if w.workspace else "", "active" if w.active else "",
+             "floating" if w.floating else "", "fullscreen" if w.fullscreen else ""]
+    return f" ({', '.join(filter(None, notes))})" if any(notes) else ""
 
 
 def clean(s: str, limit: int = 80) -> str:
@@ -110,12 +129,12 @@ def apps() -> str:
 def observe(active: str | None = None) -> Screen:
     """Read the screen. Pass the active window if our own popup currently has the keyboard."""
     all_windows = hypr.windows(active)
-    screen = Screen([w for w in all_windows if not is_blocked(w)])
+    screen = Screen([w for w in all_windows if not is_blocked(w)], workspaces=hypr.workspaces())
     front = next((w for w in all_windows if w.active), None)
     if front and is_blocked(front):
         screen.blocked = True
     elif front:
-        screen.elements, screen.truncated = _tree().read(front)
+        screen.elements, screen.truncated = _tree().read(front, alone=sum(w.pid == front.pid for w in all_windows) == 1)
     return screen
 
 
@@ -180,7 +199,7 @@ class Tree:
         self.pids: dict[str, int] = {}  # bus names are never reused, so this cannot go stale
         self.deadline = 0.0
 
-    def read(self, window: Window) -> tuple[list[Element], bool]:
+    def read(self, window: Window, alone: bool = True) -> tuple[list[Element], bool]:
         try:
             from gi.repository import GLib
         except ImportError:
@@ -192,7 +211,7 @@ class Tree:
             try:
                 if self.bus is None or self.bus.is_closed():
                     self._connect()
-                frame = self._frame(window)
+                frame = self._frame(window, alone)
                 return self._elements(window, *frame) if frame else ([], False)
             except GLib.Error:
                 return [], False
@@ -232,7 +251,7 @@ class Tree:
             self.context.iteration(True)
         return replies
 
-    def _frame(self, window: Window) -> tuple[Node, Box] | None:
+    def _frame(self, window: Window, alone: bool = True) -> tuple[Node, Box] | None:
         """The accessible object for this window."""
         from gi.repository import GLib
         found = [Node(*n) for n in self._ask([Call(REGISTRY, ACCESSIBLE, "GetChildren")])[0] or []]
@@ -248,7 +267,8 @@ class Tree:
         facts = self._ask([q for f in frames for q in (_name(f), _state(f), _box(f))])
         known = [(f, facts[3 * i] or "", (facts[3 * i + 1] or [0])[0], Box(*facts[3 * i + 2] or (0,) * 4))
                  for i, f in enumerate(frames)]
-        if len(known) > 1:  # one process can own several windows
+        # One process can own several windows, and not every one of them is listed here.
+        if len(known) > 1 or not alone:
             known = [k for k in known if k[1] == window.title]
         if len(known) > 1:
             known = [k for k in known if k[2] & ACTIVE]
