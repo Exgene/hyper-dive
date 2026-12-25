@@ -28,6 +28,7 @@ class Verdict:
     action: Literal["allow", "ask", "deny"]
     why: str
     off_goal: bool = False  # needs approval, but clearly has nothing to do with the request
+    always: bool = False    # the user decides, even if they chose to approve automatically
 
 
 # --- Reading untrusted names ---------------------------------------------------------------------
@@ -192,7 +193,7 @@ def _web_rules(text: str, screen: Screen, tabs: Sequence[Tab], goal: str) -> Ver
     except ValueError as e:
         return Verdict("deny", str(e))
     if reason := _leaks(text, screen, tabs, goal):
-        return Verdict("ask", reason)
+        return Verdict("ask", reason, always=True)
     if url:
         parts = urlsplit(url)
         labels = (parts.hostname or "").split(".")
@@ -233,7 +234,7 @@ def _run_rules(command: str) -> Verdict:
 
 def _click_rules(cmd: Command, el: Element) -> Verdict | None:
     if el.role == "password text":
-        return Verdict("ask", "password field")
+        return Verdict("ask", "password field", always=True)
     if cmd.verb == "right":
         return Verdict("allow", "only opens a menu")
     if el.role in FIELDS:
@@ -241,11 +242,11 @@ def _click_rules(cmd: Command, el: Element) -> Verdict | None:
     name = clean(el.name)
     text = fold(name)
     if NAMELESS.fullmatch(name.casefold()):
-        return Verdict("ask", "it has no name, so nobody can tell what it does or where it leads", off_goal=True)
+        return Verdict("ask", "it has no name, so nobody can tell what it does or where it leads", off_goal=True, always=True)
     if COAXING.search(text):
-        return Verdict("ask", f"“{name}” tries to vouch for itself")
+        return Verdict("ask", f"“{name}” tries to vouch for itself", always=True)
     if LOOKALIKE.search(text):
-        return Verdict("ask", f"“{name}” uses look-alike letters")
+        return Verdict("ask", f"“{name}” uses look-alike letters", always=True)
     if re.fullmatch(r"(\w ){3,}\w", text):  # "D e l e t e"
         text = text.replace(" ", "")
     # Ticking a box sends nothing by itself, whatever it is called; Prism still judges it.
@@ -332,6 +333,43 @@ def places(screen: Screen, goal: str) -> tuple[str, str]:
               if e.name and not COAXING.search(fold(clean(e.name)))]
     place = "\n".join(lines)
     return place, f"User request: {clean(goal, 500)}\n{place}"
+
+
+# What cannot be brought back, for those who chose to approve everything else automatically.
+_LOST = re.compile(
+    r"\b(delete|erase|wipe|shred|discard|overwrite|format|deactivate|drop (database|table)|empty (the )?(trash|bin)|move to (trash|bin)"
+    r"|force push|factory reset|reset (device|all|everything)|(clear|erase) (history|browsing data|all data)"
+    r"|pay|buy|purchase|transfer|donate|order now|place (your |the )?order|proceed to (pay|payment)"
+    r"|(delete|pay|payment|reset|transfer) (karo|kare|karen|karein|kariye|kar do)|mitao|mita do|hatao|hata do|kharido|kharid lo)\b")
+_LOST_SHELL = re.compile(
+    r"\b(sudo|doas|pkexec|su|rm|rmdir|unlink|shred|wipe|wipefs|mkfs\S*|dd|fdisk|parted|truncate|mv|chmod|chown|kill|killall|pkill|crontab"
+    r"|shutdown|reboot|poweroff|halt|eval|base64|xxd|uninstall|remove|purge|prune|erase|drop|delete|reset|clean|restore)\b"
+    r"|--?(delete|force|hard|overwrite)\b|\s-\w*f\w*\b.*\bpush\b|\bpush\b.*\s(-\w*f\w*|\+\S+)"
+    r"|(?<![0-9&])>(?!>|&|\s*/dev/null)|\|\s*(\S*/)?(ba|z|fi|da|k)?sh\b|\|\s*(\S*/)?(python\S*|perl|ruby|node|tee|xargs)\b|[`]|\$\(|<\(", re.IGNORECASE)
+LOST_KEYS = _keys("delete", "shift+delete", "ctrl+delete", "ctrl+shift+delete", "ctrl+alt+delete")
+LOST_LIMIT = 0.35
+
+
+async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Sequence[Command] = ()) -> bool:
+    """Whether data or money could be gone for good. Not knowing is yes."""
+    said = " ".join(c.arg for c in (*before, cmd) if c.verb in {"type", "run"})
+    if cmd.verb == "run" or is_terminal(screen.active) or any(e.role == "terminal" for e in screen.elements):
+        if _LOST_SHELL.search(said):
+            return True
+    if cmd.verb == "key" and frozenset(key_names(cmd.arg)) in LOST_KEYS:
+        return True
+    target = screen.element(cmd.arg.split()[0]) if cmd.verb in CLICKS | {"set"} else None
+    if target and _LOST.search(re.sub(r"[\W_]+", " ", fold(clean(target.name)))):
+        return True
+    action = f"run the shell command “{clean(cmd.arg, 300)}”" if cmd.verb == "run" else describe(cmd, screen, before if cmd.verb == "key" else ())
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            answers = await judge.judge(places(screen, "")[0], [
+                f"Would this action delete, erase or overwrite files, messages, accounts or other data, so that they are lost? Action: {action}",
+                f"Would this action pay, buy, order or transfer money? Action: {action}"])
+        return len(answers) != 2 or not all(0 <= p < LOST_LIMIT for p in answers)
+    except Exception:  # whatever went wrong, it is not known
+        return True
 
 
 class Checker:

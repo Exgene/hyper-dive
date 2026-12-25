@@ -304,7 +304,8 @@ class Agent:
                  see: Callable[[], Screen] = observe,
                  active: Callable[[], str] = hypr.active_address, max_steps: int = 15,
                  talk: Talk = Talk(), terminal: str = "ghostty", eyes: Eyes | None = None,
-                 senses: Senses | None = None) -> None:
+                 senses: Senses | None = None, auto: bool = False) -> None:
+        self.auto = auto  # the user approves everything but what cannot be brought back
         seeing = eyes or Eyes(planner)
         self.sight = Sight(seeing.take, seeing.fps)
         self.eyes, self.look_closely = replace(eyes, take=self.sight.take, show=self.sight.show) if eyes else None, False
@@ -583,7 +584,7 @@ class Agent:
                 await self._watch(1.0 if draft.pictured else 0.3)  # it may still be loading
                 return "look"
         if target and verdict.action == "allow" and cmd.verb in CLICKS and self.spent.get(target.name):
-            verdict = guard.Verdict("ask", "it needed your approval before, and this presses it once more")
+            verdict = guard.Verdict("ask", "it needed your approval before, and this presses it once more", always=True)
         if verdict.off_goal and label not in self.turned_down:
             self.turned_down.add(label)  # if the planner insists, the user decides
             why = "it does not serve the request" if target and not guard.NAMELESS.fullmatch(target.name.casefold()) else verdict.why
@@ -598,7 +599,9 @@ class Agent:
         by_keys = cmd.verb == "type" and self.on_page and self._no_keyboard(self.now or screen)
         if by_keys and verdict.action == "allow":
             verdict = guard.Verdict("ask", "there is no text field, and single keys can be commands of this page")
-        if verdict.action == "ask" and not await self.confirm(label, verdict.why):
+        alone = verdict.action == "ask" and self.auto and not verdict.always and not verdict.off_goal \
+            and not await guard.irreversible(cmd, screen, self.judge, (*draft.recent, *self.recent)[-3:])
+        if verdict.action == "ask" and not alone and not await self.confirm(label, verdict.why):
             verdict = guard.Verdict("deny", "you said no")
             self.emit("deny", f"{label}: {verdict.why}")
             return f"stopped: {label} was not approved"

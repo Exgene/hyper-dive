@@ -32,6 +32,8 @@ class Config(BaseModel):
         "always", description="when your voice interrupts: while it works or speaks, only while it speaks, or never")
     follow_up_seconds: float = Field(12, ge=0, le=300, description="stay open for another request; 0 closes")
     result_seconds: float = Field(6, ge=1, le=60, description="how long a last message stays visible")
+    approve: Literal["ask", "auto"] = Field(
+        "ask", description="ask before what is risky, or only before what deletes, pays or cannot be judged")
     stop_on_mouse: int = Field(300, ge=0, description="mouse travel that stops the agent; 0 turns it off")
 
     vision_coordinates: Literal["thousand", "pixels"] = Field(

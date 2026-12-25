@@ -425,3 +425,18 @@ async def test_it_does_not_switch_back_unless_that_was_asked_for():
         a.senses = agents.Senses.of(lambda: desk(h))
         assert await a.run("open the music") == "The music is here.\n- one song\n- another song"  # every line of it
         assert [e[1] for e in h.log] == went
+
+
+@pytest.mark.parametrize("plan, lost, asks", [
+    ("click 2", 0.0, False), ("run btop", 0.0, False), ("click 2", 0.9, True), ("run rm -rf build", 0.0, True),
+    ("key shift+delete", 0.0, True), ("click 4", 0.0, True)])
+async def test_automatic_approval_still_asks_before_something_is_lost(plan, lost, asks):
+    h, f = Hands(), Fake(f"{plan}\nlook", "done ok", risk=0.0)
+    judge = f.judge
+
+    async def answer(state, questions):
+        return [lost] * len(questions) if "so that they are lost" in questions[0] else await judge(state, questions)
+    f.judge = answer
+    a = agent(f, h, yes=False, auto=True)
+    await a.run("g")
+    assert bool(a.asked) == asks and bool(h.log) != asks

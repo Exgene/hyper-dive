@@ -228,7 +228,7 @@ class Core:
         await self._focus_back()
         agent = Agent(self.ai.planner, self.ai.judge, self.hands, self._emit, self._confirm, self._reply,
                       see=observe, active=hypr.active_address, talk=self._talk(),
-                      terminal=self.config.terminal, eyes=self._eyes())
+                      terminal=self.config.terminal, eyes=self._eyes(), auto=self.config.approve == "auto")
         self.goal = goal
         self._arm()
         work = asyncio.create_task(agent.run(goal, self.draft))
