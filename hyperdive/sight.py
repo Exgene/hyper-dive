@@ -13,23 +13,29 @@ BESIDE = 28  # pixels around a point that have to look the same
 
 
 class Sight:
-    def __init__(self, take: Callable[..., bytes | None]) -> None:
+    def __init__(self, take: Callable[[Window], bytes | None]) -> None:
         self.single = take
         self.live = False                    # wanted, which does not mean that it works
         self.watcher: Watcher | None = None
         self.shown: tuple[bytes, Frame] | None = None  # the picture the model was given, and what it was made of
         self.refused: set[str] = set()       # windows that cannot be watched
 
-    def take(self, window: Window, show: bool = False) -> bytes | None:
-        """`show`: this one is for the model, so places in it will be asked about."""
-        watcher = self._watch(window)
-        if not watcher or not (frame := watcher.latest(wait=0.3)):
-            self.shown = None if show else self.shown
-            return self.single(window, show)
+    def take(self, window: Window) -> bytes | None:
+        frame = self._frame(window)
+        return jpeg(frame) if frame else self.single(window)
+
+    def show(self, window: Window) -> bytes | None:
+        """For the model, so places in it will be asked about."""
+        self.shown = None
+        if not (frame := self._frame(window)):
+            return self.single(window)
         image = jpeg(frame)
-        if show:
-            self.shown = image, frame
+        self.shown = image, frame
         return image
+
+    def _frame(self, window: Window) -> Frame | None:
+        watcher = self._watch(window)
+        return watcher.latest(wait=0.3) if watcher else None
 
     def _watch(self, window: Window) -> Watcher | None:
         if self.watcher and (self.watcher.window.address != window.address or self.watcher.problem):

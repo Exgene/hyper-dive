@@ -96,7 +96,8 @@ class Talk:
 class Eyes:
     """How to look at apps that do not list their controls."""
     planner: Planner
-    take: Callable[..., bytes | None] = lambda window, show=False: picture.take(window)
+    take: Callable[[Window], bytes | None] = picture.take
+    show: Callable[[Window], bytes | None] | None = None  # the same, for a picture the model gets to see
     pixels: bool = False  # the model counts in pixels of the picture, not 0 to 1000
 
 
@@ -168,7 +169,7 @@ class Draft:
         window = screen.active
         # A terminal never lists controls, and pictures of one could give away secrets for nothing.
         if self.eyes and window and not screen.blocked and not guard.is_terminal(window):
-            self.photo = asyncio.create_task(asyncio.to_thread(self.eyes.take, window, True))
+            self.photo = asyncio.create_task(asyncio.to_thread(self.eyes.show or self.eyes.take, window))
 
     async def _picture(self, screen: Screen) -> bytes | None:
         """For the planner to look at, if it needs one."""
@@ -260,7 +261,7 @@ class Agent:
                  talk: Talk = Talk(), terminal: str = "ghostty", eyes: Eyes | None = None,
                  senses: Senses | None = None) -> None:
         self.sight = Sight((eyes or Eyes(planner)).take)
-        self.eyes, self.look_closely = replace(eyes, take=self.sight.take) if eyes else None, False
+        self.eyes, self.look_closely = replace(eyes, take=self.sight.take, show=self.sight.show) if eyes else None, False
         self.talk, self.terminal = talk, terminal
         self.planner, self.judge, self.hands, self.emit = planner, judge, hands, emit
         self.confirm, self.reply, self.active = confirm, reply, active
