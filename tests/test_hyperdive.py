@@ -5,6 +5,7 @@ import pytest
 
 from hyperdive import guard, media
 from hyperdive.agent import Agent, Draft, Eyes, same_words
+from hyperdive.apps import App, Opened
 from hyperdive.commands import Command, CommandError, LineParser, parse_line
 from hyperdive.hands import DryHands, key_names
 from hyperdive.screen import Element, Screen, clean, is_blocked
@@ -99,7 +100,7 @@ class Hands(DryHands):
     def click(self, x, y, button="left", count=1): self.log.append(("click", x, y))
     def type(self, text, terminal=False): self.log.append(("type", text))
     def key(self, combo): self.log.append(("key", combo))
-    def open(self, app): self.log.append(("open", app))
+    def open(self, app, new=False): self.log.append(("open", app, "new") if new else ("open", app))
     def run(self, command, terminal): self.log.append(("run", command, terminal))
     def media(self, action):
         self.log.append(("media", action))
@@ -261,7 +262,7 @@ async def test_several_things_open_in_different_places_from_one_plan():
     h, f = Hands(), Fake("workspace 3\nopen code\nworkspace 4\nopen code\nopen code\nmove w1 to workspace 2\ndone ok")
     a = agent(f, h)
     assert await a.run("g") == "ok"
-    assert h.log == [("workspace", "3"), ("open", "code"), ("workspace", "4"), ("open", "code"), ("open", "code"),
+    assert h.log == [("workspace", "3"), ("open", "code"), ("workspace", "4"), ("open", "code", "new"), ("open", "code", "new"),
                      ("move", "0x1", "2")] and not a.asked and len(f.seen) == 1
 
 
@@ -371,3 +372,27 @@ async def test_a_page_that_changed_meanwhile_is_not_clicked(now, why):
     a.see = lambda: Screen(screen().windows, next(looks, now))
     await a.run("g")
     assert h.log == [] and why in f.seen[1][1].content
+
+
+def test_quotes_around_the_whole_text_are_not_typed():
+    assert parse_line('type "wikipedia.org"').arg == "wikipedia.org" and parse_line('type say "hi"').arg == 'say "hi"'
+
+
+@pytest.mark.parametrize("line,action", [("open YouTube Music", "allow"), ("open यूट्यूब", "allow"), ("open code new", "allow"),
+                                         ("open ../x", "deny"), ("open a;b", "deny"), ("open -v", "deny"), ("open a$(b)", "deny")])
+def test_open_takes_names(line, action):
+    assert guard.rules(parse_line(line), screen()).action == action
+
+
+async def test_going_to_an_open_app_is_told_as_such_and_a_missing_app_is_a_failure():
+    class Desk(Hands):
+        def open(self, app, new=False):
+            if app == "nope":
+                raise RuntimeError("no such app")
+            return Opened(App(app, app), Window("0x2", "music", "Songs", 1, 0, 0, 9, 9, True, "10"), True)
+    f = Fake("open music\nlook", "done")
+    a = agent(f, Desk())
+    await a.run("g")
+    assert "it was already open, “Songs” is in front now on workspace 10" in f.seen[1][1].content and not a.asked
+    f = Fake("open nope\ndone Opened", "done there is no such app")
+    assert await agent(f, Desk()).run("g") == "there is no such app" and "no such app" in f.seen[1][1].content

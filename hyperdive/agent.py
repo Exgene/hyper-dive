@@ -18,7 +18,7 @@ SYSTEM = """You operate a Linux desktop for the user. Understand any Indian lang
 or mixed with English. Reply ONLY with commands, one per line, no explanations:
 click N | double N | right N    use an element number from ELEMENTS
 focus wN                        go to a window from WINDOWS, on whatever workspace it is
-open APP_ID                     start an app by desktop id, only from the APP_IDs list
+open APP_ID                     go to an app from the APP_IDs list, starting it if needed; open APP_ID new: another window
 workspace N                     show workspace N; also next, previous, last, empty (a free one) or special
 move wN WORKSPACE               send a window to a workspace, without following it
 place wN left|right|up|down     move a window within its workspace
@@ -225,12 +225,14 @@ class Agent:
         self.began = 0.0
         self.last: Done | None = None
         self.repeats = 0
+        self.opened: dict[str, Screen] = {}  # apps opened, and the look each was planned on
         self.recent: list[Command] = []  # typed or pressed since the last change of window
 
     async def run(self, goal: str, draft: Draft | None = None) -> str:
         """A draft that no longer fits the request is thrown away."""
         history: list[str] = []
         self.recent, self.last, self.repeats = [], None, 0
+        self.opened.clear()
         self.began = time.monotonic()
         if draft and not draft.fits(goal):
             draft.cancel()
@@ -352,7 +354,15 @@ class Agent:
             case "key": await asyncio.to_thread(h.key, cmd.arg)
             case "type": await asyncio.to_thread(h.type, cmd.arg, guard.is_terminal(screen.active))
             case "open":
-                await self._new_window(h.open, cmd.arg)
+                name = cmd.arg.removesuffix(" new")
+                # Twice in one plan is on purpose: "a terminal here and one there".
+                again = name != cmd.arg or self.opened.get(name) is screen
+                self.opened[name] = screen
+                if not (opened := await asyncio.to_thread(h.open, name, again)):
+                    return None
+                title = guard.clean(opened.window.title) or guard.clean(opened.window.app)
+                where = f" on workspace {opened.window.workspace}" if opened.window.workspace else ""
+                return f"{'it was already open' if opened.already_open else 'started'}, “{title}” is in front now{where}"
             case "run":
                 await self._new_window(h.run, cmd.arg, self.terminal)
             case "workspace":

@@ -76,6 +76,10 @@ def parse_line(line: str) -> Command | None:
             media.parse(arg)
         except ValueError as e:
             raise CommandError(f"media: {e}") from None
+    if verb == "type" and re.fullmatch(r'"[^"]+"|“[^”]+”', arg):
+        arg = arg[1:-1]  # quoted by the planner, not meant to be typed
+    if verb == "open":
+        arg = " ".join(arg.split())
     if verb == "scroll" and arg.split()[0] not in {"up", "down"}:
         raise CommandError("scroll needs up or down")
     if verb == "wait":

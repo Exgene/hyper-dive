@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Literal
 from pathlib import Path
 
-from . import hypr, media
+from . import apps, hypr, media
 from .config import without_keys
 
 Button = Literal["left", "right"]
@@ -125,21 +125,6 @@ def _run(args: list[str], check: bool = True) -> subprocess.CompletedProcess[byt
         raise RuntimeError(f"clipboard could not be saved, so nothing was typed ({args[0]})") from e
 
 
-def readable(app: str) -> list[str] | None:
-    """How to start a Chromium or Electron app so that it lists its controls. They do so only when
-    given this flag along with ACCESSIBILITY_ENABLED. None for every other app."""
-    from gi.repository import GioUnix
-    try:
-        info = GioUnix.DesktopAppInfo.new(app.removesuffix(".desktop") + ".desktop")
-        args = [a for a in shlex.split(info.get_commandline() or "") if not re.fullmatch(r"%[a-zA-Z]", a)]
-    except (TypeError, ValueError, AttributeError):
-        return None
-    program = shutil.which(args[0]) if args else None
-    if not program or not (Path(program).resolve().parent / "v8_context_snapshot.bin").exists():
-        return None
-    return [*args, "--force-renderer-accessibility"]
-
-
 class DryHands:
     dry = True
 
@@ -148,7 +133,7 @@ class DryHands:
     def key(self, combo: str) -> None: key_names(combo)
     def type(self, text: str, terminal: bool = False) -> None: pass
     def focus(self, address: str) -> None: pass
-    def open(self, app: str) -> None: pass
+    def open(self, app: str, new: bool = False) -> apps.Opened | None: return None
     def run(self, command: str, terminal: str) -> None: pass
     def workspace(self, target: str) -> None: pass
     def media(self, action: str) -> str: return ""
@@ -231,8 +216,9 @@ class RealHands(DryHands):
     def focus(self, address: str) -> None:
         hypr.focus(address)
 
-    def open(self, app: str) -> None:
-        self._start(readable(app) or ["gtk-launch", app], ACCESSIBILITY_ENABLED="1")
+    def open(self, app: str, new: bool = False) -> apps.Opened:
+        """Go to the app's window, or start it if it has none. Waits until it is in front."""
+        return apps.open_app(app, new)
 
     def run(self, command: str, terminal: str) -> None:
         """Run it in a new terminal window that stays open, so the user sees what happened."""

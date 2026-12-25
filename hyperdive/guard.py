@@ -133,8 +133,10 @@ def rules(cmd: Command, screen: Screen) -> Verdict | None:
     if cmd.verb in {"scroll", "workspace", "media"} | WINDOW_VERBS:
         return Verdict("allow", "harmless")
     if cmd.verb == "open":
-        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", cmd.arg):
-            return Verdict("deny", "not an app id")
+        name = cmd.arg.removesuffix(" new")
+        # Names are only looked up, never run. Letters of any script may be part of one.
+        if name != clean(name) or not re.match(r"\w", name) or re.search(r"[/\\;|&$<>=]", name):
+            return Verdict("deny", "not an app")
         return Verdict("allow", "opens an app")
     keys: frozenset[str] = frozenset()
     if cmd.verb == "key":

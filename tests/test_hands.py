@@ -126,7 +126,6 @@ def test_started_programs_never_see_a_key(monkeypatch):
     monkeypatch.setenv("SARVAM_API_KEY", "secret")
     monkeypatch.setenv("SHELL", "/bin/zsh")
     real = hands.RealHands.__new__(hands.RealHands)
-    real.open("code")
     real.run('echo "a b"; rm x', "ghostty")
-    assert seen[1][0][-1] == 'echo "a b"; rm x' and seen[1][0][:2] == ["ghostty", "-e"]
+    assert seen[0][0][-1] == 'echo "a b"; rm x' and seen[0][0][:2] == ["ghostty", "-e"]
     assert all("SARVAM_API_KEY" not in env for _, env in seen)
