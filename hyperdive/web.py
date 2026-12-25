@@ -11,13 +11,15 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TypeVar
 from urllib.parse import urlsplit
 
 from . import apps, hypr
 from .apps import App, bring_to_front
 from .screen import ACCESSIBLE, COLLECTION, Call, Node, Tree, _name, _state, clean, is_blocked
 from .types import Window
+
+Found = TypeVar("Found")
 
 
 class NotAllowed(ValueError):
@@ -184,45 +186,44 @@ class Tab:
     node: Node
 
 
-class _TabReader(Tree):
-    """Tabs are read from the browser's own controls, also in windows that are not in front."""
+class _Reader:
+    """Reads the browser's own controls, also in windows that are not in front.
 
-    def _with_bus(self, work: Callable[[], Any]) -> Any:
+    It has a connection of its own, so it never waits for a look at the screen.
+    """
+
+    def __init__(self) -> None:
+        self.tree = Tree()
+
+    def _run(self, work: Callable[[], Found], seconds: float = 0.4) -> Found:
         from gi.repository import GLib
-        with self.lock:
-            self.deadline = time.monotonic() + 0.4
-            self.context = self.context or GLib.MainContext.new()
-            self.context.push_thread_default()
-            try:
-                if self.bus is None or self.bus.is_closed():
-                    self._connect()
+        try:
+            with self.tree._session(seconds):
                 return work()
-            except GLib.Error as e:
-                raise RuntimeError(f"accessibility does not answer: {e.message}") from e
-            finally:
-                self.context.pop_thread_default()
+        except GLib.Error as e:
+            raise RuntimeError(f"accessibility does not answer: {e.message}") from e
 
     def tabs(self, windows: list[Window], every: list[Window]) -> list[Tab]:
-        return self._with_bus(lambda: [t for w in windows for t in self._tabs(w, _alone(w, every))])
+        return self._run(lambda: [t for w in windows for t in self._tabs(w, _alone(w, every))])
 
     def pages(self, windows: list[Window], every: list[Window]) -> list[Page]:
-        return self._with_bus(lambda: [self._page(w, _alone(w, every)) for w in windows])
+        return self._run(lambda: [self._page(w, _alone(w, every)) for w in windows])
 
     def _page(self, window: Window, alone: bool) -> Page:
-        frame = self._frame(window, alone)
+        frame = self.tree._frame(window, alone)
         node = next(iter(self._matches(frame[0], WEB_PAGE, SHOWN)), None) if frame else None
         if not node:
             return Page(window, window.title)
-        name, state, about = self._ask([_name(node), _state(node), Call(node, "org.a11y.atspi.Document", "GetAttributes")])
+        name, state, about = self.tree._ask([_name(node), _state(node), Call(node, "org.a11y.atspi.Document", "GetAttributes")])
         about = about or {}
         return Page(window, name or "", about.get("URI") or about.get("DocURL") or "", node, bool(state and state[0] & BUSY))
 
     def _tabs(self, window: Window, alone: bool) -> list[Tab]:
-        frame = self._frame(window, alone)
+        frame = self.tree._frame(window, alone)
         if not frame:
             return []
         nodes = self._matches(frame[0], PAGE_TAB)
-        facts = self._ask([q for n in nodes for q in (_name(n), _state(n), Call(n, ACCESSIBLE, "GetAttributes"))])
+        facts = self.tree._ask([q for n in nodes for q in (_name(n), _state(n), Call(n, ACCESSIBLE, "GetAttributes"))])
         found = [(n, *facts[3 * i:3 * i + 3]) for i, n in enumerate(nodes)]
         # Pages can contain tabs of their own. Only those carry an HTML tag.
         return [Tab(window, clean(name), bool(state and state[0] & SELECTED), n)
@@ -234,7 +235,7 @@ class _TabReader(Tree):
         roles[role // 32] = -(1 << 31) if role % 32 == 31 else 1 << role % 32  # a signed number
         ALL, ANY, IN_ORDER = 1, 2, 1
         rule = ([state, 0], ALL, {}, ALL, roles, ANY, [], ALL, False)
-        found = self._ask([Call(top, COLLECTION, "GetMatches", GLib.Variant(
+        found = self.tree._ask([Call(top, COLLECTION, "GetMatches", GLib.Variant(
             "((aiia{ss}iaiiasib)uib)", (rule, IN_ORDER, MAX_TABS, True)))])[0]
         return [Node(*n) for n in found or []]
 
@@ -244,9 +245,9 @@ class _TabReader(Tree):
 
         def work() -> bool:
             found = self._matches(tab.node, BUTTON) if close else [tab.node]
-            return bool(found and self._ask([Call(
+            return bool(found and self.tree._ask([Call(
                 found[-1], "org.a11y.atspi.Action", "DoAction", GLib.Variant("(i)", (0,)))])[0])
-        return self._with_bus(work)
+        return self._run(work)
 
 
 def _alone(window: Window, among: list[Window]) -> bool:
@@ -254,8 +255,8 @@ def _alone(window: Window, among: list[Window]) -> bool:
 
 
 @functools.cache
-def _reader() -> _TabReader:
-    return _TabReader()
+def _reader() -> _Reader:
+    return _Reader()
 
 
 def tabs(windows: list[Window] | None = None, only: str = "") -> list[Tab]:

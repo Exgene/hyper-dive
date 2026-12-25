@@ -206,3 +206,33 @@ def test_ordinary_apps_are_not_browsers(monkeypatch):
     web._browser_of.cache_clear()
     assert web.browser_of(client("0x1", "editor")) is None and web.browser_of(client("0x1", "helium")) == HELIUM
     web._browser_of.cache_clear()
+
+
+def test_reader_reads_tabs_and_pages(monkeypatch):
+    """Against the real Tree, with only the bus replaced, so that a change there is noticed here."""
+    window, frame = client("0x1", "helium", "One"), Node("b", "/frame")
+    facts = {("/t1", "Name"): "One", ("/t2", "Name"): "Two", ("/in", "Name"): "Tab of the page", ("/doc", "Name"): "One",
+             ("/t1", "GetState"): [web.SELECTED, 0], ("/t2", "GetState"): [0, 0], ("/in", "GetState"): [0, 0], ("/doc", "GetState"): [web.BUSY, 0],
+             ("/in", "GetAttributes"): {"tag": "button"}, ("/doc", "GetAttributes"): {"URI": "https://one.in/"}}
+    pressed = []
+
+    def ask(calls):
+        def one(c):
+            if c.method == "GetMatches":
+                role = next(32 * i + b for i, bits in enumerate(c.args.unpack()[0][4]) for b in range(32) if bits >> b & 1)
+                return {web.PAGE_TAB: [("b", "/t1"), ("b", "/t2"), ("b", "/in")], web.WEB_PAGE: [("b", "/doc")],
+                        web.BUTTON: [("b", "/mute"), ("b", "/close")]}[role]
+            if c.method == "DoAction":
+                return pressed.append(c.node.path) or True
+            return facts.get((c.node.path, "Name" if c.method == "Get" else c.method))
+        return [one(c) for c in calls]
+
+    reader = web._Reader()
+    monkeypatch.setattr(reader.tree, "_connect", lambda: None)
+    monkeypatch.setattr(reader.tree, "_ask", ask)
+    monkeypatch.setattr(reader.tree, "_frame", lambda w, alone: (frame, None))
+    tabs = reader.tabs([window], [window])
+    assert [(t.title, t.selected) for t in tabs] == [("One", True), ("Two", False)]
+    page, = reader.pages([window], [window])
+    assert (page.title, page.address, page.loading) == ("One", "https://one.in/", True)
+    assert reader.press(tabs[1]) and reader.press(tabs[1], close=True) and pressed == ["/t2", "/close"]
