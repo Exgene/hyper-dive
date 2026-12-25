@@ -10,7 +10,7 @@ import contextlib
 from collections.abc import AsyncIterator, Callable
 
 from . import hypr
-from .agent import Agent, Draft, Talk, same_words
+from .agent import Agent, Draft, Eyes, Talk, same_words
 from .audio import play
 from .config import Config
 from .hands import DryHands
@@ -169,13 +169,17 @@ class Core:
         self.ui(UiState.THINKING, text=goal)
         await self._focus_back()
         agent = Agent(self.ai.planner, self.ai.judge, self.hands, self._emit, self._confirm, self._reply,
-                      see=observe, active=hypr.active_address, talk=self._talk())
+                      see=observe, active=hypr.active_address, talk=self._talk(),
+                      terminal=self.config.terminal, eyes=self._eyes())
         self.goal = goal
         self._arm()
         try:
             return await agent.run(goal, self.draft)
         finally:
             self._disarm()
+
+    def _eyes(self) -> Eyes | None:
+        return Eyes(self.ai.vision, pixels=self.config.vision_coordinates == "pixels") if self.ai.vision else None
 
     def _talk(self) -> Talk:
         return Talk(self.config.answers_in, tuple(self.earlier[-4:]))
@@ -194,7 +198,7 @@ class Core:
         if self.draft:
             self.draft.cancel()
         self.draft = Draft(self.ai.planner, self.ai.judge, lambda: observe(self.front), text, [],
-                           talk=self._talk()) if text else None
+                           talk=self._talk(), eyes=self._eyes()) if text else None
 
     async def _hide_later(self, owner) -> None:
         await asyncio.sleep(self.config.result_seconds)

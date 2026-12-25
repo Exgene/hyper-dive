@@ -4,11 +4,11 @@ import time
 import pytest
 
 from hyperdive import guard
-from hyperdive.agent import Agent, Draft, same_words
+from hyperdive.agent import Agent, Draft, Eyes, same_words
 from hyperdive.commands import Command, CommandError, LineParser, parse_line
 from hyperdive.hands import DryHands, key_names
 from hyperdive.screen import Element, Screen, clean, is_blocked
-from hyperdive.launcher import without_keys
+from hyperdive.config import without_keys
 from hyperdive.stop import StopWatch
 from hyperdive.types import ProviderError, Window
 
@@ -94,6 +94,11 @@ class Hands(DryHands):
     def click(self, x, y, button="left", count=1): self.log.append(("click", x, y))
     def type(self, text, terminal=False): self.log.append(("type", text))
     def key(self, combo): self.log.append(("key", combo))
+    def open(self, app): self.log.append(("open", app))
+    def run(self, command, terminal): self.log.append(("run", command, terminal))
+    def media(self, action): self.log.append(("media", action))
+    def workspace(self, target): self.log.append(("workspace", target))
+    def arrange(self, verb, address, where=""): self.log.append((verb, address, where))
 
 
 class Fake:
@@ -243,3 +248,99 @@ async def test_same_action_is_fine_once_the_screen_changed():
     a.see = lambda: Screen(screen().windows, [*screen().elements, Element(5, "label", f"page {next(n)}", 1, 1)])
     await a.run("g")
     assert len(h.log) == 2
+
+
+async def test_several_things_open_in_different_places_from_one_plan():
+    h, f = Hands(), Fake("workspace 3\nopen code\nworkspace 4\nopen code\nopen code\nmove w1 to workspace 2\ndone ok")
+    a = agent(f, h)
+    assert await a.run("g") == "ok"
+    assert h.log == [("workspace", "3"), ("open", "code"), ("workspace", "4"), ("open", "code"), ("open", "code"),
+                     ("move", "0x1", "2")] and not a.asked and len(f.seen) == 1
+
+
+async def test_running_and_closing_need_approval():
+    for line, want in (("run htop", ("run", "htop", "ghostty")), ("close w1", ("close", "0x1", ""))):
+        h = Hands()
+        a = agent(Fake(line + "\ndone"), h)
+        await a.run("g")
+        assert len(a.asked) == 1 and h.log == [want]
+        h = Hands()
+        await agent(Fake(line + "\ndone"), h, yes=False).run("g")
+        assert h.log == []
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("run ls", "ask"), ("run echo \u202ehidden", "deny"), ("run " + "a" * 301, "deny"), ("close w1", "ask"),
+    ("close w9", "deny"), ("move w9 2", "deny"), ("move w1 2", "allow"), ("workspace empty", "allow"),
+    ("fullscreen w1", "allow"), ("place w1 left", "allow")])
+def test_window_rules(line, expected):
+    assert guard.rules(parse_line(line), screen()).action == expected
+
+
+@pytest.mark.parametrize("bad", ["workspace 0", "workspace 3; evil", "move w1", "place w1 inside", "move w1 1\" })"])
+def test_bad_window_commands(bad):
+    with pytest.raises(CommandError):
+        parse_line(bad)
+
+
+def bare(cls="youtube_music"):
+    return Screen([Window("0x1", cls, "t", 1, 100, 50, 800, 600, active=True)])
+
+
+def looking(*replies, see=bare, plan=(), **kw):
+    eyes, h = Fake(*replies), Hands()
+    a = agent(Fake(*plan, risk=kw.pop("risk", 0.0)), h, eyes=Eyes(eyes, take=lambda w: b"jpg", **kw))
+    a.see = see
+    return a, h, eyes
+
+
+async def test_clicks_from_a_picture_when_nothing_is_listed():
+    a, h, eyes = looking("tap 500 250 Play Kesariya\ndone ok")
+    assert await a.run("g") == "ok"
+    assert h.log == [("click", 500, 200)] and eyes.seen[0][1].image == b"jpg"   # window corner plus offset
+    a, h, _ = looking("tap 640 480 Play\ndone", pixels=True)
+    await a.run("g")
+    assert h.log == [("click", 500, 350)]
+
+
+async def test_a_control_seen_in_a_picture_is_checked_like_any_other():
+    a, h, _ = looking("tap 500 250 Delete playlist\ndone")
+    await a.run("g")
+    assert a.asked == ["click “Delete playlist”"]
+    a, h, _ = looking("tap 500 250 Shiny thing\ndone", risk=0.9)
+    await a.run("g")
+    assert a.asked
+
+
+async def test_no_pictures_of_terminals_private_apps_or_readable_apps():
+    for see in (lambda: bare("com.mitchellh.ghostty"), lambda: Screen([], blocked=True), screen):
+        a, h, eyes = looking(see=see, plan=["done ok"])
+        assert await a.run("g") == "ok" and not eyes.seen
+
+
+async def test_planner_can_ask_for_a_picture():
+    a, h, eyes = looking("tap 500 500 Hidden\ndone ok", see=screen, plan=["see"])
+    assert await a.run("g") == "ok" and len(eyes.seen) == 1 and h.log
+
+
+async def test_tap_needs_a_picture_and_must_be_inside_it():
+    h, f = Hands(), Fake("tap 5 5 X\n", "done ok")
+    assert await agent(f, h).run("g") == "ok" and h.log == []
+    a, h, _ = looking("tap 1200 5 X\n", "done ok")
+    await a.run("g")
+    assert h.log == []
+
+
+async def test_media_needs_no_window():
+    h = Hands()
+    await agent(Fake("media next\ndone"), h).run("g")
+    assert h.log == [("media", "next")]
+
+
+def test_playing_a_song_needs_no_approval():
+    s = screen()
+    s.elements += [Element(5, "button", "Play Kitna Pyaara Tujhe Rabne Banaya", 1, 1),
+                   Element(6, "button", "Play and buy now", 1, 1)]
+    assert guard.rules(parse_line("click 5"), s).action == "allow"
+    v = guard.rules(parse_line("click 6"), s)
+    assert v is None or v.action == "ask"

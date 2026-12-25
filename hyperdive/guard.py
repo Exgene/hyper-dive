@@ -8,12 +8,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from .commands import Command
+from .commands import CLICKS, WINDOW_VERBS, Command
 from .hands import key_names
 from .screen import Element, Screen
 from .types import Judge, Window
 
-CLICKS = {"click", "double", "right"}
 TERMINALS = ("ghostty", "kitty", "alacritty", "foot", "wezterm", "terminal", "terminator", "xterm", "cosmic-term", "konsole", "ptyxis", "kgx",
              "org.gnome.console", "tilix", "guake", "yakuake", "rxvt")
 FIELDS = {"entry", "text"}
@@ -123,9 +122,15 @@ def rules(cmd: Command, screen: Screen) -> Verdict | None:
     """None means the rules cannot tell, so ask Prism."""
     if not cmd.mutates:
         return Verdict("allow", "read only")
-    if screen.blocked and cmd.verb != "focus":
+    if cmd.verb in WINDOW_VERBS and not screen.window(cmd.arg.split()[0]):
+        return Verdict("deny", f"no window {cmd.arg.split()[0]}")
+    if cmd.verb == "run":
+        return _run_rules(cmd.arg)
+    if cmd.verb == "close":
+        return Verdict("ask", "unsaved work in it could be lost")
+    if screen.blocked and cmd.verb not in {"focus", "workspace", "open", "media"}:
         return Verdict("deny", "a private app is in front")
-    if cmd.verb in {"scroll", "focus"}:
+    if cmd.verb in {"scroll", "workspace", "media"} | WINDOW_VERBS:
         return Verdict("allow", "harmless")
     if cmd.verb == "open":
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", cmd.arg):
@@ -152,6 +157,15 @@ def rules(cmd: Command, screen: Screen) -> Verdict | None:
     return Verdict("allow", "navigation key") if keys in SAFE_KEYS else None
 
 
+def _run_rules(command: str) -> Verdict:
+    """The user must see exactly what will run, so refuse anything that could hide part of it."""
+    if len(command) > 300:
+        return Verdict("deny", "command too long to review")
+    if not command.replace("\u200c", "").replace("\u200d", "").isprintable():
+        return Verdict("deny", "command contains hidden characters")
+    return Verdict("ask", "runs a command on your computer")
+
+
 def _click_rules(cmd: Command, el: Element) -> Verdict | None:
     if el.role == "password text":
         return Verdict("ask", "password field")
@@ -169,6 +183,9 @@ def _click_rules(cmd: Command, el: Element) -> Verdict | None:
         text = text.replace(" ", "")
     if el.role not in ROWS and len(text.split()) <= 6 and RISKY.search(re.sub(r"^[\W_]+", "", text)):
         return Verdict("ask", f"“{name}” may be hard to undo")
+    # A song title says nothing about risk, and asking before every song would be absurd.
+    if re.match(r"(play|pause)\b", text) and not RISKY.search(text):
+        return Verdict("allow", "only plays something")
     return Verdict("allow", "only moves around") if text in HARMLESS else None
 
 

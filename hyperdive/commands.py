@@ -1,14 +1,24 @@
 """The short line language the planner writes, parsed while it is still streaming."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 ARITY = {
     "click": 1, "double": 1, "right": 1, "focus": 1,   # element or window id
     "scroll": 1, "key": 1, "type": 1, "open": 1, "wait": 1,
+    "workspace": 1, "move": 1, "place": 1, "float": 1, "fullscreen": 1, "close": 1,  # windows
+    "tap": 1, "see": 0, "media": 1,
+    "run": 1,                                           # a command in a visible terminal
     "say": 1, "ask": 1, "done": 0, "look": 0,
 }
-READ_ONLY = {"say", "ask", "done", "look", "wait"}
+WINDOW_VERBS = {"focus", "move", "place", "float", "fullscreen", "close"}
+CLICKS = {"click", "double", "right"}
+READ_ONLY = {"say", "ask", "done", "look", "see", "wait"}
+MEDIA = {"play", "pause", "next", "previous"}
+
+
+WORKSPACE = re.compile(r"[1-9][0-9]{0,2}|next|previous|last|empty|special")
 
 
 class CommandError(ValueError):
@@ -38,10 +48,33 @@ def parse_line(line: str) -> Command | None:
         raise CommandError(f"unknown command: {line[:80]!r}")
     if ARITY[verb] and not arg:
         raise CommandError(f"{verb} needs an argument")
-    if verb in {"click", "double", "right"}:
+    if verb in CLICKS:
         arg = arg.split()[0].strip("[]")
         if not arg.isdigit():
             raise CommandError(f"{verb} needs an element number, got {arg!r}")
+    if verb in {"workspace", "move", "place"}:
+        arg = arg.lower().replace(" to workspace ", " ").replace(" to ", " ")
+        words = arg.split()
+        if len(words) != (1 if verb == "workspace" else 2):
+            raise CommandError(f"cannot read {line[:80]!r}")
+        if verb == "place" and words[1] not in {"left", "right", "up", "down"}:
+            raise CommandError("place needs left, right, up or down")
+        if verb != "place" and not WORKSPACE.fullmatch(words[-1]):
+            raise CommandError(f"no workspace {words[-1]!r}")
+        arg = " ".join(words)
+    if verb == "tap":
+        words = arg.replace(",", " ").split(maxsplit=2)
+        try:
+            x, y = float(words[0]), float(words[1])
+        except (ValueError, IndexError):
+            raise CommandError("tap needs X Y NAME") from None
+        if len(words) < 3:
+            raise CommandError("tap needs the name of the control")
+        arg = f"{x:g} {y:g} {words[2]}"
+    if verb == "media":
+        arg = arg.lower()
+        if arg not in MEDIA:
+            raise CommandError("media needs play, pause, next or previous")
     if verb == "scroll" and arg.split()[0] not in {"up", "down"}:
         raise CommandError("scroll needs up or down")
     if verb == "wait":

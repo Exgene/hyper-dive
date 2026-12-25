@@ -5,7 +5,7 @@ import asyncio
 import sys
 
 from . import hypr, probe
-from .agent import Agent, Talk
+from .agent import Agent, Eyes, Talk
 from .config import Config, config_path, export_provider_settings
 from .hands import DryHands, RealHands
 from .providers import load_providers
@@ -94,7 +94,8 @@ async def do(args) -> int:
         else:
             print("Live. Press Esc twice or move the mouse to stop.")
         agent = Agent(ai.planner, ai.judge, hands, emit, approve, reply, max_steps=1 if hands.dry else 15,
-                      talk=Talk(config.answers_in))
+                      talk=Talk(config.answers_in), terminal=config.terminal,
+                      eyes=Eyes(ai.vision, pixels=config.vision_coordinates == "pixels") if ai.vision else None)
         task = asyncio.create_task(agent.run(goal))
         if not hands.dry:
             arm()
