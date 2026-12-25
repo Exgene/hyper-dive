@@ -11,7 +11,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Self
 
 from . import guard, hypr, web
@@ -29,6 +29,13 @@ RING = 12        # times: a piece that much larger than another is its backgroun
 STILL = 16        # real pixels between two that are compared to see whether the page moves
 LOOK = 0.05       # seconds between two looks at what changed its colour, for the timeline
 PLACE = 24        # pixels: what changes and is smaller is a letter or an edge
+OWN = 0.7         # seconds after a click in which what lights up there is its own effect
+LIT = 1.5         # seconds something may stay lit and still go back; what stays longer is not a flash
+PIECES = 0.35     # seconds between two pieces of the same thing
+CALM = 0.8        # seconds without a change: the show is over
+FINE = 8          # the same for the onlooker, who must see the gap between two squares
+USELESS = 9       # clicks in a row that change nothing: more will not help
+RELOAD, TO_TOP = "load the page again", "go to its top"
 WRITING = 5.0     # seconds it takes at least to write the next program
 MANY = 300       # pieces: more than this is a picture, not things to tell apart
 FRESH = 0.35     # seconds a look at the controls stays good for a click
@@ -42,15 +49,23 @@ ABILITIES = """The program is Python, but only the basics: no imports, classes, 
   texts(part="")                     every piece of text the page shows now, those that contain part, in reading order;
                                      each has .text .x .y (its centre) .width .height (takes about 0.02 s)
   text()                             all of them as one text, one piece per line; lines() gives a list of str
-  items(part="")                     controls now, the controls whose name contains part; each has .name .role .x .y .width .height .value.
+  items(part="", role="")               controls now, the controls whose name contains part; each has .name .role .x .y .width .height .value.
                                      A text field has the role "entry", a button "button", a link "link"
   find(part, role="")                the first of them, of that role if one is given, or None
   colour(x, y)                       [red, green, blue] of that pixel now (instant)
   spots(rgb, near=40, smallest=12)   areas in about that colour now, such as squares or targets, row by row from the top left;
                                      each has .x .y (its centre) .width .height (takes about 0.02 s)
   colours()                          the main colours of the page now, as [red, green, blue], most common first
+  changes(seconds=0)                 the areas that took another colour since you last called it, oldest first, such as squares that flashed
+                                     on or off; each has .x .y (its centre) .width .height .colour (the new one) .at (clock()).
+                                     Waits up to so many seconds for the first one. Best for anything that flashes: no guessing of places,
+                                     but icons and headings that appear are in it too, so go by the size and colour that the thing itself has
+  flashes(seconds=15)                watch a whole show: waits for areas that light up and go back to what they were, until it is over and
+                                     the page is still, and returns them in that order, as changes() does. What appears and stays, such as
+                                     icons, is not in it, nor what your own clicks lit up. [] if there was none. Then answer at once
   click(x, y)  or  click(item)       press there
-  restart()                          load the page again from its beginning, and wait until it is there
+  restart()                          load the page again from its beginning, and wait until it is there. This was already done before your
+                                     program starts
   type(words)                        write into the field that has the keyboard, or as quick single keys if the page itself listens to
                                      keys. Give it whole texts at once: that is far quicker than letter by letter
   key(combo)                         such as "enter" or "ctrl+a"
@@ -69,9 +84,9 @@ ABILITIES = """The program is Python, but only the basics: no imports, classes, 
 WRITER = f"""You play games and do quick or repetitive exercises on a web page by writing one small program that plays by itself. \
 It must react by itself to whatever the page does, over all rounds, until the game is over: it is not asked again in between.
 {ABILITIES}
-What is worth knowing: the page stays as the last program left it, so begin with restart() unless you want to go on from there. A page takes a moment to react, so after a click wait until what you expect is there. Things that flash or \
-vanish must be remembered in lists as places or texts. Many games ignore clicks while they are still showing or \
-fading something: when what flashed is gone, call wait_still(0.3) before answering, and after answering watch for the next flash at once. When order matters, watch the page in a quick loop and note each change once. Compare colours with tolerance. \
+What is worth knowing: each program begins on a freshly loaded page, whatever the last one left behind. A page takes a moment to react, so after a click wait until what you expect is there. Things that vanish must be remembered in lists as places or texts. \
+Whatever lights up for a moment and has to be remembered, together or in order, is what flashes() is for: it watches to the end and waits until the page is ready for the answer, \
+so call it right after the start and again right after each answer, and do not look for such areas with spots() or colour(). Compare colours with tolerance. \
 Take colours, names and places from what you were shown or logged, never guess them; if you do not know them yet, write a short program \
 that starts the game and logs text(), items() names, colours() and spots() at the interesting moments. Give every loop an end.
 Count by what the page itself says (such as how many are left or the level), never by your own clicks: a click can miss.
@@ -86,6 +101,22 @@ class Spot(Item):
     y: int
     width: int
     height: int
+
+
+@dataclass(frozen=True)
+class Change(Item):
+    fields = frozenset({"x", "y", "width", "height", "colour", "color", "at"})
+    x: int
+    y: int
+    width: int
+    height: int
+    colour: list[int]
+    at: float
+    before: list[int] = field(default_factory=list)  # the colour it had
+
+    @property
+    def color(self) -> list[int]:
+        return self.colour
 
 
 @dataclass(frozen=True)
@@ -208,12 +239,49 @@ def _pieces(screen: Screen, area: Box) -> list[Text]:
     return [t for t in screen.texts if area.holds(t.box.middle) and not any(f.holds(t.box.middle) for f in others) and t.text.strip() not in names and "missing image descriptions" not in t.text]
 
 
+def flashed(events: list[Change], clicks: list[tuple[float, int, int]], largest: float) -> tuple[list[Change], bool]:
+    """What lit up and went back, in order, and whether something is still lit. A thing may come or go in several pieces."""
+    done: list[Change] = []
+    lit: list[tuple[Change, bool]] = []  # and whether a click did it
+    gone: list[Change] = []
+
+    def same(a: Change, b: Change) -> bool:
+        return abs(a.x - b.x) <= max(a.width, b.width) / 2 and abs(a.y - b.y) <= max(a.height, b.height) / 2
+
+    def alike(a: list[int], b: list[int]) -> bool:
+        return sum(abs(p - q) for p, q in zip(a, b)) <= 60
+
+    for e in events:
+        if e.width * e.height > largest:
+            continue
+        here = [o for o in lit if same(o[0], e)]
+        back = [o for o in here if alike(o[0].before, e.colour)]
+        if back:
+            lit = [o for o in lit if o not in here]
+            gone.append(e)
+            shown = [o for o, mine in back if not mine]
+            if shown and len(shown) == len(back):
+                whole = max(shown, key=lambda o: o.width * o.height)
+                done.append(replace(whole, at=min(o.at for o in shown)))
+        elif any(same(g, e) and e.at - g.at < PIECES and alike(g.colour, e.colour) for g in gone[-60:]):
+            continue  # the rest of what just went back
+        else:
+            reach = max(e.width, e.height) / 2 + 4
+            mine = any(0 <= e.at - at < OWN and abs(x - e.x) <= reach and abs(y - e.y) <= reach for at, x, y in clicks)
+            lit = [o for o in lit if o not in here or e.at - o[0].at < PIECES]  # it must have gone back unseen
+            lit.append((e, mine))
+    now = events[-1].at if events else 0
+    return sorted(done, key=lambda c: c.at), any(not mine and now - c.at < LIT for c, mine in lit)
+
+
 class Onlooker:
     """Notes in the timeline which areas took another colour, and when. Words alone do not tell the writer of a
     program that a square flashed. Only what holds its colour for two looks counts, so a fade is told once."""
 
     def __init__(self, page: Page) -> None:
         self.page, self.done = page, threading.Event()
+        self.pulses: Counter[tuple[int, int]] = Counter()  # how often a place changed while nothing was done
+        self.clicks = 0
         self.thread = threading.Thread(target=self._watch, daemon=True)
 
     def __enter__(self) -> Self:
@@ -225,12 +293,13 @@ class Onlooker:
         self.thread.join(1)
 
     def _colours(self, frame: Frame, area: Box) -> list[tuple[bytes, bytes, bytes]]:
-        rows = (frame.row(area.x, y, area.width) for y in range(area.y, area.y + area.height, STILL))
-        return [(line[2::4 * STILL], line[1::4 * STILL], line[0::4 * STILL]) for line in rows]
+        rows = (frame.row(area.x, y, area.width) for y in range(area.y, area.y + area.height, FINE))
+        return [(line[2::4 * FINE], line[1::4 * FINE], line[0::4 * FINE]) for line in rows]
 
     def _watch(self) -> None:
         told: list[tuple[bytes, bytes, bytes]] = []
         before: list[tuple[bytes, bytes, bytes]] = []
+        late = 0
         try:
             while not self.done.wait(LOOK):
                 if not (frame := self.page.watcher.latest()):
@@ -242,10 +311,13 @@ class Onlooker:
                     continue
                 cells = {(x, y) for y, (new, last, old) in enumerate(zip(now, before, told)) if new != old
                          for x in range(len(new[0])) if self._apart(new, last, x) <= 12 and self._apart(new, old, x) > 60}
+                moving = any(new != last and any(self._apart(new, last, x) > 12 for x in range(len(new[0]))) for new, last in zip(now, before))
                 before = now
-                if not cells:
+                late = late + 1 if cells and moving else 0
+                if not cells or moving and late < 4:  # a fade is not over everywhere at the same moment
                     continue
-                self._tell(cells, now, real, area)
+                late = 0
+                self._tell(cells, now, told, real, area)
                 told = [row if row == last else tuple(bytes(row[c][x] if (x, y) in cells else last[c][x] for x in range(len(row[c]))) for c in range(3))
                         for y, (row, last) in enumerate(zip(now, told))]  # type: ignore[misc]
         except (RuntimeError, OSError, IndexError, ValueError):
@@ -255,8 +327,12 @@ class Onlooker:
     def _apart(a: tuple[bytes, bytes, bytes], b: tuple[bytes, bytes, bytes], x: int) -> int:
         return sum(abs(p[x] - q[x]) for p, q in zip(a, b))
 
-    def _tell(self, cells: set[tuple[int, int]], now: list[tuple[bytes, bytes, bytes]], real: float, area: Box) -> None:
-        found: list[tuple[int, int, str]] = []
+    def _tell(self, cells: set[tuple[int, int]], now: list[tuple[bytes, bytes, bytes]], told: list[tuple[bytes, bytes, bytes]], real: float, area: Box) -> None:
+        found: list[Change] = []
+        at = time.monotonic()
+        if self.clicks != self.page.clicks:
+            self.clicks = self.page.clicks
+            self.pulses.clear()
         left = set(cells)
         while left:
             group, edge = set(), [left.pop()]
@@ -269,14 +345,19 @@ class Onlooker:
                         left.remove(near)
                         edge.append(near)
             xs, ys = [x for x, _ in group], [y for _, y in group]
-            width, height = (round((max(v) - min(v) + 1) * STILL / real) for v in (xs, ys))
-            middle = (round(self.page.window.x + (area.x + (min(xs) + max(xs) + 1) * STILL / 2) / real),
-                      round(self.page.window.y + (area.y + (min(ys) + max(ys) + 1) * STILL / 2) / real))
+            width, height = (round((max(v) - min(v) + 1) * FINE / real) for v in (xs, ys))
+            middle = (round(self.page.window.x + (area.x + (min(xs) + max(xs) + 1) * FINE / 2) / real),
+                      round(self.page.window.y + (area.y + (min(ys) + max(ys) + 1) * FINE / 2) / real))
             if min(width, height) >= PLACE and not self.page._foreign(*middle):
-                found.append((middle[1], middle[0], f"about {width}x{height} at {middle[0]},{middle[1]} is now {list(first)}"))
-        if found:
-            more = f" and {len(found) - 12} more" if len(found) > 12 else ""
-            self.page._tell("SEEN " + "; ".join(line for _, _, line in sorted(found)[:12]) + more)
+                x, y = next(iter(group))
+                found.append(Change(*middle, width, height, list(first), at, [told[y][c][x] for c in range(3)]))
+        found.sort(key=lambda c: (round(c.y / 20), c.x))
+        self.page.changed.extend(found)
+        self.pulses.update((c.x, c.y) for c in found)
+        news = [c for c in found if self.pulses[c.x, c.y] <= 4]  # what pulses by itself is told a few times only
+        if news:
+            more = f" and {len(news) - 12} more" if len(news) > 12 else ""
+            self.page._tell("SEEN " + "; ".join(f"{c.width}x{c.height} at {c.x},{c.y} is now {c.colour}" for c in news[:12]) + more)
 
 
 def told(story: list[str]) -> str:
@@ -314,16 +395,22 @@ class Page:
         self.shown: set[str] = set()
         self.clicks = 0
         self.listens = False  # the page was seen to react to keys
+        self.fresh_at = -1  # the number of actions when it was last loaded again
         self.awaited = 0.0  # when something that the program waited for happened
         self.end = float("inf")
         self.began = self.acted = time.monotonic()
         self.story: list[str] = []  # what it did and what the page did, with the time
         self.pieces: list[str] = page_words(screen, area)
+        self.changed: list[Change] = []  # by the onlooker
+        self.told_changes = 0
+        self.shows = 0  # how many of them flashes() has seen
+        self.pressed: list[tuple[float, int, int]] = []  # when and where it clicked
+        self.effects = self.useless = 0  # what clicks have led to
 
     def abilities(self) -> dict[str, Any]:
         a = self.area
         return {"LEFT": a.x, "TOP": a.y, "RIGHT": a.x + a.width, "BOTTOM": a.y + a.height, "text": self.text, "lines": lambda: self.text().split("\n"), "items": self.items, "texts": self.texts,
-                "find": self.find, "colour": self.colour, "color": self.colour, "spots": self.spots, "colours": self.colours, "colors": self.colours,
+                "find": self.find, "colour": self.colour, "color": self.colour, "spots": self.spots, "changes": self.changes, "flashes": self.flashes, "colours": self.colours, "colors": self.colours,
                 "click": self.click, "type": self.type, "key": self.key, "restart": self.restart, "wait_still": self.wait_still, "scroll": self.scroll, "wait": self.wait, "sleep": self.wait,
                 "wait_change": self.wait_change, "wait_until": self.wait_until, "wait_text": self.wait_text,
                 "digits": lambda words: re.findall(r"\d+", str(words)), "clock": time.monotonic, "left": lambda: max(0.0, self.end - time.monotonic()), "log": self.note, "print": self.note, "result": self.finish}
@@ -334,7 +421,7 @@ class Page:
         if self.stop.is_set() or time.monotonic() > self.end:
             raise Stopped
         # A program that has long been playing may have to wait for the game, one that has hardly begun is lost.
-        if time.monotonic() - self.acted > STALLED * (3 if self.clicks > 8 else 1):
+        if time.monotonic() - self.acted > STALLED * (2 if self.clicks > 8 else 1):
             raise Stalled
 
     def _site(self) -> str:
@@ -393,13 +480,13 @@ class Page:
         self.look()
         return self._texts(part)
 
-    def items(self, part: str = "") -> list[Control]:
+    def items(self, part: str = "", role: str = "") -> list[Control]:
         screen = self.look()
         return [Control(e.name, e.role, e.x, e.y, e.box.width if e.box else 0, e.box.height if e.box else 0, e.value)
-                for e in screen.elements if self._in_page(e) and str(part).casefold() in e.name.casefold()]
+                for e in screen.elements if self._in_page(e) and str(part).casefold() in e.name.casefold() and role in ("", e.role)]
 
     def find(self, part: str = "", role: str = "") -> Control | None:
-        return next((i for i in self.items(part) if not role or i.role == role), None)
+        return next(iter(self.items(part, role)), None)
 
     def _frame(self) -> Frame:
         self._alive()
@@ -433,6 +520,30 @@ class Page:
                 found.append(Spot(round(self.window.x + (area.x + (left + right + 1) * GRID / 2) / real),
                                   round(self.window.y + (area.y + (top + bottom + 1) * GRID / 2) / real), width, height))
         return sorted((s for s in found if not self._foreign(s.x, s.y)), key=lambda s: (round(s.y / 20), s.x))
+
+    def changes(self, seconds: float = 0) -> list[Change]:
+        if seconds:
+            self.wait_until(lambda: len(self.changed) > self.told_changes, seconds)
+        self._alive()
+        new = self.changed[self.told_changes:]
+        self.told_changes += len(new)
+        return new
+
+    def flashes(self, seconds: float = 15) -> list[Change]:
+        end = time.monotonic() + min(float(seconds), 120)
+        largest = size_of(self.area) / 8
+        while True:
+            events = self.changed[self.shows:]
+            found, lit = flashed(events, self.pressed[-60:], largest)
+            now = time.monotonic()
+            if found and now - events[-1].at > (LIT if lit else CALM) or now > end:
+                self.shows += len(events)
+                self.told_changes = max(self.told_changes, self.shows)
+                self.awaited = now
+                return found
+            if found:
+                end = max(end, now + 2 * LIT)  # it has begun, so it is seen to its end
+            self.wait(0.02)
 
     def colours(self) -> list[list[int]]:
         frame = self._frame()
@@ -551,6 +662,12 @@ class Page:
             self._allowed(screen, Command("click", str(target.id)), label)
             self.cleared.add((target.role, guard.fold(target.name)))
             self._here()
+        so_far = len(self.changed) + sum(" PAGE " in line for line in self.story[-40:])
+        self.useless = self.useless + 1 if so_far == self.effects else 0
+        self.effects = so_far
+        if self.useless >= USELESS:
+            raise ScriptError(f"the last {USELESS} clicks changed nothing on the page, the latest at {place}: these are not the places to click")
+        self.pressed.append((time.monotonic(), *place))
         self._press(lambda: self.hands.click(*place), f"click {target.name if target and target.name else f'{place[0]}, {place[1]}'}")
 
     def _press(self, do: Callable[[], None], label: str) -> None:
@@ -596,14 +713,17 @@ class Page:
         self._here()
         if not web.browser_of(self.window):
             raise ScriptError("only a web page can be loaded again")
-        self._press(lambda: self.hands.key("ctrl+r"), "load the page again")
+        if self.fresh_at == self.clicks and self.clicks:
+            return  # nothing was done since
+        self._press(lambda: self.hands.key("ctrl+r"), RELOAD)
         self.listens, calm, last, began = False, 0, "", time.monotonic()
         self.wait(0.8)
         while calm < 3 and time.monotonic() - began < 8:
             self.wait(0.15)
             now = self.text()
             calm, last = calm + 1 if now == last and len(now) > 40 else 0, now
-        self._press(lambda: self.hands.key("ctrl+home"), "go to its top")
+        self._press(lambda: self.hands.key("ctrl+home"), TO_TOP)
+        self.fresh_at = self.clicks
         self.wait(0.2)
 
     def key(self, combo: str) -> None:
@@ -633,7 +753,7 @@ class Page:
 
 
 def shape(item: Item) -> str:
-    return "(" + ", ".join(f"{f}={getattr(item, f)!r}" for f in ("text", "name", "role", "x", "y", "width", "height") if f in item.fields and not (f == "name" and isinstance(item, Piece))) + ")"
+    return "(" + ", ".join(f"{f}={getattr(item, f)!r}" for f in ("text", "name", "role", "x", "y", "width", "height", "colour") if f in item.fields and not (f == "name" and isinstance(item, Piece))) + ")"
 
 
 def plain(value: Any) -> Any:
@@ -656,6 +776,7 @@ class Player:
     show: Callable[[str], None]
     part: str = ""  # what it is for
     find: Callable[[str], Awaitable[object]] | None = None  # gets to a page by ordinary means
+    address: str = ""  # of the right page, once it was found
     rounds: list[Round] = field(default_factory=list)
     shown: set[str] = field(default_factory=set)
 
@@ -665,12 +786,13 @@ class Player:
         screen = await self._loaded()
         if screen.blocked or not screen.active or guard.is_terminal(screen.active):
             return "stopped: this window is not for programs"
-        if self.part and self.find and not self.rounds and not await self._fits(screen):
+        if self.part and self.find and not await self._fits(screen):
             self.show("Looking for the right page")
             await self.find(f"open the page of this site for: {self.part}. Only open it, do not start anything")
             screen = await self._loaded()
             if screen.blocked or not screen.active or not await self._fits(screen):
                 return f"stopped: I could not find the page for {self.part}"
+        self.address = await asyncio.to_thread(self._address)
         if not await self._may_play(screen):
             return "stopped: playing on this page was not approved"
         tab = await asyncio.to_thread(self._tab)
@@ -692,16 +814,18 @@ class Player:
                     if last:
                         return f"stopped: no program could be written ({e or 'the model took too long'})"
             if source is None:
-                return self.rounds[-1].result or "Done"
+                return self._best() or guard.clean(self.rounds[-1].page, 160)
             began = time.monotonic()
-            latest = await self._run(source, goal, end - began)
+            latest = await self._run(source, goal, end - began, fresh=bool(self.rounds))
             latest.seconds = time.monotonic() - began
             before = next((r.result for r in reversed(self.rounds) if r.result), "")
-            if before and latest.result and not any(" DID " in line for line in latest.story):
+            if before and latest.result and not any(" DID " in line and not line.endswith((RELOAD, TO_TOP)) for line in latest.story):
                 return before  # it did not play again, so it is content
             self.rounds.append(latest)
-        best = next((r.result for r in reversed(self.rounds) if r.result), "")
-        return best or f"stopped: no result after {len(self.rounds)} programs"
+        return self._best() or f"stopped: no result after {len(self.rounds)} programs"
+
+    def _best(self) -> str:
+        return next((r.result for r in reversed(self.rounds) if r.result), "")
 
     def _tab(self) -> tuple[web.Tab, str] | None:
         """The tab in front, and the site it shows."""
@@ -740,12 +864,17 @@ class Player:
             screen = now
         return screen
 
+    def _address(self) -> str:
+        active = next((w for w in hypr.windows() if w.active), None)
+        pages = web.pages([active]) if active and web.browser_of(active) else []
+        return pages[0].address if pages else ""
+
     async def _fits(self, screen: Screen) -> bool:
         """Addresses are guessed at times, and lead to another game."""
         about = f"Web page “{guard.clean(screen.active.title if screen.active else '')}”. It says: {guard.clean(screen.text(), 1500)}"
         try:
             async with asyncio.timeout(3):
-                return (await self.judge.judge(about, [f"Is this the page for “{guard.clean(self.part, 200)}” itself, and not for another game, test or subject?"]))[0] >= 0.5
+                return (await self.judge.judge(about, [f"Is this the page for “{guard.clean(self.part, 200)}” itself, where it can be started right here, and not a front page, a list, an error page, or the page for another game, test or subject?"]))[0] >= 0.5
         except Exception:  # then the program will find out
             return True
 
@@ -770,7 +899,8 @@ class Player:
         async with asyncio.timeout(25):
             said = "".join([p async for p in self.thinker.stream([ChatMessage("system", WRITER), ChatMessage("user", about)])])
         found = re.search(r"```(?:python)?\s*\n(.*?)(?:```|\Z)", said, re.DOTALL)
-        if self.rounds and self.rounds[-1].result and not found and "CONTENT" in said:
+        bare = re.sub(r"#.*|\s", "", found[1] if found else said)
+        if self.rounds and bare == "CONTENT":
             return None
         if not (source := found[1] if found else said).strip():
             raise ProviderError("the answer was empty")
@@ -800,7 +930,7 @@ class Player:
         self.shown |= numbers(screen.text())
         return "\n".join(lines)[:7000]
 
-    async def _run(self, source: str, goal: str, seconds: float) -> Round:
+    async def _run(self, source: str, goal: str, seconds: float, fresh: bool = False) -> Round:
         """In a thread of its own. When this is cancelled, the program is stopped before anything else happens."""
         stop, loop = threading.Event(), asyncio.get_running_loop()
         latest = Round(source, [], "")
@@ -815,6 +945,8 @@ class Player:
                 page.end = time.monotonic() + seconds
                 script = Script(source, page.abilities(), seconds + 120, stop)
                 try:
+                    if fresh and web.browser_of(page.window):
+                        page.restart()
                     with Onlooker(page):
                         latest.result = script.run()
                     latest.ended = f"with result {latest.result!r}" if latest.result else "by itself, without result()"

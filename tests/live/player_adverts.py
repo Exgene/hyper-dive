@@ -72,4 +72,5 @@ async def main() -> None:
     print("PASS" if back and home and now and now[1] == home[1] else "FAIL", "it goes back to its own page")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
