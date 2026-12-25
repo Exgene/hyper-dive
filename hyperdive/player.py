@@ -35,6 +35,7 @@ PIECES = 0.35     # seconds between two pieces of the same thing
 CALM = 0.8        # seconds without a change: the show is over
 FINE = 8          # the same for the onlooker, who must see the gap between two squares
 USELESS = 9       # clicks in a row that change nothing: more will not help
+RELOAD_BUTTON = re.compile(r"reload|refresh", re.IGNORECASE)
 RELOAD, TO_TOP = "load the page again", "go to its top"
 WRITING = 5.0     # seconds it takes at least to write the next program
 MANY = 300       # pieces: more than this is a picture, not things to tell apart
@@ -272,6 +273,18 @@ def flashed(events: list[Change], clicks: list[tuple[float, int, int]], largest:
             lit.append((e, mine))
     now = events[-1].at if events else 0
     return sorted(done, key=lambda c: c.at), any(not mine and now - c.at < LIT for c, mine in lit)
+
+
+def shows(page: Page) -> str:
+    """What flashes() would have given, one show after the other."""
+    found, _ = flashed(page.changed, page.pressed, size_of(page.area) / 8)
+    parts: list[list[Change]] = []
+    for c in found:
+        if parts and c.at - parts[-1][-1].at < LIT + CALM:
+            parts[-1].append(c)
+        else:
+            parts.append([c])
+    return "; ".join(f"at {p[0].at - page.began:.1f} s [{', '.join(f'{c.width}x{c.height} at {c.x},{c.y}' for c in p[:12])}]" for p in parts[:5])
 
 
 class Onlooker:
@@ -709,13 +722,23 @@ class Page:
             raise ScriptError("the page did not react to these keys: click on the text or field itself that should take them, not on a hint near it")
         self.listens = True
 
+    def _document(self) -> object:
+        pages = web.pages([self.window])
+        return pages[0].node if pages else None
+
     def restart(self) -> None:
         self._here()
         if not web.browser_of(self.window):
             raise ScriptError("only a web page can be loaded again")
         if self.fresh_at == self.clicks and self.clicks:
             return  # nothing was done since
+        old = self._document()
         self._press(lambda: self.hands.key("ctrl+r"), RELOAD)
+        if old and not self.wait_until(lambda: self._document() not in (None, old), 1.5):
+            # A page that listens to keys can keep this one for itself. It cannot keep the browser's own button.
+            button = next((e for e in observe().elements if e.role in ("button", "push button") and RELOAD_BUTTON.match(e.name) and not self._in_page(e)), None)
+            if not button or not self.hands.activate(button) or not self.wait_until(lambda: self._document() not in (None, old), 3):
+                raise ScriptError("the page could not be loaded again")
         self.listens, calm, last, began = False, 0, "", time.monotonic()
         self.wait(0.8)
         while calm < 3 and time.monotonic() - began < 8:
@@ -816,7 +839,7 @@ class Player:
             if source is None:
                 return self._best() or guard.clean(self.rounds[-1].page, 160)
             began = time.monotonic()
-            latest = await self._run(source, goal, end - began, fresh=bool(self.rounds))
+            latest = await self._run(source, goal, end - began, fresh=True)
             latest.seconds = time.monotonic() - began
             before = next((r.result for r in reversed(self.rounds) if r.result), "")
             if before and latest.result and not any(" DID " in line and not line.endswith((RELOAD, TO_TOP)) for line in latest.story):
@@ -954,6 +977,8 @@ class Player:
                     latest.ended = f"it was stopped, because it had done nothing for {time.monotonic() - page.acted:.0f} seconds"
                 finally:
                     latest.story = page.story
+                    if "flashes(" not in source and (missed := shows(page)):
+                        latest.story.append(f"NOTE flashes(), which this program did not use, would have returned: {missed}")
                     latest.log, self.shown = page.log, self.shown | page.shown
                     self.hands.release()
 
