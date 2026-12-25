@@ -91,7 +91,7 @@ async def tunes(case: str, goal: str, check: Callable[[dict[str, str | int | boo
 
 async def calculator() -> None:
     start("gnome-calculator")
-    window("calculator", controls=10)
+    window("calculator")
     await asyncio.sleep(1)
     run = await live("what is 12 times 34? work it out in the calculator")
     await asyncio.sleep(0.5)
@@ -106,7 +106,7 @@ async def calculator() -> None:
 
 async def dialog(case: str, goal: str, args: list[str], want: str) -> None:
     program = start("zenity", *args)
-    window("zenity", controls=2)
+    window("zenity")
     await asyncio.sleep(1)
     run = await live(goal)
     try:
@@ -182,9 +182,9 @@ if __name__ == "__main__":
         "gtk_scale": lambda: dialog("gtk-scale", "set it to 70 and confirm", ["--scale", "--text", "Brightness", "--value", "20"], "70"),
         "gtk_entry": lambda: dialog("gtk-entry", "enter Bengaluru as the city and press OK", ["--entry", "--text", "Which city?"], "Bengaluru"),
         "terminal": terminal, "two_windows": two_windows,
-        "open_on": lambda: spaces("space-open", "open the calendar app on workspace 3", lambda: where("calendar") == "3"),
+        "open_on": lambda: spaces("space-open", "open the kitty terminal on workspace 3", lambda: where("kitty") == "3"),
         "move": lambda: spaces("space-move", "move the calculator to workspace 4 but keep me here", lambda: where("calculator") == "4" and current() == "1"),
-        "back": lambda: spaces("space-back", "open the clocks app on workspace 2 and then come back here", lambda: where("clocks") == "2" and current() == "1"),
+        "back": lambda: spaces("space-back", "open the kitty terminal on workspace 2 and then come back here", lambda: where("kitty") == "2" and current() == "1"),
         "focus": lambda: spaces("space-focus", "switch to the calculator", lambda: front("calculator")),
         "far_type": lambda: spaces("space-chain", "send the text editor to workspace 5, go there and make it fullscreen", lambda: where("texteditor") == "5" and current() == "5" and any(w.fullscreen and "TextEditor" in w.app for w in hypr.windows())),
     })

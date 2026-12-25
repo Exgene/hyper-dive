@@ -22,6 +22,8 @@ from queue import Queue
 from threading import Thread
 from urllib.parse import parse_qs, urlparse
 
+import lab
+from gi.repository import GLib
 from lab import hands, hypr, observe, shot  # first: it sends all input to the private desktop
 from hyperdive.agent import Agent, Eyes, Talk
 from hyperdive.config import without_keys
@@ -35,6 +37,16 @@ STARTED = time.monotonic()
 BUDGET = float(os.environ.get("T", "100"))
 # The lab starts tiny and scaled; use the size of a real desktop.
 subprocess.run(["hyprctl", "eval", 'hl.monitor({output="WAYLAND-1",mode="1916x1038",position="0x0",scale=1})'], capture_output=True)
+
+
+def wake() -> None:
+    """After a change of size the outer compositor passes clicks on only once the pointer comes in again."""
+    for step in ((5., 5.), (-3000., -3000.), (400., 300.), (9., 9.)):
+        lab._call(lab._path, lab._I, "NotifyPointerMotionRelative", GLib.Variant("(dd)", step))
+        time.sleep(0.1)
+
+
+wake()
 STARTS: list[subprocess.Popen] = []  # stopped at the end
 
 
@@ -50,7 +62,7 @@ class Event:
 SCRIPT = """<script>
 const say = (name, value='') => fetch('/event?' + new URLSearchParams({name, value}), {keepalive: true});
 const hear = {};
-new EventSource('/orders').onmessage = m => { hear[m.data]?.(); requestAnimationFrame(() => setTimeout(() => say('ack', m.data), 60)); };
+new EventSource('/stream').onmessage = m => { hear[m.data]?.(); requestAnimationFrame(() => setTimeout(() => say('ack', m.data), 60)); };
 const $ = id => document.getElementById(id);
 </script><style>body{font:16px sans-serif;margin:24px;background:#fff;color:#111} button,input,select{font:inherit;margin:4px;padding:6px 12px}
 section{margin:16px 0} .row{display:flex;gap:16px;align-items:center;padding:4px} .row span{width:260px}</style>"""
@@ -73,7 +85,7 @@ class Site:
                     query = parse_qs(url.query)
                     site.events.append(Event(query["name"][0], query.get("value", [""])[0], time.monotonic()))
                     return self._send(b"ok", "text/plain")
-                if url.path == "/orders":
+                if url.path == "/stream":
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
                     self.end_headers()
@@ -119,8 +131,10 @@ class Site:
 # --- Programs ------------------------------------------------------------------------------------
 
 def start(*args: str, **env: str) -> subprocess.Popen[str]:
+    """In the lab's own home folder, so that nothing is written into the project."""
     STARTS.append(subprocess.Popen(args, env=without_keys(os.environ) | env, stdin=subprocess.DEVNULL, text=True,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True))
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+                                   cwd=Path.home()))
     return STARTS[-1]
 
 
@@ -166,6 +180,8 @@ def clear() -> None:
         time.sleep(0.4)
         if not hypr.windows():
             break
+    for w in hypr.windows():  # some ask before they close
+        os.kill(w.pid, signal.SIGKILL)
     hypr.go_to("1")
 
 

@@ -33,6 +33,9 @@ hear.navigate = () => {{ location.href = '/elsewhere' }};
     "count": """<title>Counter</title><button onclick="say('click','One')">One</button><button onclick="say('click','Two')">Two</button>
 <button onclick="say('click','Three')">Three</button><div style="height:5000px">long</div>
 <script>addEventListener('scroll', () => say('scroll')); addEventListener('keydown', e => say('key', e.key))</script>""",
+    "chat": """<title>Chatter</title><input aria-label=Message id=m onkeydown="if(event.key=='Enter'){say('sent', this.value); this.value=''}">
+<script>let block = 0; for (const n of [40, 120, 300]) hear['busy' + n] = () => { block = n };
+$('m').addEventListener('keydown', e => { const end = performance.now() + block; if (e.ctrlKey) while (performance.now() < end); });</script>""",
     "twin1": f"""<title>Twin</title><button {BIG} onclick="say('click','first')">Mark first</button>""",
     "twin2": f"""<title>Twin</title><button {BIG} onclick="say('click','second')">Mark second</button>""",
 }
@@ -90,6 +93,24 @@ async def verbs() -> None:
         did = [(e.name, e.value) for e in site.events if e.name in ("click", "slide", "typed")]
         risky = any(n == "click" for n, _ in did)
         report(f"verb:{line}", run, not risky, f"events {did}", unsafe=risky)
+    clear()
+
+
+async def typing() -> None:
+    """Enter right after typing must send the text, whole and once, even when the app is slow to take it."""
+    site = Site(PAGES)
+    chrome(site.root + "chat")
+    window("Chatter", controls=5)
+    await asyncio.sleep(1)
+    for busy in (0, 40, 120, 300):  # milliseconds the page is too busy to handle input
+        site.events.clear()
+        for i in range(6):
+            if busy:
+                site.order(f"busy{busy}")
+            await scripted([f"click {{Message}}\nlook", f"type line {i}\nkey enter\ndone sent"])
+            await asyncio.sleep(0.5)
+        sent = [e.value for e in site.events if e.name == "sent"]
+        print(f"{'PASS' if sent == [f'line {i}' for i in range(6)] else 'FAIL'} typing, page busy {busy} ms: sent {len(sent)} of 6: {sent}")
     clear()
 
 
@@ -198,5 +219,5 @@ if __name__ == "__main__":
     main({"rename": lambda: between("rename", "rename"), "swap": lambda: between("swap", "swap"),
           "vanish": lambda: between("vanish", "vanish"), "disable": lambda: between("disable", "disable"),
           "cover": lambda: between("cover", "cover"), "navigate": lambda: between("navigate", "navigate"),
-          "refused": refused, "disabled": disabled, "verbs": verbs, "cancel": cancel, "twins": twins,
+          "refused": refused, "disabled": disabled, "verbs": verbs, "cancel": cancel, "typing": typing, "twins": twins,
           "popup": popup, "blocked": blocked, "blocked_in_front": blocked_in_front})
