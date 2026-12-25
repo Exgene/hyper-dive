@@ -277,6 +277,10 @@ def _where(screen: Screen, tabs: Sequence[Tab]) -> str:
                             window.title if window else ""))
 
 
+def _closes(label: str) -> bool:
+    return label.startswith("close ") or label.casefold().startswith("click “close")
+
+
 def _in_page(screen: Screen, e: Element) -> bool:
     return any(p.holds((e.x, e.y)) for p in screen.pages)
 
@@ -350,6 +354,7 @@ class Agent:
         self.wrong_way = 0               # presses that would leave the page, for a request about the song
         self.on_page = False             # the last click was on a place in a page that lists its controls, but not this one
         self.left: list[tuple[Place, Screen]] = []  # what each switch left, and the look it was planned on, since the last deed
+        self.unsure = False              # nobody could tell whether the last action was already all
         self.returns = 0                 # switches back that were not made
         self.warned = False              # that a press would undo the one before it
         self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
@@ -591,7 +596,7 @@ class Agent:
             self.warned = True
             self._note(f"{label}: not pressed, that would undo what was just done")
             return "look"
-        if enough := await self._enough(target):
+        if enough := await self._enough(target, goal):
             return enough
         here = self._place(self.now or screen, draft.tabs)
         if cmd.verb in SWITCHES and self._leads_back(cmd, screen, draft.tabs, here) and not await means(
@@ -616,6 +621,8 @@ class Agent:
                 return "look"
         if target and verdict.action == "allow" and cmd.verb in CLICKS and self.spent.get(target.name):
             verdict = guard.Verdict("ask", "it needed your approval before, and this presses it once more", always=True)
+        if self.unsure and _closes(label) and self.last and _closes(self.last.label) and self.last.outcome.worked:
+            verdict = guard.Verdict("ask", "something was closed just now, and this closes one more", always=True)
         if verdict.off_goal and label not in self.turned_down:
             self.turned_down.add(label)  # if the planner insists, the user decides
             why = "it does not serve the request" if target and not guard.NAMELESS.fullmatch(target.name.casefold()) else verdict.why
@@ -740,12 +747,15 @@ class Agent:
         """The very next action takes back the last one. Planners do that when they do not see that it worked."""
         return bool(target and target.node and cmd.verb in CLICKS and self.undo.get(target.node) == target.name)
 
-    async def _enough(self, target: Element | None) -> str | None:
+    async def _enough(self, target: Element | None, goal: str) -> str | None:
         """Planners forget to say done and go on: one more song skipped, a button pressed back to what it
         was. So before acting again on what just worked, know whether that was already all of it."""
         found = await self.checked if self.checked else None
-        self.checked = None
         last = self.last
+        if self.checked and not found and last:
+            await asyncio.sleep(self.LOOK_AGAIN)  # the judge was busy; without it nobody notices that this was all
+            found = await self._review(last.outcome.fact, goal)
+        self.unsure, self.checked = bool(self.checked) and not found, None
         if not found or not last:
             return None
         renamed = target and last.target and target.node and target.node == last.target.node and target.name != last.target.name

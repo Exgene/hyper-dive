@@ -466,3 +466,20 @@ async def test_what_a_button_means_is_read_beside_it_and_the_keyboard_presses_it
     a = still(f, h, lambda: look, yes=False, auto=True)
     await a.run("g")
     assert bool(a.asked) == asks and bool(h.log) != asks
+
+
+async def test_with_the_judge_down_a_second_thing_is_not_closed_without_asking():
+    """"Close this tab" once closed all three, because after each of them there was a new "this"."""
+    h, f = Hands(), Fake("click 1\nlook", "click 1\nlook", "done ok")
+    judge = f.judge
+
+    async def answer(state, questions):
+        if len(questions) == 5:
+            raise ProviderError("busy")
+        return await judge(state, questions)
+    f.judge = answer
+    a = agent(f, h, yes=False, auto=True)
+    a.senses = Senses.of(lambda: replace(screen(), windows=[replace(screen().windows[0], title=f"tab {len(h.log)}")],
+                                         elements=[Element(1, "button", "Close", 10, 20)]))
+    await a.run("close this tab")
+    assert len(h.log) == 1 and len(a.asked) == 1
