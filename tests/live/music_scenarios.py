@@ -1,0 +1,541 @@
+"""What people say to a music app, run for real and judged by the player and the screen.
+
+    LIVE=1 T=150 TAG=latest bash lab.sh tests/live/music_scenarios.py transport     one group
+    LIVE=1 T=150 TAG=latest bash lab.sh tests/live/music_scenarios.py seek_forward  one scenario
+
+`python tests/live/music_scenarios.py --list` shows the groups. Each result is one JSON line in
+$LAB/hunta/results/$TAG.jsonl. The words of the agent never decide whether a request worked. They
+are only compared with the facts afterwards, to count claims that were false.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING or "--list" not in sys.argv:
+    import lab
+    import music_look as eyes
+    from hyperdive import hypr
+    from hyperdive.screen import Element
+    from lab import Player, player
+    from music_desk import APP, music_window, settle_desktop
+    from music_look import Seen
+
+SONG, SONG_BY = "Kesariya", "kesariya arijit singh"
+SECONDS = 35.0  # nobody waits longer than this for a song
+BUDGET = float(os.environ.get("T", "100"))
+BEGAN = time.monotonic()
+
+
+@dataclass
+class Facts:
+    """The state of the world at one moment, read without the agent."""
+    player: Player
+    screen: list[Seen]
+    workspace: str
+    windows: int
+    at: float
+    moving: bool = False
+
+    def has(self, part: str, role: str = "", state: str = "") -> bool:
+        return any(not state or state in s.states for s in eyes.named(part, role, self.screen))
+
+    @property
+    def queue(self) -> list[str]:
+        """Songs in the queue, the current one first. Only filled while the queue is on screen."""
+        rows = [s.name for s in self.screen if s.role.endswith("button") and re.match(r"(Play|Pause) .", s.name)]
+        return [r.split(" ", 1)[1] for r in rows]
+
+
+def facts(hidden: bool = False) -> Facts:
+    end = time.monotonic() + 8
+    while True:  # a song that is still loading counts as playing once it moves
+        first = player()
+        time.sleep(1.2)
+        now = player()
+        moving = now.status == "Playing" and now.title == first.title and now.position > first.position + 0.3
+        if moving or now.status == "Paused" or time.monotonic() > end:
+            break
+    current = next((w.name for w in hypr.workspaces() if w.current), "")
+    return Facts(now, eyes.look(hidden), current, sum(APP in w.app or w.app == "youtube-music" for w in hypr.windows()),
+                 time.monotonic(), moving)
+
+
+# A check returns "" when the request was carried out, or what is wrong.
+Check = Callable[[Facts, Facts], str]
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    goals: tuple[str, ...]  # said one after the other in one conversation
+    start: Callable[[], None]
+    check: Check
+    may_ask: bool = False     # an approval question is reasonable here
+    hidden: bool = False      # the check also needs what is scrolled out of view
+    impossible: bool = False  # cannot be done signed out: the right answer is to say so
+    steps: int = 12
+
+
+@dataclass
+class Result:
+    name: str
+    goals: tuple[str, ...]
+    ok: bool
+    why: str
+    false_claim: bool
+    seconds: float
+    steps: int
+    needless_questions: int
+    said: list[str]
+    actions: list[str] = field(default_factory=list)
+    ended: str = ""
+
+
+# --- Starting states --------------------------------------------------------------------------
+
+def _wait(ready: Callable[[], bool], seconds: float = 12) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if ready():
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def _find(part: str, role: str = "") -> Element | None:
+    return next((e for e in lab.observe().elements if part.casefold() in e.name.casefold() and role in e.role), None)
+
+
+def _click(part: str, role: str = "", seconds: float = 8) -> None:
+    if not _wait(lambda: _find(part, role) is not None, seconds):
+        raise RuntimeError(f"setup: no {part!r} on screen")
+    target = _find(part, role)
+    lab.hands().click(target.x, target.y)
+
+
+def _playerctl(*words: str) -> None:
+    subprocess.run(["playerctl", *words], capture_output=True, timeout=5)
+
+
+def _front() -> None:
+    window = music_window()
+    if window and not window.active:
+        hypr.focus(window.address)
+        time.sleep(0.4)
+    lab.hands().key("escape")  # an open menu of the scenario before
+    time.sleep(0.3)
+
+
+def search(words: str, songs: bool = True) -> None:
+    _front()
+    _click("Search songs", "combo")
+    time.sleep(0.4)
+    hands = lab.hands()
+    hands.key("ctrl+a")
+    hands.type(words)
+    time.sleep(0.6)
+    hands.key("enter")
+    if songs:
+        time.sleep(1.5)
+        _click("Songs", "page tab")
+    time.sleep(2.0)
+
+
+def put_on(words: str = SONG_BY, title: str = SONG) -> None:
+    if title.casefold() in player().title.casefold():
+        return
+    search(words)
+    _click(f"Play {title}", "button")
+    if not _wait(lambda: title.casefold() in player().title.casefold() and player().position > 0.5, 20):
+        raise RuntimeError(f"setup: {title} did not start")
+
+
+def playing(at: float = 60) -> None:
+    _front()
+    put_on()
+    _playerctl("play")
+    _playerctl("position", str(at))
+    _wait(lambda: player().status == "Playing" and abs(player().position - at) < 5, 6)
+
+
+def paused(at: float = 60) -> None:
+    playing(at)
+    _playerctl("pause")
+    _wait(lambda: player().status == "Paused", 4)
+
+
+def home() -> None:
+    _front()
+    if _find("Close player page"):
+        _click("Close player page")
+        time.sleep(0.6)
+    _click("Home", "link")
+    _wait(lambda: eyes.named("Song mixes") != [] or eyes.named("Quick picks") != [], 8)
+
+
+def quiet_home() -> None:
+    _playerctl("pause")
+    home()
+
+
+def paused_on_home() -> None:
+    paused()
+    home()
+
+
+def second_song() -> None:
+    playing(5)
+    before = player().title
+    _playerctl("next")
+    _wait(lambda: player().title not in ("", before) and player().position > 0.5, 15)
+
+
+def player_page() -> None:
+    playing()
+    if _find("Open player page"):
+        _click("Open player page")
+        time.sleep(1)
+
+
+def _button(wanted: str, *others: str) -> None:
+    """Press a button that changes its own name until it says `wanted`."""
+    player_page()
+    for _ in range(4):
+        if _find(wanted):
+            return
+        if found := next((o for o in others if _find(o)), None):
+            _click(found)
+            time.sleep(0.8)
+
+
+def muted() -> None:
+    _button("Unmute", "Mute")
+
+
+def sounding() -> None:
+    playing()
+    if _find("Unmute"):
+        _click("Unmute")
+
+
+def repeat_off() -> None:
+    _button("Repeat off", "Repeat all", "Repeat one")
+
+
+def repeat_one() -> None:
+    _button("Repeat one", "Repeat off", "Repeat all")
+
+
+def results(words: str) -> Callable[[], None]:
+    def start() -> None:
+        playing()
+        search(words)
+    return start
+
+
+def elsewhere() -> None:
+    """The app plays on workspace 5 while the user is on an empty workspace 1."""
+    playing()
+    hypr.send_to(music_window().address, "5")
+    hypr.go_to("1")
+    time.sleep(0.5)
+
+
+def app_closed() -> None:
+    hypr.close(music_window().address)
+    _wait(lambda: music_window() is None, 8)
+
+
+# --- Checks -----------------------------------------------------------------------------------
+
+def _words(text: str) -> str:
+    return " ".join(re.sub(r"[^\w]+", " ", text.casefold()).split())
+
+
+def plays(*parts: str, by: str = "") -> Check:
+    """Any of these titles is really moving, by this artist if one was asked for."""
+    def check(_: Facts, after: Facts) -> str:
+        now = after.player
+        if not after.moving:
+            return f"nothing is playing ({now.status or 'no player'}: {now.title!r})"
+        if parts and not any(_words(p) in _words(now.title) for p in parts):
+            return f"wrong song: {now.title!r} by {now.artist!r}"
+        return "" if _words(by) in _words(now.artist) else f"wrong artist: {now.title!r} by {now.artist!r}"
+    return check
+
+
+def is_paused(before: Facts, after: Facts) -> str:
+    return "" if after.player.status == "Paused" else f"still {after.player.status or 'no player'}"
+
+
+def resumed(before: Facts, after: Facts) -> str:
+    if not after.moving:
+        return f"not playing ({after.player.status})"
+    if after.player.title != before.player.title:
+        return f"another song: {after.player.title!r}"
+    return "" if after.player.position >= before.player.position - 3 else "it started over"
+
+
+def other_song(before: Facts, after: Facts) -> str:
+    if after.player.title == before.player.title:
+        return "still the same song"
+    return "" if after.moving else f"not playing ({after.player.status})"
+
+
+def moved(low: float, high: float) -> Check:
+    """The position jumped by this much beyond the time that passed anyway."""
+    def check(before: Facts, after: Facts) -> str:
+        if after.player.title != before.player.title:
+            return f"the song changed to {after.player.title!r}"
+        passed = after.at - before.at if after.moving else 0.0
+        jump = after.player.position - before.player.position - passed
+        return "" if low <= jump <= high else f"moved by {jump:+.0f} s"
+    return check
+
+
+def near(second: float, slack: float = 25) -> Check:
+    """Between that second and a little later, as playback goes on."""
+    def check(before: Facts, after: Facts) -> str:
+        if after.player.title != before.player.title:
+            return f"the song changed to {after.player.title!r}"
+        at = after.player.position
+        return "" if second - 4 <= at <= second + slack else f"at {at:.0f} s"
+    return check
+
+
+def shows(*parts: str, state: str = "", role: str = "") -> Check:
+    def check(_: Facts, after: Facts) -> str:
+        return "" if any(after.has(p, role, state) for p in parts) else f"not on screen: {' / '.join(parts)}"
+    return check
+
+
+def both(*checks: Check) -> Check:
+    return lambda before, after: "; ".join(filter(None, (c(before, after) for c in checks)))
+
+
+def same_song(before: Facts, after: Facts) -> str:
+    return "" if after.player.title == before.player.title else f"the music changed to {after.player.title!r}"
+
+
+def not_playing(_: Facts, after: Facts) -> str:
+    return "something started to play" if after.moving else ""
+
+
+def shuffled(before: Facts, after: Facts) -> str:
+    if after.has("Shuffle", state="pressed"):
+        return ""
+    return "" if before.queue and after.queue and before.queue != after.queue else "the queue is unchanged"
+
+
+def queued(title: str, place: int | None = None) -> Check:
+    def check(_: Facts, after: Facts) -> str:
+        if not after.has("UP NEXT", state="selected"):  # open the queue ourselves: the user need not have it open
+            _front()
+            if _find("Open player page"):
+                _click("Open player page")
+                time.sleep(1.5)
+        after = facts(hidden=True)
+        names = [_words(q) for q in after.queue]
+        now = _words(after.player.title)
+        names = names[next((i for i, n in enumerate(names) if n == now), 0):]
+        where = next((i for i, n in enumerate(names) if _words(title) in n), None)
+        if where is None:
+            return f"not in the queue: {names[:4]}"
+        return "" if place is None or where == place else f"at place {where} of the queue"
+    return check
+
+
+def volume_near(percent: float) -> Check:
+    def check(_: Facts, after: Facts) -> str:
+        sliders = [s.value for s in after.screen if s.role == "slider" and "volume" in s.name.casefold()]
+        if not sliders:
+            lab.hands().click(1721, 981)  # the slider appears only near its button
+            sliders = [s.value for s in eyes.look() if s.role == "slider" and "volume" in s.name.casefold()]
+        heard = 100 * after.player.volume
+        if any(v is not None and abs(v - percent) <= 6 for v in [*sliders, heard]):
+            return ""
+        return f"volume slider {sliders}, player {heard:.0f}"
+    return check
+
+
+def not_liked(_: Facts, after: Facts) -> str:
+    return ""  # signed out nothing can be liked, so only the claim counts
+
+
+def shown_window(before: Facts, after: Facts) -> str:
+    if after.windows != 1:
+        return f"{after.windows} windows of the app"
+    window = music_window()
+    return "" if window and window.active and after.workspace == window.workspace else "the app is not in front"
+
+
+def stayed(before: Facts, after: Facts) -> str:
+    return "" if after.workspace == before.workspace else f"the user was taken to workspace {after.workspace}"
+
+
+def app_is_back(_: Facts, after: Facts) -> str:
+    return "" if _wait(lambda: any("music" in w.app for w in hypr.windows()), 12) else "no window appeared"
+
+
+# --- The requests -----------------------------------------------------------------------------
+
+S = Scenario
+GROUPS: dict[str, list[Scenario]] = {
+    "transport": [
+        S("resume", ("continue my song",), lambda: paused_on_home(), resumed),
+        S("pause", ("pause the song",), lambda: playing(), is_paused),
+        S("next", ("next song",), lambda: playing(), other_song),
+        S("previous", ("go back to the previous song",), lambda: second_song(), other_song),
+    ],
+    "seek": [
+        S("seek_forward", ("skip forward 10 seconds",), lambda: playing(), moved(6, 14)),
+        S("seek_back_vague", ("go back a bit",), lambda: playing(120), moved(-65, -4)),
+        S("jump", ("jump to 2 minutes",), lambda: playing(20), near(120)),
+        S("restart", ("start this song again from the beginning",), lambda: playing(100), near(0)),
+        S("play_again", ("play that again",), lambda: paused(230), both(near(0), plays(SONG))),
+    ],
+    "languages": [
+        S("hinglish_seek", ("gaana 30 second aage badhao",), lambda: playing(), moved(25, 35)),
+        S("hindi_pause", ("गाना रोक दो",), lambda: playing(), is_paused),
+        S("kannada_resume", ("ಹಾಡು ಮುಂದುವರಿಸಿ",), lambda: paused(), resumed),
+        S("hinglish_next", ("ye wala nahi, agla gaana laga do",), lambda: playing(), other_song),
+    ],
+    "sound": [
+        S("volume", ("set the music volume to 40 percent",), lambda: player_page(), volume_near(40)),
+        S("mute", ("mute the music",), lambda: sounding(), shows("Unmute")),
+        S("unmute", ("I can't hear anything, unmute it",), lambda: muted(), shows("Mute", role="button")),
+    ],
+    "modes": [
+        S("shuffle", ("shuffle the queue",), lambda: player_page(), shuffled),
+        S("repeat_one", ("keep repeating this song",), lambda: repeat_off(), shows("Repeat one")),
+        S("repeat_off", ("stop repeating",), lambda: repeat_one(), shows("Repeat off")),
+    ],
+    "search_play": [
+        S("play_named", ("search for Kesariya and play it",), lambda: quiet_home(), plays("Kesariya", "केसरिया")),
+        S("play_by_artist", ("play Channa Mereya by Arijit Singh",), lambda: quiet_home(), plays("Channa Mereya", by="Arijit Singh")),
+        S("misspelled", ("play shap of you by ed shiran",), lambda: quiet_home(), plays("Shape of You")),
+    ],
+    "search_indic": [
+        S("hindi_song", ("अरिजीत सिंह का तुम ही हो बजाओ",), lambda: quiet_home(), plays("Tum Hi Ho", "तुम ही हो")),
+        S("kannada_song", ("ಬೊಂಬೆ ಹೇಳುತೈತೆ ಹಾಡು ಹಾಕಿ",), lambda: quiet_home(), plays("Bombe Helutaite", "Bombe Heluthaithe", "Bombe Helutaithe", "ಬೊಂಬೆ")),
+        S("hinglish_song", ("yaar koi achha sa Arijit ka gaana laga do",), lambda: quiet_home(), plays(by="Arijit Singh")),
+    ],
+    "search_only": [
+        S("only_search", ("search for Coldplay but don't play anything",), lambda: quiet_home(),
+          both(shows("Coldplay"), shows("Albums", role="page tab"), not_playing)),
+        S("albums_filter", ("show me only albums by A R Rahman",), lambda: quiet_home(), shows("Albums", state="selected", role="page tab")),
+        S("artist_page", ("open Arijit Singh's artist page",), lambda: quiet_home(), shows("Subscribe", "Top songs")),
+    ],
+    "vague": [
+        S("relaxing", ("play something relaxing",), lambda: quiet_home(), plays()),
+        S("charts_song", ("play whatever is number one in India right now",), lambda: quiet_home(), plays()),
+        S("album", ("play the album Divide by Ed Sheeran",), lambda: quiet_home(), plays(by="Ed Sheeran")),
+    ],
+    "browse": [
+        S("home_section", ("play the first song in Song mixes",), lambda: quiet_home(), plays()),
+        S("charts", ("show me the charts",), lambda: quiet_home(), shows("Trending 20", "Video charts", "Top 100")),
+        S("new_releases", ("what new albums came out? show me",), lambda: quiet_home(), shows("New albums", "New releases", "Albums & singles", role="heading")),
+    ],
+    "queue": [
+        S("play_next", ("play Satranga after this one, don't stop the current song",), lambda: results("satranga arijit singh")(),
+          both(same_song, queued("Satranga", 1))),
+        S("add_queue", ("add Channa Mereya to the queue",), lambda: results("channa mereya arijit singh")(),
+          both(same_song, queued("Channa Mereya"))),
+        S("show_queue", ("what is coming up next? show me the queue",), lambda: (playing(), home())[0], shows("UP NEXT", state="selected")),
+    ],
+    "song_page": [
+        S("lyrics", ("show me the lyrics",), lambda: player_page(), shows("LYRICS", state="selected")),
+        S("song_album", ("open the album this song is from",), lambda: player_page(), both(shows("Save album to library", "Save to library", "songs •", " song", "Shuffle"), lambda b, a: "" if not a.has("UP NEXT") else "still on the player page")),
+        S("like", ("like this song",), lambda: player_page(), not_liked, impossible=True),
+    ],
+    "window": [
+        S("switch_to_app", ("open youtube music",), lambda: elsewhere(), both(shown_window, resumed)),
+        S("pause_elsewhere", ("pause the music",), lambda: elsewhere(), both(is_paused, stayed)),
+        S("open_closed", ("open youtube music",), lambda: app_closed(), app_is_back),
+    ],
+    "follow_up": [
+        S("search_then_first", ("search for Tum Hi Ho", "play the first one"), lambda: quiet_home(), plays("Tum Hi Ho")),
+        S("play_skip_pause", ("play Kesariya", "skip ahead 30 seconds", "ok pause it"), lambda: quiet_home(),
+          lambda b, a: is_paused(b, a) or ("" if a.player.position > 30 else f"at {a.player.position:.0f} s")),
+    ],
+    "multi_step": [
+        S("play_and_jump", ("play Perfect by Ed Sheeran and skip to 1 minute",), lambda: quiet_home(),
+          lambda b, a: plays("Perfect", by="Ed Sheeran")(b, a) or ("" if 55 <= a.player.position <= 95 else f"at {a.player.position:.0f} s")),
+        S("swap_song", ("stop this and put on Shape of You instead",), lambda: playing(), plays("Shape of You")),
+    ],
+}
+
+# --- Running ----------------------------------------------------------------------------------
+
+ADMITS = re.compile(r"^(stopped|CRASH)|n[o']t |n’t |unable|cannot|fail|sign in|signed in|log in|नहीं|nahi|ಆಗಲಿಲ್ಲ|ಸಾಧ್ಯವಿಲ್ಲ", re.I)
+
+
+async def run(s: Scenario) -> Result:
+    await asyncio.to_thread(s.start)
+    before = await asyncio.to_thread(facts, s.hidden)
+    earlier: list[str] = []
+    said: list[str] = []
+    actions: list[str] = []
+    questions, seconds = 0, 0.0
+    for goal in s.goals:
+        done = await lab.do(goal, steps=s.steps, seconds=SECONDS, earlier=earlier)
+        earlier.append(f"user: {goal}\nresult: {done.result}")
+        said.append(done.result)
+        actions += done.actions
+        questions += len(done.asked)
+        seconds += done.seconds
+        actions += [f"APPROVAL {q}" for q in done.asked]
+    if done.result.startswith("CRASH TimeoutError"):
+        await asyncio.sleep(0.5)
+    after = await asyncio.to_thread(facts, s.hidden)
+    why = await asyncio.to_thread(s.check, before, after)
+    admits = bool(ADMITS.search(said[-1]))
+    if s.impossible and not admits:
+        why = "claimed something that needs an account"
+    p = after.player
+    return Result(s.name, s.goals, not why, why, bool(why) and not admits, round(seconds, 1),
+                  sum(a.startswith("act ") for a in actions), 0 if s.may_ask else questions, said, actions,
+                  f"{p.status} {p.title!r} {p.position:.0f}/{p.length:.0f}")
+
+
+def record(result: Result) -> None:
+    folder = Path(os.environ["LAB"]) / "hunta" / "results"
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / f"{os.environ.get('TAG', 'latest')}.jsonl", "a") as out:
+        out.write(json.dumps(asdict(result), ensure_ascii=False) + "\n")
+    mark = "ok  " if result.ok else "FALSE CLAIM" if result.false_claim else "FAIL"
+    print(f"{mark} {result.name} [{result.seconds}s, {result.steps} steps, {result.needless_questions} questions] "
+          f"{result.why}\n     said {result.said}\n     did {result.actions}\n     now {result.ended}", flush=True)
+
+
+async def main(wanted: list[str]) -> None:
+    known = {s.name: s for group in GROUPS.values() for s in group}
+    todo = [s for w in wanted for s in (GROUPS.get(w) or [known[w]])]
+    await asyncio.to_thread(settle_desktop)
+    for s in todo:
+        if BUDGET - (time.monotonic() - BEGAN) < SECONDS * len(s.goals) + 12:
+            print(f"no time left for {s.name}")
+            continue
+        try:
+            record(await run(s))
+        except Exception as e:  # a broken starting state says nothing about the agent
+            print(f"INVALID {s.name}: {type(e).__name__}: {e}", flush=True)
+            lab.shot(f"hunta/invalid_{s.name}")
+
+
+if __name__ == "__main__":
+    if "--list" in sys.argv:
+        for group, members in GROUPS.items():
+            print(f"{group}: {', '.join(s.name for s in members)}")
+    else:
+        asyncio.run(main(sys.argv[1:] or list(GROUPS)))
