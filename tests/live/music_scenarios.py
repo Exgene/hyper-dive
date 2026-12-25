@@ -21,6 +21,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pydantic import BaseModel, TypeAdapter, ValidationError
+
 if TYPE_CHECKING or "--list" not in sys.argv:
     import lab
     import music_look as eyes
@@ -337,11 +339,6 @@ def shows(*parts: str, state: str = "", role: str = "") -> Check:
     return check
 
 
-def button(name: str) -> Check:
-    """Exactly this name: "Unmute" contains "Mute"."""
-    return lambda _, after: "" if any(s.name == name for s in after.screen) else f"no button {name!r}"
-
-
 def both(*checks: Check) -> Check:
     return lambda before, after: "; ".join(filter(None, (c(before, after) for c in checks)))
 
@@ -378,6 +375,39 @@ def queued(title: str, place: int | None = None) -> Check:
     return check
 
 
+@dataclass(frozen=True)
+class Stream:
+    """The app's own stream on the sound server. A lab without a sound server has none."""
+    percent: float
+    muted: bool
+
+
+class _Level(BaseModel):
+    value_percent: str
+
+
+class _SinkInput(BaseModel):
+    mute: bool
+    volume: dict[str, _Level]
+
+
+def streams() -> list[Stream]:
+    try:
+        out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], capture_output=True, text=True, timeout=5)
+        found = TypeAdapter(list[_SinkInput]).validate_json(out.stdout)
+    except (OSError, subprocess.SubprocessError, ValidationError):
+        return []
+    return [Stream(max(float(v.value_percent.rstrip("%")) for v in i.volume.values()), i.mute) for i in found if i.volume]
+
+
+def silence(wanted: bool) -> Check:
+    """Muted in the app or on its own stream."""
+    def check(_: Facts, after: Facts) -> str:
+        muted = any(s.name == "Unmute" for s in after.screen) or any(s.muted for s in streams())
+        return "" if muted is wanted else f"muted is {muted}"
+    return check
+
+
 def volume_near(percent: float) -> Check:
     def check(_: Facts, after: Facts) -> str:
         sliders = [s.value for s in after.screen if s.role == "slider" and "volume" in s.name.casefold()]
@@ -386,10 +416,10 @@ def volume_near(percent: float) -> Check:
                 hypr.move_cursor(mute.x, mute.y)
                 time.sleep(1)
             sliders = [s.value for s in eyes.look() if s.role == "slider" and "volume" in s.name.casefold()]
-        heard = 100 * after.player.volume
-        if any(v is not None and abs(v - percent) <= 6 for v in [*sliders, heard]):
+        own = [s.percent for s in streams()]
+        if any(v is not None and abs(v - percent) <= 6 for v in [*sliders, *own]):
             return ""
-        return f"volume slider {sliders}, player {heard:.0f}"
+        return f"volume slider {sliders}, stream {own}"
     return check
 
 
@@ -480,8 +510,8 @@ GROUPS: dict[str, list[Scenario]] = {
     ],
     "sound": [
         S("volume", ("set the music volume to 40 percent",), lambda: player_page(), volume_near(40)),
-        S("mute", ("mute the music",), lambda: sounding(), button("Unmute")),
-        S("unmute", ("I can't hear anything, unmute it",), lambda: muted(), button("Mute")),
+        S("mute", ("mute the music",), lambda: sounding(), silence(True)),
+        S("unmute", ("I can't hear anything, unmute it",), lambda: muted(), silence(False)),
     ],
     "modes": [
         S("shuffle", ("shuffle the queue",), lambda: player_page(), shuffled),
