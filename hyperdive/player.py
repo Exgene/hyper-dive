@@ -44,7 +44,9 @@ ABILITIES = """The program is Python, but only the basics: no imports, classes, 
                                      each has .x .y (its centre) .width .height (takes about 0.02 s)
   colours()                          the main colours of the page now, as [red, green, blue], most common first
   click(x, y)  or  click(item)       press there
-  type(words)                        write into the field that has the keyboard, or as single keys if the page listens to keys
+  restart()                          load the page again from its beginning, and wait until it is there
+  type(words)                        write into the field that has the keyboard, or as quick single keys if the page itself listens to
+                                     keys. Give it whole texts at once: that is far quicker than letter by letter
   key(combo)                         such as "enter" or "ctrl+a"
   scroll("up" or "down")
   wait(seconds)
@@ -59,7 +61,7 @@ ABILITIES = """The program is Python, but only the basics: no imports, classes, 
 WRITER = f"""You play games and do quick or repetitive exercises on a web page by writing one small program that plays by itself. \
 It must react by itself to whatever the page does, over all rounds, until the game is over: it is not asked again in between.
 {ABILITIES}
-What is worth knowing: a page takes a moment to react, so after a click wait until what you expect is there. Things that flash or \
+What is worth knowing: the page stays as the last program left it, so begin with restart() unless you want to go on from there. A page takes a moment to react, so after a click wait until what you expect is there. Things that flash or \
 vanish must be remembered in lists as places or texts. When order matters, watch the page in a quick loop and note each change once. Compare colours with tolerance. \
 Take colours, names and places from what you were shown or logged, never guess them; if you do not know them yet, write a short program \
 that starts the game and logs text(), items() names, colours() and spots() at the interesting moments. Give every loop an end.
@@ -222,7 +224,7 @@ class Page:
         a = self.area
         return {"LEFT": a.x, "TOP": a.y, "RIGHT": a.x + a.width, "BOTTOM": a.y + a.height, "text": self.text, "lines": lambda: self.text().split("\n"), "items": self.items, "texts": self.texts,
                 "find": self.find, "colour": self.colour, "color": self.colour, "spots": self.spots, "colours": self.colours, "colors": self.colours,
-                "click": self.click, "type": self.type, "key": self.key, "scroll": self.scroll, "wait": self.wait, "sleep": self.wait,
+                "click": self.click, "type": self.type, "key": self.key, "restart": self.restart, "scroll": self.scroll, "wait": self.wait, "sleep": self.wait,
                 "wait_change": self.wait_change, "wait_until": self.wait_until, "wait_text": self.wait_text,
                 "digits": lambda words: re.findall(r"\d+", str(words)), "clock": time.monotonic, "log": self.note, "print": self.note, "result": self.finish}
 
@@ -458,12 +460,32 @@ class Page:
         words = words.replace("\n", " ")
         first = len(words.split(" ", 1)[0]) or 1  # a space would scroll a page that does not listen, as if it had reacted
         for start, end in [(0, first), *((n, n + 10) for n in range(first, len(words), 10))]:  # it can be stopped in between
-            before, part = time.monotonic(), words[start:end]
-            self._press(lambda: self.hands.press_all(strokes(part)), f"type {part}")
-            if not start and part.strip() and not self.listens:
-                if not self.wait_until(lambda: self._frame().at > before and self._frame().changed, 0.8):
-                    raise ScriptError("the page did not react to these keys: click on the text or field itself that should take them, not on a hint near it")
-                self.listens = True
+            part = words[start:end]
+            self._letters(strokes(part), part)
+
+    def _letters(self, combos: list[str], label: str) -> None:
+        """For a page that listens to keys itself. The first ones show whether it does."""
+        before = time.monotonic()
+        self._press(lambda: self.hands.press_all(combos), f"type {label}")
+        if self.listens or combos == ["space"]:
+            return
+        if not self.wait_until(lambda: self._frame().at > before and self._frame().changed, 0.8):
+            raise ScriptError("the page did not react to these keys: click on the text or field itself that should take them, not on a hint near it")
+        self.listens = True
+
+    def restart(self) -> None:
+        self._here()
+        if not web.browser_of(self.window):
+            raise ScriptError("only a web page can be loaded again")
+        self._press(lambda: self.hands.key("ctrl+r"), "load the page again")
+        self.listens, calm, last, began = False, 0, "", time.monotonic()
+        self.wait(0.8)
+        while calm < 3 and time.monotonic() - began < 8:
+            self.wait(0.15)
+            now = self.text()
+            calm, last = calm + 1 if now == last and len(now) > 40 else 0, now
+        self._press(lambda: self.hands.key("ctrl+home"), "go to its top")
+        self.wait(0.2)
 
     def key(self, combo: str) -> None:
         screen, command = self.look(), Command("key", str(combo).lower().replace("return", "enter"))
@@ -473,7 +495,11 @@ class Page:
         ruled = guard.rules(command, screen)
         if not single or ruled and ruled.action != "allow" and len(command.arg) > 1:
             self._allowed(screen, command, f"key {command.arg}")
-        self._press(lambda: self.hands.key(command.arg), f"key {command.arg}")
+        typing = any("focused" in e.states and e.role in guard.FIELDS for e in screen.elements)
+        if re.fullmatch(r"(shift\+)?[^\s+]", command.arg) and not typing:
+            self._letters([command.arg], command.arg)
+        else:
+            self._press(lambda: self.hands.key(command.arg), f"key {command.arg}")
 
     def scroll(self, way: str) -> None:
         self._press(lambda: self.hands.scroll("up" if way == "up" else "down"), f"scroll {way}")
