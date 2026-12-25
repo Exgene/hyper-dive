@@ -9,6 +9,7 @@ ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility. Neither can be turne
 from __future__ import annotations
 
 import functools
+import re
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -269,7 +270,10 @@ class Tree:
                  for i, f in enumerate(frames)]
         # One process can own several windows, and not every one of them is listed here.
         if len(known) > 1 or not alone:
-            known = [k for k in known if k[1] == window.title]
+            same = [k for k in known if k[1] == window.title]
+            # Some browsers add a note after the title: "Inbox – Work".
+            known = same or [k for k in known if window.title and re.match(
+                re.escape(window.title) + r" [–—-] ", k[1])]
         if len(known) > 1:
             known = [k for k in known if k[2] & ACTIVE]
         # Still unclear: better no controls than clicking at another window's positions.

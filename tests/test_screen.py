@@ -195,3 +195,18 @@ def test_another_window_of_the_same_app_is_not_mistaken_for_it(monkeypatch):
     monkeypatch.setattr(tree, "_ask", lambda calls: next(answers))
     assert tree._frame(window(title="Restart Required"), alone=False) is None
     assert tree._frame(window(title="Main"), alone=False)[0] == node
+
+
+def test_a_browser_note_after_the_title_still_matches(monkeypatch):
+    tree = Tree()
+    tree.pids = {":1": 7}
+    one, two = (":1", "/one"), (":1", "/two")
+
+    def ask(title):
+        answers = iter([[[(":1", "/app")]], [], [[one, two]],
+                        ["Inbox – Work", [0], (0, 0, 9, 9), "Inbox zero – Work", [0], (0, 0, 9, 9)]])
+        monkeypatch.setattr(tree, "_ask", lambda calls: next(answers))
+        found = tree._frame(window(title=title), alone=False)
+        return found and found[0]
+    assert ask("Inbox") == Node(*one) and ask("Inbox zero") == Node(*two)
+    assert ask("In") is None and ask("") is None
