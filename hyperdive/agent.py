@@ -385,7 +385,7 @@ class Agent:
                 if result is not None:
                     return result
                 news = self.outcomes[before:]
-                self._remember(step)
+                self._remember(step.screen, step.tabs)
                 if len(self.history) and not self.situated and step.screen and (front := step.screen.active):
                     self.situated = True
                     self.history.insert(0, f"(when the user asked, “{guard.clean(front.title)}” was in front"
@@ -421,12 +421,11 @@ class Agent:
         self.outcomes = [o if o is latest else replace(o, fact=then(o.fact)) for o in self.outcomes]
         self.history = [h if h == str(latest) and i == len(self.history) - 1 else then(h) for i, h in enumerate(self.history)]
 
-    def _remember(self, draft: Draft) -> None:
+    def _remember(self, screen: Screen | None, tabs: Sequence[Tab], at: str = "") -> None:
         """What this window or tab says, for when another one is in front."""
-        screen = draft.screen
         if not screen or not screen.active or screen.blocked or guard.is_terminal(screen.active):
             return
-        at = _where(screen, draft.tabs)
+        at = at or _where(screen, tabs)
         self.shown |= numbers(screen.text())
         self.seen.pop(at, None)  # the newest comes last
         self.seen[at] = guard.clean(" / ".join([w.text for w in screen.words] or [e.name for e in screen.elements if e.name]), 700)
@@ -693,6 +692,8 @@ class Agent:
         self.last = Done(label, screen, outcome, target)
         if cmd.verb in SWITCHES and outcome.worked:
             self._no_longer_in_front(outcome)
+            # The same plan may leave again at once, so what is here must be read now.
+            self._remember(self.now, [], clean(draft.tabs[cmd.tab].title) if cmd.tab is not None else "")
         if cmd.verb in SWITCHES and not outcome.fact.startswith("started"):
             if outcome.worked:
                 self.left.append((here, screen))
@@ -1020,7 +1021,7 @@ class Agent:
 
     async def _finish(self, claim: str, goal: str, draft: Draft) -> str:
         """`done` is a claim. It reaches the user as a success only if the facts agree."""
-        self._remember(draft)
+        self._remember(draft.screen, draft.tabs)
         if invented := await self._invented(claim, goal):
             self.said.clear()
             return await self._not_finished(f"“{invented}” is not shown anywhere, so it is not a result of what was done", draft, look=True)
