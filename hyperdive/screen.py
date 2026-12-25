@@ -55,8 +55,9 @@ CHECKED, EXPANDABLE, EXPANDED, FOCUSED, MODAL = 1 << 4, 1 << 9, 1 << 10, 1 << 12
 PRESSED, SELECTED, SENSITIVE, GONE = 1 << 20, 1 << 23, 1 << 24, 1 << 6
 MIXED, INVALID = 1 << 0, 1 << 4  # in the second half of the state
 TWO_STATES = {"check box", "check menu item", "radio button", "radio menu item", "toggle button", "switch"}
-MAX_ELEMENTS, MAX_NODES, MAX_SECONDS = 160, 3000, 0.6
-MAX_UNSEEN, MAX_WORDS, MAX_ASKED = 30, 60, 500
+MAX_ELEMENTS, MAX_NODES, MAX_SECONDS = 160, 3000, 1.0
+LONG_PAGE = 0.1  # seconds to search it once; twice would take too long
+MAX_UNSEEN, MAX_WORDS, MAX_ASKED = 45, 60, 500
 
 
 class Node(NamedTuple):
@@ -323,17 +324,19 @@ def _try(what: Callable[[Tree], bool]) -> bool:
 
 POLL = 0.04
 # How long a screen must stay the same, by what has happened since the action.
-NOTHING_YET, ONLY_GONE, SMALL_CHANGE, NEW_PAGE, EMPTY_PAGE = 0.7, 1.8, 0.3, 0.45, 1.3
+NOTHING_YET, ONLY_GONE, SMALL_CHANGE, SLOW_PAGE, NEW_PAGE, EMPTY_PAGE = 0.7, 1.8, 0.3, 1.2, 0.45, 1.3
 SIZE = re.compile(r"\b\d+(?:[.,]\d+)? ?[KMGT]i?B\b")  # memory in use, bytes loaded
 CLOCK = re.compile(r"\b(?:(\d+):)?(\d{1,3}):(\d\d)\b")
 
 
-def settle(before: Screen | None, timeout: float = 4.0, see: Callable[[], Screen] | None = None) -> Screen:
+def settle(before: Screen | None, timeout: float = 4.0, see: Callable[[], Screen] | None = None,
+           loads: bool = False) -> Screen:
     """Wait until the screen has changed and stopped changing, but no longer than timeout.
 
     Apps do not say when they are done, so this judges by what changed. If things only
     disappeared (a search box closing its suggestions), the new page is probably on its way.
-    Give a short timeout after an action that only closes something.
+    Give a short timeout after an action that only closes something, and set loads after one that
+    usually opens a page (a link, Enter in a search box), so that a slow server gets more time.
     """
     full, see = see or observe, see or functools.partial(observe, brief=True)
     end = time.monotonic() + timeout
@@ -342,6 +345,8 @@ def settle(before: Screen | None, timeout: float = 4.0, see: Callable[[], Screen
     still = time.monotonic()
     while not now.blocked:
         patience = _patience(before, now)
+        if loads:  # a small change is not the page that was asked for
+            patience = {NOTHING_YET: ONLY_GONE, SMALL_CHANGE: SLOW_PAGE}.get(patience, patience)
         t = time.monotonic()
         if t >= end or t - still >= patience:
             break
@@ -562,6 +567,7 @@ class Tree:
         self.roles: dict[Node, int] = {}   # an object keeps its role, and asking is what takes the time
         self.asks_value = False
         self.front: tuple[str, Node] | None = None  # the window read last
+        self.pages: list[tuple[Node, Box]] = []     # the web pages in it
         self.labels: set[Node] = set()     # text that only repeats the control it is in
 
     @contextlib.contextmanager
@@ -693,24 +699,32 @@ class Tree:
             if self.asks_value or abs(scale - 1) > 0.02:  # only Chromium's answer in plain pixels is reliable
                 return ""
             point = GLib.Variant("(iiu)", (*(round(v) for v in now.middle), 1))
-            for _ in range(3):  # its first answer can be out of date, and asking brings it up to date
-                hit = self._ask([Call(self.front[1], COMPONENT, "GetAccessibleAtPoint", point)])[0]
-                if not hit or hit[1] == NO_NODE:
+            # Electron only looks into the page if the page itself is asked.
+            page = next((n for n, area in self.pages if area.holds((element.x, element.y))), self.front[1])
+            asked = Call(page, COMPONENT, "GetAccessibleAtPoint", point)
+            hit = None
+            for wait in (0.03, 0.03, 0):  # each answer is that of the test before it, so the first one is worthless
+                last, hit = hit, self._ask([asked])[0]
+                if not hit or hit[1] == NO_NODE or last and self._same_control(Node(*hit), node, now):
                     return ""
-                if self._within(Node(*hit), node) or self._within(node, Node(*hit)):
-                    return ""
-                time.sleep(0.02)
+                time.sleep(wait)
             return f"“{clean(self._ask([_name(Node(*hit))])[0] or 'something')}” lies over it"
 
-    def _within(self, node: Node, outer: Node) -> bool:
-        for _ in range(60):
-            if node == outer:
-                return True
-            above = self._ask([_get(node, "Parent")])[0]
-            if not above or above[1] == NO_NODE:
-                return False
-            node = Node(*above)
-        return False
+    def _same_control(self, hit: Node, node: Node, box: Box) -> bool:
+        above, own = self._line(hit), self._line(node)
+        shared = next((n for n in above if n in own), None)
+        if shared in (None, hit, node):
+            return shared is not None
+        # Icons and ripples are often beside the button, in one wrapper of about the same size.
+        around = self._ask([_box(shared)])[0]
+        return bool(around) and around[2] <= 1.5 * box.width + 16 and around[3] <= 1.5 * box.height + 16
+
+    def _line(self, node: Node) -> list[Node]:
+        """This object, the one it is in, and so on."""
+        line = [node]
+        while len(line) < 60 and (above := self._ask([_get(line[-1], "Parent")])[0]) and above[1] != NO_NODE:
+            line.append(Node(*above))
+        return line
 
     def focus(self, element: Element) -> bool:
         if not element.node or "disabled" in element.states:
@@ -765,21 +779,24 @@ class Tree:
 
     def _view(self, window: Window, frame: Node, size: Box, brief: bool = False) -> View:
         self.front = window.address, frame
+        began = time.monotonic()
         nodes = self._search(frame, SHOWING, ROLES)
+        long = time.monotonic() - began > LONG_PAGE
         # Chrome CRASHES if asked for the value or limits of something that has none at that moment: a
         # number field without a maximum, any slider behind a dialog. libatk-bridge sends a broken
         # answer then. Apps that can search use that library, so they are only asked for "valuetext".
         self.asks_value = nodes is None
         if nodes is None:
             nodes, unseen = self._browse(frame), {}
-        elif brief:
+        elif brief or long:
             unseen = {}
         else:
             unseen = self._unseen(nodes, self._search(frame, VISIBLE, tuple(CLICKABLE)) or [])
-        cut = len(nodes) > MAX_ASKED
-        if cut:  # what is open on top usually comes last
+        cut = len(nodes) > MAX_ASKED or long and not brief
+        if len(nodes) > MAX_ASKED:  # what is open on top usually comes last
             nodes = nodes[:MAX_ASKED * 2 // 3] + nodes[-MAX_ASKED // 3:]
         items = self._describe(nodes, unseen, window, _scale(size, window), brief)
+        self.pages = [(i.node, i.box) for i in items if i.role == WEB_PAGE and i.box]
         view = _arrange(items, self._covered(items), window)
         return replace(view, nodes=frozenset(nodes), truncated=view.truncated or cut or time.monotonic() > self.deadline)
 
