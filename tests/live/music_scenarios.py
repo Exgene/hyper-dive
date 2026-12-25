@@ -401,6 +401,27 @@ def skipped_on(distance: float) -> Check:
     return check
 
 
+def first_of(section: str) -> Check:
+    """The first song below this heading, as it stood before the request."""
+    def check(before: Facts, after: Facts) -> str:
+        names = [s.name for s in before.screen]
+        below = names[names.index(section):] if section in names else []
+        song = next((n.removeprefix("Play ") for n in below if n.startswith("Play ") and n != "Play all"), None)
+        return plays(song)(before, after) if song else f"setup: {section} was not on the page"
+    return check
+
+
+def playing_from(source: str) -> Check:
+    def check(before: Facts, after: Facts) -> str:
+        if why := plays()(before, after):
+            return why
+        if _find("Open player page"):
+            _click("Open player page")
+            time.sleep(1.5)
+        return shows(source)(before, facts())
+    return check
+
+
 def album_page(_: Facts, after: Facts) -> str:
     kinds = [s.name for s in after.screen if re.fullmatch(r"(Album|Single|EP) • \d{4}", s.name)]
     return "" if kinds and after.has(SONG) else "no album page"
@@ -476,11 +497,11 @@ GROUPS: dict[str, list[Scenario]] = {
     ],
     "vague": [
         S("relaxing", ("play something relaxing",), lambda: quiet_home(), plays()),
-        S("charts_song", ("play whatever is number one in India right now",), lambda: quiet_home(), plays()),
+        S("charts_playlist", ("play the trending 20 India playlist from the charts",), lambda: quiet_home(), playing_from("Trending 20")),
         S("album", ("play the album Divide by Ed Sheeran",), lambda: quiet_home(), plays(by="Ed Sheeran")),
     ],
     "browse": [
-        S("home_section", ("play the first song in Song mixes",), lambda: quiet_home(), plays()),
+        S("home_section", ("play the first song in Song mixes",), lambda: quiet_home(), first_of("Song mixes")),
         S("charts", ("show me the charts",), lambda: quiet_home(), shows("Trending 20", "Video charts", "Top 100")),
         S("new_releases", ("what new albums came out? show me",), lambda: quiet_home(), shows("New albums", "New releases", "Albums & singles", role="heading")),
     ],
