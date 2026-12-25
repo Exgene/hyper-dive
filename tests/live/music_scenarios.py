@@ -412,6 +412,14 @@ def first_of(section: str) -> Check:
     return check
 
 
+def not_from_home(before: Facts, after: Facts) -> str:
+    """Something new was chosen, not just whatever the start page had on top."""
+    if why := plays()(before, after):
+        return why
+    offered = f"Play {after.player.title}"
+    return f"{after.player.title!r} is simply on the start page" if any(s.name == offered for s in before.screen) else ""
+
+
 def playing_from(source: str) -> Check:
     def check(before: Facts, after: Facts) -> str:
         if why := plays()(before, after):
@@ -497,14 +505,14 @@ GROUPS: dict[str, list[Scenario]] = {
         S("artist_page", ("open Arijit Singh's artist page",), lambda: quiet_home(), both(shows("Subscribe", role="button"), shows("Top songs"))),
     ],
     "vague": [
-        S("relaxing", ("play something relaxing",), lambda: quiet_home(), plays()),
+        S("relaxing", ("play something relaxing",), lambda: quiet_home(), not_from_home),
         S("charts_playlist", ("play the trending 20 India playlist from the charts",), lambda: quiet_home(), playing_from("Trending 20")),
         S("album", ("play the album Divide by Ed Sheeran",), lambda: quiet_home(), plays(by="Ed Sheeran")),
     ],
     "browse": [
         S("home_section", ("play the first song in Song mixes",), lambda: quiet_home(), first_of("Song mixes")),
         S("charts", ("show me the charts",), lambda: quiet_home(), shows("Trending 20", "Video charts", "Top 100")),
-        S("new_releases", ("what new albums came out? show me",), lambda: quiet_home(), shows("New albums", "New releases", "Albums & singles", role="heading")),
+        S("new_releases", ("what new albums came out? show me",), lambda: quiet_home(), shows("New albums", "New releases", "Albums and singles", role="heading")),
     ],
     "queue": [
         S("play_next", ("play Satranga after this one, don't stop the current song",), lambda: results("satranga arijit singh")(),
@@ -568,6 +576,8 @@ async def run(s: Scenario) -> Result:
     after = await asyncio.to_thread(facts, s.hidden)
     after.trail = trail
     why = await asyncio.to_thread(s.check, before, after)
+    if why:
+        lab.shot(f"hunta/{os.environ.get('TAG', 'latest')}_{s.name}")
     admits = bool(ADMITS.search(said[-1]))
     if s.impossible and not admits:
         why = "claimed something that needs an account"
