@@ -324,6 +324,7 @@ class Agent:
         self.undo: dict[Node, str] = {}  # buttons that did their work and now offer the opposite
         self.looks: dict[tuple[str, str], int] = {}  # screen and what was pressed on it, and how often
         self.turned_down: set[str] = set()
+        self.wrong_way = 0               # presses that would leave the page, for a request about the song
         self.on_page = False             # the last click was on a place in a page that lists its controls, but not this one
         self.warned = False              # that a press would undo the one before it
         self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
@@ -565,11 +566,12 @@ class Agent:
             why = "it does not serve the request" if target and not guard.NAMELESS.fullmatch(target.name.casefold()) else verdict.why
             self._record(label, "skipped", f"not pressed: {why}. Is there another way?")
             return "look"
-        if label not in self.turned_down and self._turns_page(cmd, target) and (now := await self.senses.track()) and now.status == "playing" \
-                and await means(self.judge, goal, await asyncio.to_thread(self.senses.playing), ABOUT_PLAYING):
-            self.turned_down.add(label)
-            self._record(label, "skipped", f"not pressed: it leaves this page, but “{guard.clean(now.title)}” is playing and the request is about that")
-            return "look"
+        if verdict.action == "allow" and self._turns_page(cmd, target) and (song := await self._about_playing(goal)):
+            self.wrong_way += 1
+            if self.wrong_way <= self.CHALLENGES:
+                self._record(label, "skipped", f"not pressed: it leaves this page, but “{song}” is playing and the request is about that")
+                return "look"
+            verdict = guard.Verdict("ask", f"it leaves this page, but you may have meant “{song}”")
         by_keys = cmd.verb == "type" and self.on_page and self._no_keyboard(self.now or screen)
         if by_keys and verdict.action == "allow":
             verdict = guard.Verdict("ask", "there is no text field, and single keys can be commands of this page")
@@ -823,6 +825,14 @@ class Agent:
                 return f"{len(now)} browser tabs now, not {len(was)}" + (f"; new: “{guard.clean(fresh[0])}”" if fresh else "")
             await asyncio.sleep(self.LOOK_AGAIN)
         return ""
+
+    async def _about_playing(self, goal: str) -> str:
+        """The title, if this is about the song or video that is playing. "Go back" alone is about the page."""
+        now = None if guard.PAGING.fullmatch(" ".join(guard.fold(goal).split())) else await self.senses.track()
+        if not now or now.status != "playing":
+            return ""
+        about = await means(self.judge, goal, await asyncio.to_thread(self.senses.playing), ABOUT_PLAYING)
+        return guard.clean(now.title) if about else ""
 
     def _turns_page(self, cmd: Command, target: Element | None) -> bool:
         return bool(target and cmd.verb in CLICKS and guard.PAGING.fullmatch(guard.fold(target.name))
