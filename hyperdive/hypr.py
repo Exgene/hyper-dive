@@ -139,6 +139,15 @@ def focus(address: str) -> None:
 def go_to(target: str) -> None:
     """Show a workspace: a number, a word from RELATIVE, or the special (scratchpad) one."""
     where = _workspace(target)
+    try:
+        screen = next((m for m in _MONITORS.validate_json(_request("j/monitors")) if m.focused), None)
+    except ValidationError as e:
+        raise RuntimeError(f"unexpected answer from Hyprland: {e.errors()[0]['msg']}") from e
+    if screen and target == screen.shown.name:
+        # Asking for the workspace one is on leads away from it, with binds.workspace_back_and_forth.
+        if screen.overlay.name:
+            dispatch(f'hl.dsp.workspace.toggle_special("{screen.overlay.name.removeprefix("special:").removeprefix("special")}")')
+        return
     dispatch("hl.dsp.workspace.toggle_special()" if target == SPECIAL else f"hl.dsp.focus({{ {where} }})")
 
 

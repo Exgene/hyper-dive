@@ -7,11 +7,11 @@ import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 
-from . import guard, hypr, picture
+from . import apps as programs, guard, hypr, picture
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
-from .outcome import ABOUT_PLAYING, FROM_THE_START, MET, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, find_again, flipped, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
+from .outcome import ABOUT_PLAYING, ASKS_TO_ACT, FROM_THE_START, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, find_again, flipped, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
 from .screen import Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -67,6 +67,9 @@ ONCE = CLICKS | {"type", "open", "web", "run", "close", "float", "fullscreen", "
 # Several of these in turns can lead back to where they began.
 ROUND_TRIP = CLICKS | {"web", "tab", "open"}
 
+# These only show something else, unless an app has to be started for it.
+SWITCHES = {"focus", "tab", "open", "workspace"}
+
 # These go to whatever window is in front, so it must still be the expected one.
 TO_FRONT = CLICKS | {"type", "key", "scroll"}
 
@@ -83,6 +86,14 @@ class Done:
     screen: Screen
     outcome: Outcome
     target: Element | None = None
+
+
+@dataclass(frozen=True)
+class Place:
+    """What the user has before them."""
+    window: str = ""
+    workspace: str = ""
+    tab: str = ""
 
 
 @dataclass(frozen=True)
@@ -326,6 +337,8 @@ class Agent:
         self.turned_down: set[str] = set()
         self.wrong_way = 0               # presses that would leave the page, for a request about the song
         self.on_page = False             # the last click was on a place in a page that lists its controls, but not this one
+        self.left: list[Place] = []      # what was shown before each switch, since something was last done there
+        self.returns = 0                 # switches back that were not made
         self.warned = False              # that a press would undo the one before it
         self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
         self.text = ""                   # what was read last
@@ -486,6 +499,7 @@ class Agent:
         except (RuntimeError, OSError) as e:
             self._note(f"{label} → failed ({e})")
             return
+        self.left.clear()  # it was gone to in order to read it
         self.text = "\n".join(guard.clean(line, 700) for line in text.splitlines())[:8100] or self.text
         self._note(f"{label} → " + ("see TEXT OF THE PAGE" if text else "nothing here mentions that"))
 
@@ -547,6 +561,15 @@ class Agent:
             return "look"
         if enough := await self._enough(target):
             return enough
+        here = self._place(self.now or screen, draft.tabs)
+        if cmd.verb in SWITCHES and self._leads_back(cmd, screen, draft.tabs, here) and not await means(
+                self.judge, goal, await asyncio.to_thread(self.senses.playing), THERE_AND_BACK):
+            self.returns += 1
+            if self.returns > self.CHALLENGES:
+                return f"stopped: I was only switching back and forth. {self._account()}"
+            self._note(f"{label}: not done, that would only go back to what was shown before. "
+                       "What you went to is in front: go on there, or use done")
+            return "look"
         verdict = await item.verdict
         if (cmd.verb in ONCE and self.last and self.last.label == label
                 and self.last.screen is not screen  # twice within one plan is on purpose: "open two terminals"
@@ -627,6 +650,11 @@ class Agent:
         if cmd.verb not in {"type", "key"}:  # a place that the page does not list as a control may still listen to keys
             self.on_page = bool(target and cmd.verb == "click" and target.id > 1000 and _in_page(screen, target))
         self.last = Done(label, screen, outcome, target)
+        if cmd.verb in SWITCHES and not outcome.fact.startswith("started"):
+            if outcome.worked:
+                self.left.append(here)
+        elif cmd.verb != "media":
+            self.left.clear()  # something was done here, so going back can be the next part of the request
         # What follows was planned for a click or a text that arrived.
         # A field shows nothing when it is clicked; whether it was is seen when text is typed.
         waits = cmd.verb in {"double", "right", "type", "set"} or cmd.verb == "click" and target.role not in WRITABLE
@@ -649,6 +677,25 @@ class Agent:
         if focus:
             return any(same_control(focus.name, name) for name in self.spent)
         return self.last is not None and self.last.outcome.risky
+
+    def _place(self, screen: Screen, tabs: Sequence[Tab]) -> Place:
+        window = screen.active
+        shown = next((t.title for t in tabs if window and t.selected and t.window.address == window.address), "")
+        return Place(window.address if window else "", next((w.name for w in screen.workspaces if w.current), ""), shown)
+
+    def _leads_back(self, cmd: Command, screen: Screen, tabs: Sequence[Tab], here: Place) -> bool:
+        """Whether this only shows again what a switch has just left, with nothing done in between."""
+        if not self.left:
+            return False
+        if cmd.verb == "workspace":
+            return cmd.arg == "last" or cmd.arg != here.workspace and any(p.workspace == cmd.arg for p in self.left)
+        if cmd.tab is not None:
+            to = tabs[cmd.tab] if cmd.tab < len(tabs) else None
+            return bool(to) and (to.window.address, to.title) != (here.window, here.tab) and any(
+                (p.window, p.tab) == (to.window.address, to.title) for p in self.left)
+        window = screen.window(cmd.arg) if cmd.verb == "focus" else None if cmd.arg.endswith(" new") else \
+            programs.window_of(cmd.arg, screen.windows)
+        return bool(window) and window.address != here.window and any(p.window == window.address for p in self.left)
 
     def _would_undo(self, cmd: Command, target: Element | None) -> bool:
         """The very next action takes back the last one. Planners do that when they do not see that it worked."""
@@ -999,7 +1046,10 @@ class Agent:
         if found.gives_up > 0.5:
             return "the request is not met yet", True
         if not self.outcomes:
-            return ("nothing was done yet" if found.claims > 0.5 and found.met < MET else ""), False
+            if found.met >= MET or found.claims <= 0.5 and not await means(
+                    self.judge, goal, await asyncio.to_thread(self.senses.playing), ASKS_TO_ACT):
+                return "", False
+            return "nothing was done yet; that something is open somewhere does not show it to the user", False
         return ("" if found.met >= MET else "what was observed does not show that the whole request is met"), False
 
     async def _new_window(self, start: Callable[..., None], *args: str) -> None:

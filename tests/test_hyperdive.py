@@ -405,3 +405,23 @@ async def test_private_windows_and_terminals_are_not_read():
         f.met = 0.1
         await reading(f, lambda: s, never).run("g")
         assert "not for reading" in f.seen[1][1].content
+
+
+async def test_it_does_not_switch_back_unless_that_was_asked_for():
+    """The planner goes to the music and then wants to go back to where it came from."""
+    def desk(h):
+        now = next((e[1] for e in reversed(h.log) if e[0] == "workspace"), "1")
+        s = screen(workspaces=[Workspace(n, "m", 1, n == now, n == now) for n in ("1", "10")])
+        s.windows = [replace(s.windows[0], workspace=now, title=f"on {now}")]
+        return s
+    for asked_back, went in ((0.0, ["10"]), (1.0, ["10", "1"])):
+        h, f = Hands(), Fake("workspace 10\nworkspace 1\nlook", "done The music is here.\n- one song\n- another song")
+        judge = f.judge
+
+        async def answer(state, questions):
+            return [asked_back] * len(questions) if "go back" in questions[-1] else await judge(state, questions)
+        f.judge = answer
+        a = agent(f, h)
+        a.senses = agents.Senses.of(lambda: desk(h))
+        assert await a.run("open the music") == "The music is here.\n- one song\n- another song"  # every line of it
+        assert [e[1] for e in h.log] == went

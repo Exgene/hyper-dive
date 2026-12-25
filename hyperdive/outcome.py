@@ -198,6 +198,10 @@ ABOUT_PLAYING = ("Does this request ask to move to another moment or another son
                  "Is this request about the position in the song or video that is playing now, and not about pages, views or windows?")
 FROM_THE_START = ("Does the user want to hear this song from its beginning, rather than go on from where it is paused?",
                   "Is this a request to replay or restart the song, not just to continue it?")
+ASKS_TO_ACT = ("Does this request ask to do, open, show or change something on the computer, rather than only ask a question?",
+               "Is this request an instruction to carry out, and not a question to answer?")
+THERE_AND_BACK = ("Does the user want to end up at a window, tab or workspace that was shown before, after going to another one?",
+                  "Does this request ask to return or go back to a window, tab or workspace?")
 SURE = 0.8  # requests that meant it scored 0.86 or more, others 0.75 or less
 
 
@@ -241,6 +245,7 @@ async def review(judge: Judge, goal: str, reply: str, outcomes: Sequence[Outcome
         *(guard.clean(str(o), 300) for o in told[-14:]), *([] if told else ["nothing was done"]),
         f"Music or video player: {guard.clean(player, 300) or 'none'}",
         f"Window in front: “{guard.clean(window.title)}” ({guard.clean(window.app)})" if window else "No window in front",
+        *(f"Workspace shown: {w.name}" for w in screen.workspaces if w.current),
         *(f"{e.role} “{guard.clean(e.name)}” is {', '.join(e.states)}" for e in marked),
         *(f"field “{guard.clean(e.name)}” holds “{guard.clean(e.value)}”" for e in filled),
         *([f"Text on the screen: “{guard.clean(' / '.join(w.text for w in screen.words), 900)}”"] if screen.words else []),
