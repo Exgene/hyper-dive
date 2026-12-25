@@ -1,0 +1,17 @@
+#!/bin/sh
+# Hotkey: open or stop hyper-dive, starting it first if needed.
+# Talks to the socket directly, because loading the whole app would add a visible delay.
+dir=$(dirname "$(readlink -f "$0")")
+/usr/bin/python3 -IS - <<'PY' && exit 0
+import os, socket, sys
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}") + "/hyperdive.sock")
+except OSError:
+    sys.exit(1)
+s.sendall(b'{"event":"toggle"}\n')
+PY
+log="${XDG_STATE_HOME:-$HOME/.local/state}/hyper-dive.log"
+mkdir -p "$(dirname "$log")"
+# The lock stops a second key press from starting a second copy.
+exec setsid -f flock -n "${XDG_RUNTIME_DIR:-/tmp}/hyperdive.lock" "$dir/run" >"$log" 2>&1

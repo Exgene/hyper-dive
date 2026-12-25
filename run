@@ -1,0 +1,5 @@
+#!/bin/sh
+# Start hyper-dive with the key from api-key.file (never printed) and optional local.env.
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
+[ -f local.env ] && set -- --env-file local.env hyperdive "$@" || set -- hyperdive "$@"
+exec uv run -q --env-file api-key.file "$@"
