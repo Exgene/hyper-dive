@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 from . import guard, media, screen as screens, web
 from .commands import Command
-from .screen import Element, Screen
+from .screen import Element, Node, Screen
 from .types import ChatMessage, Judge, Planner, Window
 
 # confirmed: the desktop or the player itself says so. changed: the screen is different, maybe not as wanted.
 # unseen: it ran, but nothing here can tell what came of it. skipped: not even tried, the screen had moved on.
 Kind = Literal["confirmed", "changed", "unchanged", "unseen", "failed", "skipped"]
+BUTTONS = {"button", "toggle button"}
 WRITABLE = guard.FIELDS | {"combo box"}
 
 
@@ -99,14 +101,26 @@ def same_control(a: str, b: str) -> bool:
     return bool(x and y) and (x <= y or y <= x)
 
 
-def flipped(target: Element, before: Screen, after: Screen) -> str:
-    """The new name of a button that did its work and now offers to undo it, as Pause becomes Play. Not one that
-    goes through choices and shares a word with the next ("Repeat off", "Repeat all"), nor a step of a dialog."""
-    now = next((e for e in after.elements if target.node and e.node == target.node), None)
-    if not now or now.name == target.name or set(guard.fold(now.name).split()) & set(guard.fold(target.name).split()):
-        return ""
-    old, new = ({(e.role, e.name) for e in s.elements if e.node != target.node} for s in (before, after))
-    return now.name if len(old ^ new) <= 2 else ""
+@dataclass(frozen=True)
+class Flip:
+    """A button that now offers to undo what was just done, as Play becomes Pause."""
+    node: Node
+    old: str
+    new: str
+
+
+def flipped(before: Screen, after: Screen) -> Flip | None:
+    """The one button that changed into its opposite, pressed or not. Not one that goes through choices and shares
+    a word with the next ("Repeat off", "Repeat all"), nor one among many changes, as in the next step of a dialog."""
+    was = {e.node: e for e in before.elements if e.node}
+    renamed = [(was[e.node], e) for e in after.elements if e.node in was and was[e.node].name != e.name and e.role in BUTTONS]
+    if len(renamed) != 1:
+        return None
+    old, new = renamed[0]
+    if set(guard.fold(old.name).split()) & set(guard.fold(new.name).split()):
+        return None
+    known, here = ({(e.role, e.name) for e in s.elements if e.node != old.node} for s in (before, after))
+    return Flip(old.node, old.name, new.name) if len(known ^ here) <= 2 else None
 
 
 def only_focus(seen: str) -> bool:
@@ -124,6 +138,12 @@ def new_playback(before: media.Playing | None, after: media.Playing | None) -> s
         return ""
     by = f" by {guard.clean(after.artist)}" if after.artist else ""
     return f"now {after.status}: “{guard.clean(after.title)}”{by}"
+
+
+def only_selected(seen: str) -> bool:
+    """A tab was marked, but what it shows is still the old content."""
+    parts = [p for p in seen.split("; ") if not p.startswith("the keyboard is in")]
+    return bool(parts) and all(re.fullmatch(r"“[^”]*” is now (not )?selected", p) for p in parts)
 
 
 def typed(text: str, before: Screen, after: Screen) -> bool | None:
@@ -166,7 +186,7 @@ def window_done(cmd: Command, window: Window | None, after: Screen) -> bool | No
 
 # --- Is the request met? -------------------------------------------------------------------------
 
-MET = 0.8  # finished requests scored 0.89 or more, unfinished ones 0.72 or less
+MET = 0.76  # finished requests scored 0.78 or more, unfinished ones 0.72 or less
 TIMEOUT = 1.5
 
 

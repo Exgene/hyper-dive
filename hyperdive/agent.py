@@ -11,7 +11,7 @@ from . import guard, hypr, picture
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands
 from .media import Playing
-from .outcome import MET, WRITABLE, Kind, Outcome, Review, Senses, answered, find_again, flipped, holds, new_playback, only_focus, pictured, review, same_control, typed, window_done
+from .outcome import MET, WRITABLE, Kind, Outcome, Review, Senses, answered, find_again, flipped, holds, new_playback, only_focus, only_selected, pictured, review, same_control, typed, window_done
 from .screen import Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -264,6 +264,7 @@ def same_words(a: str, b: str) -> bool:
 class Agent:
     IDLE_LIMIT = 5   # steps in a row that led to nothing
     WATCH = 2.0      # seconds a look waits for something to change
+    CONTENT = 1.5    # seconds a tab may take to show what is in it, once it is marked as selected
     PASTE = 2.0      # seconds an app may take to fetch pasted text
     ANSWER = 3.0     # seconds a search may take
     LOOK_AGAIN = 0.2 # between two pictures that are compared
@@ -438,7 +439,8 @@ class Agent:
             self.track = await self.senses.track()
             seen = "; ".join(filter(None, (new_playback(track, self.track),
                                            self.senses.changes(before, self.now) if before else "")))
-            if not stubborn or seen and not only_focus(seen) or time.monotonic() >= end:
+            waits = only_focus(seen) or only_selected(seen) and time.monotonic() < end - seconds + self.CONTENT
+            if not stubborn or seen and not waits or time.monotonic() >= end:
                 return seen
             await asyncio.sleep(0.02)
 
@@ -507,7 +509,7 @@ class Agent:
             return "look"
         if self._would_undo(cmd, target):
             if self.warned:
-                return f"I stopped, because {label} would undo what I did. {self._account()}"
+                return f"I stopped, because {label} would undo what was just done. {self._account()}"
             self.warned = True
             self._note(f"{label}: not pressed, that would undo what was just done")
             return "look"
@@ -559,6 +561,7 @@ class Agent:
             self.spent[target.name] = False
         if self.photo and cmd.verb in CLICKS and not (await asyncio.wait({self.photo}, timeout=0.3))[0]:
             self.photo = None  # it would show the window after the click, as if nothing had changed
+        self.undo = {}  # only the very next press can be a mistaken undo
         self.acted = time.monotonic()
         try:
             outcome = await self._act(cmd, label, screen, target, by_pointer, draft.tabs)
@@ -598,9 +601,7 @@ class Agent:
 
     def _would_undo(self, cmd: Command, target: Element | None) -> bool:
         """The very next action takes back the last one. Planners do that when they do not see that it worked."""
-        last = self.last
-        return bool(target and target.node and cmd.verb in CLICKS and last and last.target
-                    and last.target.node == target.node and self.undo.get(target.node) == target.name)
+        return bool(target and target.node and cmd.verb in CLICKS and self.undo.get(target.node) == target.name)
 
     async def _enough(self, target: Element | None) -> str | None:
         """Planners forget to say done and go on: one more song skipped, a button pressed back to what it
@@ -709,9 +710,13 @@ class Agent:
                                          else ("unchanged", "the text did not arrive in the field with the keyboard")))
         if cmd.verb == "click" and target.role not in WRITABLE and only_focus(seen):
             seen = ""
-        if seen and target and (now := flipped(target, before, self.now)):
-            self.undo = {target.node: now}
-            return self._record(label, "changed", f"“{guard.clean(target.name)}” took effect. To undo it, the same button now offers “{guard.clean(now)}”")
+        if seen and target and (flip := flipped(before, self.now)):
+            self.undo = {flip.node: flip.new}
+            old, new = guard.clean(flip.old), guard.clean(flip.new)
+            if flip.node == target.node:
+                seen = f"“{old}” took effect. To undo it, the same button now offers “{new}”"
+            else:
+                seen = seen.replace(f"“{flip.old}” became “{flip.new}”", f"it took effect: the button “{old}” is now “{new}”, which would undo it")
         if seen:
             return self._record(label, "changed", seen)
         if cmd.verb == "click" and target.role in WRITABLE and any(

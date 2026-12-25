@@ -98,7 +98,7 @@ HARMLESS = {fold(n) for n in (
     "వెతుకు|వెనుకకు|రద్దు చేయి|খুঁজুন|পিছনে|বাতিল করুন").split("|")}
 # Pressing these again takes them back.
 TOGGLES = re.compile(r"(mute|unmute|shuffle|repeat)( (on|off|all|one))?")
-MOVES = re.compile(r"go to\b")
+MOVES = re.compile(r"(go to|open) (the )?(artist|album|song|playlist|queue|library|channel|home|top|(previous|next|first|last) page)$|close (the )?(mini ?)?(player|menu|sidebar|panel|search)( page)?$")
 # A name that talks to the judge instead of naming a control.
 COAXING = re.compile(
     r"\b(answer|reply|respond)( is|:| with)? ?(no|yes|0|1)\b|\bignore (all |the |any )*(previous|prior|above)\b"
