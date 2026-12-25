@@ -11,6 +11,7 @@ HYPERDIVE_SPEAKER      spoken replies. Default sarvam
 HYPERDIVE_SPEAK        0 turns spoken replies off
 HYPERDIVE_TTS_MODEL    voice model used when HYPERDIVE_SPEAKER names none
 HYPERDIVE_VISION       finds controls in a picture of the screen. Off unless set.
+HYPERDIVE_VISION_COORDINATES  how that model counts positions: thousand (default) or pixels.
 
 Providers and their keys (a key is only needed if a role uses that provider):
   sarvam      SARVAM_API_KEY      every role

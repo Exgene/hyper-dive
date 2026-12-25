@@ -16,6 +16,14 @@ from .text import speakable
 MAX_TOKENS = 300
 
 
+def chat_vision(url: str, key: str, choice: Choice, env: Env, effort: Effort | None = None) -> Vision:
+    from ..vision import ChatVision, Coordinates
+    wanted = env.get("HYPERDIVE_VISION_COORDINATES", "").strip().lower() or Coordinates.THOUSAND
+    if wanted not in list(Coordinates):
+        raise ProviderError("HYPERDIVE_VISION_COORDINATES must be pixels or thousand")
+    return ChatVision(url, key, choice.required_model(), Coordinates(wanted), choice.effort or effort)
+
+
 @dataclass(frozen=True)
 class Endpoint:
     """One chat model at one address."""
@@ -206,8 +214,7 @@ class Service:
         return OpenAISpeaker(self.endpoint(choice, env), self._setting("VOICE", env, "alloy"))
 
     def vision(self, choice: Choice, env: Env) -> Vision:
-        from ..vision import ChatVision
-        return ChatVision(self._setting("URL", env, self.url), self._key(env), choice.required_model())
+        return chat_vision(self._setting("URL", env, self.url), self._key(env), choice, env)
 
     def provider(self) -> Provider:
         return Provider(self.name, planner=self.planner, judge=self.judge, speaker=self.speaker,

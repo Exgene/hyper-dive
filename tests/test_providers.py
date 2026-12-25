@@ -18,6 +18,7 @@ from hyperdive.providers.registry import REGISTRY
 from hyperdive.providers.sarvam import PUBLIC_VOICE_MODEL, SarvamJudge, SarvamSpeaker, chat, script_of
 from hyperdive.providers.text import MAX_CHARS
 from hyperdive.types import ChatMessage, ProviderError
+from hyperdive.vision import ChatVision, Coordinates
 
 ASK = [ChatMessage("user", "open a tab")]
 ENV = {"SARVAM_API_KEY": "k"}
@@ -342,13 +343,11 @@ def test_settings_defaults():
 
 @pytest.fixture
 def fake_modules(monkeypatch):
-    """The transcriber and the vision client are written elsewhere: only their signatures matter here."""
-    stt, vision = ModuleType("hyperdive.providers.sarvam_stt"), ModuleType("hyperdive.vision")
+    """The transcriber is written elsewhere: only its signature matters here."""
+    stt = ModuleType("hyperdive.providers.sarvam_stt")
     stt.MODEL = "default"
     stt.SarvamTranscriber = lambda api_key, model: (api_key, model)
-    vision.ChatVision = lambda base_url, api_key, model: (base_url, api_key, model)
     monkeypatch.setitem(sys.modules, stt.__name__, stt)
-    monkeypatch.setitem(sys.modules, vision.__name__, vision)
 
 
 async def test_default_providers(fake_modules):
@@ -360,7 +359,9 @@ async def test_default_providers(fake_modules):
     ai = load_providers(ENV | {"HYPERDIVE_JUDGE": "sarvam:gemma4", "HYPERDIVE_VISION": "sarvam:gemma4",
                                "HYPERDIVE_TRANSCRIBER": "sarvam:other"})
     assert ai.transcriber == ("k", "other")
-    assert isinstance(ai.judge, ChatJudge) and ai.vision == ("https://api.sarvam.ai/v2", "k", "gemma4")
+    assert isinstance(ai.judge, ChatJudge)
+    assert isinstance(ai.vision, ChatVision) and ai.vision.effort == "none"
+    assert str(ai.vision.net.http.base_url) == "https://api.sarvam.ai/v2/"
     with pytest.raises(ProviderError, match="https://indus.sarvam.ai/key-management"):
         load_providers({})
 
@@ -402,7 +403,12 @@ async def test_compatible_services_come_from_settings_alone(fake_modules):
         "HYPERDIVE_JUDGE": "my-box:j", "HYPERDIVE_SPEAKER": "my-box:s", "HYPERDIVE_MY_BOX_VOICE": "v",
         "HYPERDIVE_VISION": "my-box:see"})
     assert isinstance(ai.judge, ChatJudge) and isinstance(ai.speaker, OpenAISpeaker)
-    assert ai.speaker.voice == "v" and ai.vision == ("http://box/v1", "b", "see")
+    assert ai.speaker.voice == "v" and ai.vision.model == "see"
+    assert ai.vision.coordinates is Coordinates.THOUSAND and ai.vision.effort is None
+    pixels = load_providers(ENV | {"HYPERDIVE_VISION": "sarvam:x", "HYPERDIVE_VISION_COORDINATES": "pixels"})
+    assert pixels.vision.coordinates is Coordinates.PIXELS
+    with pytest.raises(ProviderError, match="COORDINATES"):
+        load_providers(ENV | {"HYPERDIVE_VISION": "sarvam:x", "HYPERDIVE_VISION_COORDINATES": "inches"})
 
 
 @pytest.mark.parametrize("env,message", [
@@ -421,7 +427,7 @@ def test_nothing_outside_the_package_names_a_model_or_address():
     root = Path(__file__).parent.parent / "hyperdive"
     found = []
     for path in root.glob("*.py"):
-        if path.name in {"vision.py", "sarvam.py", "speech.py"}:  # the last two are being removed
+        if path.name in {"vision.py"}:
             continue
         tree = ast.parse(path.read_text())
         docs = {id(n.body[0].value) for n in ast.walk(tree)

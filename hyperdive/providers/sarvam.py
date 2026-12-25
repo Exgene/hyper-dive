@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from ..types import Judge, ProviderError, Transcriber, Vision
 from .http import JSON, Connections
-from .openai import ChatJudge, Endpoint, OpenAIPlanner
+from .openai import ChatJudge, Endpoint, OpenAIPlanner, chat_vision
 from .registry import Choice, Effort, Env, Provider, api_key, register
 from .text import RATE, speakable
 
@@ -188,8 +188,8 @@ def _speaker(choice: Choice, env: Env) -> SarvamSpeaker:
 
 
 def _vision(choice: Choice, env: Env) -> Vision:
-    from ..vision import ChatVision
-    return ChatVision(f"{BASE}/v2", _key(env), choice.required_model())
+    # Thinking first makes the hosted vision models about ten times slower.
+    return chat_vision(f"{BASE}/v2", _key(env), choice, env, effort="none")
 
 
 register(Provider("sarvam", planner=_planner, judge=_judge, transcriber=_transcriber, speaker=_speaker,
