@@ -51,6 +51,7 @@ HOLD = 0.1       # a new position must last this long to count
 SETTLE = 0.03    # and a new title this long, because the artist follows a moment later
 GAP = 1.5        # players come and go between two tracks
 ON_SCREEN = "use the controls in its window instead"
+NOT_MUTED = "is not muted here and its volume is above 0: look for a mute button in its window"
 
 
 @dataclass(frozen=True)
@@ -275,8 +276,10 @@ class Media:
                         self.loud[before.owner] = before.volume
                     return self._volume(bus, before, 0.0)
                 case "unmute":
+                    if before.volume:
+                        raise RuntimeError(f"{before.app} {NOT_MUTED}")
                     # Muted by someone else: half is safe for the ears.
-                    return self._volume(bus, before, before.volume or self.loud.get(before.owner, 0.5))
+                    return self._volume(bus, before, self.loud.get(before.owner, 0.5))
                 case "shuffle":
                     on = action.setting == "on"
                     return self._switch(bus, before, "shuffle", "Shuffle", on, lambda r: r.shuffle)
@@ -564,6 +567,10 @@ class Media:
                                + ("start playing first" if before.status != "playing" else ON_SCREEN))
         now = max(s.volume for s in streams)
         muted = action.verb == "mute"
+        if muted and all(s.muted for s in streams):
+            return f"the sound of {before.app} was already muted"
+        if action.verb == "unmute" and now > 0 and not any(s.muted for s in streams):
+            raise RuntimeError(f"{before.app} {NOT_MUTED}")
         target: float | None = None  # leave it
         if action.verb == "volume":
             target = min(1.0, max(0.0, (now if action.relative else 0.0) + action.amount))
@@ -578,7 +585,11 @@ class Media:
             streams = self.sound.streams(before.process)
             if streams and all(s.muted == muted and (target is None or abs(s.volume - target) < 0.02) for s in streams):
                 level = f"{round(100 * max(s.volume for s in streams))}%"
-                return f"{before.app} is now muted" if muted else f"volume of {before.app} is now {level}"
+                if muted:
+                    return f"the sound of {before.app} is now muted"
+                # The app's own mute button cannot be seen from here, so do not claim that it can be heard.
+                return (f"the system no longer mutes {before.app}, which is set to {level}" if action.verb == "unmute"
+                        else f"the system volume of {before.app} is now {level}")
             if self.now() >= end:
                 raise RuntimeError(f"the sound of {before.app} did not change: {ON_SCREEN}")
             bus.wait(0.05)
