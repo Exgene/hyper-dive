@@ -674,7 +674,7 @@ class Player:
                 with Watcher(screen.active) as watcher:
                     eyes = object.__new__(Page)
                     eyes.window, eyes.area, eyes.watcher, eyes.stop, eyes.screen = screen.active, area, watcher, threading.Event(), screen
-                    eyes.end, eyes.acted = float("inf"), time.monotonic()
+                    eyes.end, eyes.acted, eyes.clicks = float("inf"), time.monotonic(), 0
                     lines.append("colours, and the largest spots of each: " + "; ".join(
                         f"{rgb}: " + " ".join(f"{s.width}x{s.height} at {s.x},{s.y}" for s in sorted(eyes.spots(rgb, 24, 16), key=lambda s: -s.width * s.height)[:4])
                         for rgb in eyes.colours()))
