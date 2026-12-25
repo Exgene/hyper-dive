@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Self
 
 from . import guard, hypr, web
 from .commands import Command
@@ -27,11 +27,13 @@ GAME_FRAME = 0.4  # of the page: a frame larger than this is what the page is ab
 GRID = 4         # real pixels between two that are looked at when searching for a colour
 RING = 12        # times: a piece that much larger than another is its background, not a part of the same thing
 STILL = 16        # real pixels between two that are compared to see whether the page moves
+LOOK = 0.05       # seconds between two looks at what changed its colour, for the timeline
+PLACE = 24        # pixels: what changes and is smaller is a letter or an edge
 WRITING = 5.0     # seconds it takes at least to write the next program
 MANY = 300       # pieces: more than this is a picture, not things to tell apart
 FRESH = 0.35     # seconds a look at the controls stays good for a click
 ROUNDS = 12      # programs for one go
-STALLED = 9.0   # seconds without a click or a key: the program waits for something that does not come
+STALLED = 14.0   # seconds without a click or a key: the program waits for something that does not come
 LOG = 60         # lines a program may leave for the thinker
 FPS = 60
 
@@ -206,9 +208,80 @@ def _pieces(screen: Screen, area: Box) -> list[Text]:
     return [t for t in screen.texts if area.holds(t.box.middle) and not any(f.holds(t.box.middle) for f in others) and t.text.strip() not in names and "missing image descriptions" not in t.text]
 
 
+class Onlooker:
+    """Notes in the timeline which areas took another colour, and when. Words alone do not tell the writer of a
+    program that a square flashed. Only what holds its colour for two looks counts, so a fade is told once."""
+
+    def __init__(self, page: Page) -> None:
+        self.page, self.done = page, threading.Event()
+        self.thread = threading.Thread(target=self._watch, daemon=True)
+
+    def __enter__(self) -> Self:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.done.set()
+        self.thread.join(1)
+
+    def _colours(self, frame: Frame, area: Box) -> list[tuple[bytes, bytes, bytes]]:
+        rows = (frame.row(area.x, y, area.width) for y in range(area.y, area.y + area.height, STILL))
+        return [(line[2::4 * STILL], line[1::4 * STILL], line[0::4 * STILL]) for line in rows]
+
+    def _watch(self) -> None:
+        told: list[tuple[bytes, bytes, bytes]] = []
+        before: list[tuple[bytes, bytes, bytes]] = []
+        try:
+            while not self.done.wait(LOOK):
+                if not (frame := self.page.watcher.latest()):
+                    continue
+                real, area = self.page._scaled(frame)
+                now = self._colours(frame, area)
+                if len(now) != len(told):
+                    told = before = now
+                    continue
+                cells = {(x, y) for y, (new, last, old) in enumerate(zip(now, before, told)) if new != old
+                         for x in range(len(new[0])) if self._apart(new, last, x) <= 12 and self._apart(new, old, x) > 60}
+                before = now
+                if not cells:
+                    continue
+                self._tell(cells, now, real, area)
+                told = [row if row == last else tuple(bytes(row[c][x] if (x, y) in cells else last[c][x] for x in range(len(row[c]))) for c in range(3))
+                        for y, (row, last) in enumerate(zip(now, told))]  # type: ignore[misc]
+        except (RuntimeError, OSError, IndexError, ValueError):
+            return  # the timeline is a help, not a need
+
+    @staticmethod
+    def _apart(a: tuple[bytes, bytes, bytes], b: tuple[bytes, bytes, bytes], x: int) -> int:
+        return sum(abs(p[x] - q[x]) for p, q in zip(a, b))
+
+    def _tell(self, cells: set[tuple[int, int]], now: list[tuple[bytes, bytes, bytes]], real: float, area: Box) -> None:
+        found: list[tuple[int, int, str]] = []
+        left = set(cells)
+        while left:
+            group, edge = set(), [left.pop()]
+            first = tuple(now[edge[0][1]][c][edge[0][0]] for c in range(3))
+            while edge:
+                x, y = edge.pop()
+                group.add((x, y))
+                for near in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                    if near in left and sum(abs(now[near[1]][c][near[0]] - first[c]) for c in range(3)) <= 60:
+                        left.remove(near)
+                        edge.append(near)
+            xs, ys = [x for x, _ in group], [y for _, y in group]
+            width, height = (round((max(v) - min(v) + 1) * STILL / real) for v in (xs, ys))
+            middle = (round(self.page.window.x + (area.x + (min(xs) + max(xs) + 1) * STILL / 2) / real),
+                      round(self.page.window.y + (area.y + (min(ys) + max(ys) + 1) * STILL / 2) / real))
+            if min(width, height) >= PLACE and not self.page._foreign(*middle):
+                found.append((middle[1], middle[0], f"about {width}x{height} at {middle[0]},{middle[1]} is now {list(first)}"))
+        if found:
+            more = f" and {len(found) - 12} more" if len(found) > 12 else ""
+            self.page._tell("SEEN " + "; ".join(line for _, _, line in sorted(found)[:12]) + more)
+
+
 def told(story: list[str]) -> str:
     lines = [guard.clean(line, 400) for line in story]
-    return "\n".join(lines if len(lines) <= 45 else [*lines[:20], f"... {len(lines) - 45} more ...", *lines[-25:]]) or "(nothing)"
+    return "\n".join(lines if len(lines) <= 60 else [*lines[:30], f"... {len(lines) - 60} more ...", *lines[-30:]]) or "(nothing)"
 
 
 class Stalled(BaseException):
@@ -742,7 +815,8 @@ class Player:
                 page.end = time.monotonic() + seconds
                 script = Script(source, page.abilities(), seconds + 120, stop)
                 try:
-                    latest.result = script.run()
+                    with Onlooker(page):
+                        latest.result = script.run()
                     latest.ended = f"with result {latest.result!r}" if latest.result else "by itself, without result()"
                 except Stalled:
                     latest.ended = f"it was stopped, because it had done nothing for {time.monotonic() - page.acted:.0f} seconds"
