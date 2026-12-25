@@ -192,6 +192,26 @@ def window_done(cmd: Command, window: Window | None, after: Screen) -> bool | No
     return None
 
 
+# --- What is meant? ------------------------------------------------------------------------------
+
+ABOUT_PLAYING = ("Does this request ask to move to another moment or another song in what is playing, rather than to another page or view of the window?",
+                 "Is this request about the position in the song or video that is playing now, and not about pages, views or windows?")
+FROM_THE_START = ("Does the user want to hear this song from its beginning, rather than go on from where it is paused?",
+                  "Is this a request to replay or restart the song, not just to continue it?")
+SURE = 0.8  # requests that meant it scored 0.86 or more, others 0.75 or less
+
+
+async def means(judge: Judge, goal: str, player: str, questions: Sequence[str]) -> bool:
+    """Whether the request, next to what is playing, is of this kind. Not knowing is no."""
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            answers = await judge.judge(f"Request to a voice assistant: “{guard.clean(goal, 500)}”\n"
+                                        f"Music or video player: {guard.clean(player, 300)}", list(questions))
+    except Exception:  # whatever went wrong, it is not known
+        return False
+    return sum(answers) / len(questions) >= SURE
+
+
 # --- Is the request met? -------------------------------------------------------------------------
 
 MET = 0.76  # finished requests scored 0.78 or more, unfinished ones 0.72 or less

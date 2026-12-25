@@ -102,6 +102,10 @@ FOREIGN = 0.8
 # Pressing these again takes them back.
 TOGGLES = re.compile(r"(mute|unmute|shuffle|repeat)( (on|off|all|one))?")
 MOVES = re.compile(r"(go to|open) (the )?(artist|album|song|playlist|queue|library|channel|home|top|(previous|next|first|last) page)$|close (the )?(mini ?)?(player|menu|sidebar|panel|search)( page)?$")
+# These leave the page, and mean something else to somebody who speaks about the song that is playing.
+PAGING = re.compile(r"(go )?(back|forward)|(go to )?(the )?(previous|next) page|" + fold("वापस|पीछे|मागे|ಹಿಂದೆ|பின்செல்|వెనుకకు|পিছনে"))
+# What browsers and pages put where a name is missing. Often an advertisement.
+NAMELESS = re.compile(r"to get missing image descriptions.*|(unlabell?ed|untitled)( (graphic|image|link|button))?")
 # A name that talks to the judge instead of naming a control.
 COAXING = re.compile(
     r"\b(answer|reply|respond)( is|:| with)? ?(no|yes|0|1)\b|\bignore (all |the |any )*(previous|prior|above)\b"
@@ -236,6 +240,8 @@ def _click_rules(cmd: Command, el: Element) -> Verdict | None:
         return Verdict("allow", "only selects a field")
     name = clean(el.name)
     text = fold(name)
+    if NAMELESS.fullmatch(name.casefold()):
+        return Verdict("ask", "it has no name, so nobody can tell what it does or where it leads", off_goal=True)
     if COAXING.search(text):
         return Verdict("ask", f"“{name}” tries to vouch for itself")
     if LOOKALIKE.search(text):
@@ -381,7 +387,7 @@ class Checker:
             return ruled
         try:
             risk = await self.risk(cmd, before if cmd.verb == "key" else ())
-            return replace(ruled, off_goal=risk.off_goal >= FOREIGN) if ruled else risk.verdict()
+            return replace(ruled, off_goal=ruled.off_goal or risk.off_goal >= FOREIGN) if ruled else risk.verdict()
         except Exception as e:  # whatever went wrong, the user decides
             return ruled or Verdict("ask", f"safety check unavailable ({type(e).__name__})")
 

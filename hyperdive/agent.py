@@ -9,9 +9,9 @@ from dataclasses import dataclass, replace
 
 from . import guard, hypr, picture
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
-from .hands import Button, DryHands
+from .hands import Button, DryHands, strokes
 from .media import Playing
-from .outcome import MET, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, find_again, flipped, holds, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
+from .outcome import ABOUT_PLAYING, FROM_THE_START, MET, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, find_again, flipped, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
 from .screen import Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -324,6 +324,7 @@ class Agent:
         self.undo: dict[Node, str] = {}  # buttons that did their work and now offer the opposite
         self.looks: dict[tuple[str, str], int] = {}  # screen and what was pressed on it, and how often
         self.turned_down: set[str] = set()
+        self.on_page = False             # the last click was on a place in a page that lists its controls, but not this one
         self.warned = False              # that a press would undo the one before it
         self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
         self.text = ""                   # what was read last
@@ -561,8 +562,17 @@ class Agent:
             verdict = guard.Verdict("ask", "it needed your approval before, and this presses it once more")
         if verdict.off_goal and label not in self.turned_down:
             self.turned_down.add(label)  # if the planner insists, the user decides
-            self._record(label, "skipped", "not pressed: it does not serve the request. Is there another way?")
+            why = "it does not serve the request" if target and not guard.NAMELESS.fullmatch(target.name.casefold()) else verdict.why
+            self._record(label, "skipped", f"not pressed: {why}. Is there another way?")
             return "look"
+        if label not in self.turned_down and self._turns_page(cmd, target) and (now := await self.senses.track()) and now.status == "playing" \
+                and await means(self.judge, goal, await asyncio.to_thread(self.senses.playing), ABOUT_PLAYING):
+            self.turned_down.add(label)
+            self._record(label, "skipped", f"not pressed: it leaves this page, but “{guard.clean(now.title)}” is playing and the request is about that")
+            return "look"
+        by_keys = cmd.verb == "type" and self.on_page and self._no_keyboard(self.now or screen)
+        if by_keys and verdict.action == "allow":
+            verdict = guard.Verdict("ask", "there is no text field, and single keys can be commands of this page")
         if verdict.action == "ask" and not await self.confirm(label, verdict.why):
             verdict = guard.Verdict("deny", "you said no")
             self.emit("deny", f"{label}: {verdict.why}")
@@ -601,7 +611,7 @@ class Agent:
         self.undo = {}  # only the very next press can be a mistaken undo
         self.acted = time.monotonic()
         try:
-            outcome = await self._act(cmd, label, screen, target, by_pointer, draft.tabs)
+            outcome = await self._act(cmd, label, screen, target, by_pointer, draft.tabs, goal, by_keys)
         except (ValueError, RuntimeError, OSError) as e:
             self._record(label, "failed", f"failed ({e})")
             self.emit("error", str(e))
@@ -612,6 +622,8 @@ class Agent:
             self.recent.append(cmd)
         elif cmd.verb not in TO_FRONT:
             self.recent.clear()
+        if cmd.verb not in {"type", "key"}:  # a place that the page does not list as a control may still listen to keys
+            self.on_page = bool(target and cmd.verb == "click" and target.id > 1000 and _in_page(screen, target))
         self.last = Done(label, screen, outcome, target)
         # What follows was planned for a click or a text that arrived.
         # A field shows nothing when it is clicked; whether it was is seen when text is typed.
@@ -669,15 +681,20 @@ class Agent:
         return self.active() == (screen.active.address if screen.active else "")
 
     async def _act(self, cmd: Command, label: str, screen: Screen, target: Element | None, by_pointer: bool,
-                   tabs: Sequence[Tab] = ()) -> Outcome:
+                   tabs: Sequence[Tab] = (), goal: str = "", by_keys: bool = False) -> Outcome:
         """Do it, then find out what it did."""
         h, before = self.hands, self.now or screen
         if not self.tracking:
             self.track, self.tracking = await self.senses.track(), True
         match cmd.verb:
             case "media":
+                was = await self.senses.track()
                 fact = await asyncio.to_thread(h.media, cmd.arg)
-                self.now, self.track = None, await self.senses.track()
+                self.now, now = None, await self.senses.track()
+                self.track = now
+                if was and now and (was.status, now.status, was.title) == ("paused", "playing", now.title) \
+                        and (now.position or 0) > 10 and await means(self.judge, goal, f"“{now.title}”, paused in the middle", FROM_THE_START):
+                    return self._record(label, "unchanged", "it only went on from where it was paused, not from the beginning")
                 return self._record(label, "confirmed", guard.clean(fact, 200) or "done")
             case "web":
                 page = await asyncio.to_thread(h.web, cmd.arg)
@@ -720,6 +737,12 @@ class Agent:
                 height = screen.active.height if screen.active else 0
                 await asyncio.to_thread(h.scroll, cmd.arg, min(12, max(3, round(0.8 * height / NOTCH))))
             case "key": await asyncio.to_thread(h.key, cmd.arg)
+            case "type" if by_keys:
+                combos = strokes(cmd.arg)
+                for i in range(0, len(combos), 20):
+                    if not self._in_front(screen):
+                        raise RuntimeError("a different window came to the front while typing")
+                    await asyncio.to_thread(h.press_all, combos[i:i + 20])
             case "type":
                 if self._no_field(before):
                     raise RuntimeError("no field has the keyboard, click the field first")
@@ -798,6 +821,13 @@ class Agent:
                 return f"{len(now)} browser tabs now, not {len(was)}" + (f"; new: “{guard.clean(fresh[0])}”" if fresh else "")
             await asyncio.sleep(self.LOOK_AGAIN)
         return ""
+
+    def _turns_page(self, cmd: Command, target: Element | None) -> bool:
+        return bool(target and cmd.verb in CLICKS and guard.PAGING.fullmatch(guard.fold(target.name))
+                    or cmd.verb == "key" and cmd.arg.lower() in {"alt+left", "alt+right"})
+
+    def _no_keyboard(self, screen: Screen) -> bool:
+        return not guard.is_terminal(screen.active) and not any("focused" in e.states and e.role in WRITABLE for e in screen.elements)
 
     def _no_field(self, screen: Screen) -> bool:
         """There are fields, but none has the keyboard, so text would go nowhere. After a click on a field, or

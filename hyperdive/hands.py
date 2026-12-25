@@ -1,6 +1,7 @@
 """Mouse and keyboard. DryHands only reports; RealHands uses uinput."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -35,6 +36,26 @@ def key_names(combo: str) -> list[str]:
     if not names or None in names:
         raise ValueError(f"unknown key: {combo}")
     return ["KEY_" + n for n in names]
+
+
+SHIFTED = dict(zip('~!@#$%^&*()_+{}|:"<>?', "`1234567890-=[]\\;',./"))
+
+
+def strokes(text: str) -> list[str]:
+    """The key combinations that write this text on a US keyboard."""
+    def combo(c: str) -> str:
+        if c == " ":
+            return "space"
+        plain = SHIFTED.get(c) or c.lower()
+        if len(plain) != 1 or plain not in KEYS:
+            raise ValueError(f"there is no key for “{c}”, and nothing here takes pasted text")
+        return f"shift+{plain}" if plain != c else plain
+    return [combo(c) for c in text]
+
+
+def us_keyboard() -> bool:
+    boards = json.loads(hypr._request("j/devices"))["keyboards"]
+    return bool(boards) and all(b["active_keymap"].startswith("English (US") for b in boards)
 
 
 @dataclass(frozen=True)
@@ -150,6 +171,7 @@ class DryHands:
     def scroll(self, direction: str, amount: int = 3) -> None: pass
     def key(self, combo: str) -> None: key_names(combo)
     def type(self, text: str, terminal: bool = False) -> None: pass
+    def press_all(self, combos: list[str]) -> None: pass
     def focus(self, address: str) -> None: pass
     def open(self, app: str, new: bool = False) -> apps.Opened | None: return None
     def run(self, command: str, terminal: str) -> None: pass
@@ -241,6 +263,14 @@ class RealHands(DryHands):
             time.sleep(self.AFTER_PASTE)
         finally:
             self.clipboard.give_back_soon()
+
+    def press_all(self, combos: list[str]) -> None:
+        """For a page that listens to keys and ignores a paste, as games and web terminals do."""
+        if not us_keyboard():
+            raise RuntimeError("this page takes only key presses, which need a US keyboard layout")
+        for combo in combos:
+            self.key(combo)
+            time.sleep(self.HOLD)
 
     def focus(self, address: str) -> None:
         hypr.focus(address)
