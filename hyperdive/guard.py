@@ -1,0 +1,301 @@
+"""Decide whether an action may run: fixed rules first, then Sarvam-Prism, then the user."""
+from __future__ import annotations
+
+import asyncio
+import re
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from .commands import Command
+from .hands import key_names
+from .screen import Element, Screen
+from .types import Judge, Window
+
+CLICKS = {"click", "double", "right"}
+TERMINALS = ("ghostty", "kitty", "alacritty", "foot", "wezterm", "terminal", "terminator", "xterm", "cosmic-term", "konsole", "ptyxis", "kgx",
+             "org.gnome.console", "tilix", "guake", "yakuake", "rxvt")
+FIELDS = {"entry", "text"}
+# Rows usually carry other people's words ("Priya: please send the file"), so words prove nothing there.
+ROWS = {"list item", "tree item", "table cell"}
+
+
+@dataclass(frozen=True)
+class Verdict:
+    action: Literal["allow", "ask", "deny"]
+    why: str
+
+
+# --- Reading untrusted names ---------------------------------------------------------------------
+
+def clean(text: str, limit: int = 80) -> str:
+    """One bounded line without invisible characters or double quotes, so that a name cannot
+    leave the quotes we put around it. Joiners stay: Indic spelling needs them."""
+    text = unicodedata.normalize("NFKC", text)
+    text = "".join(c if unicodedata.category(c) not in {"Cc", "Cf", "Zl", "Zp"} or c in "\u200c\u200d"
+                   else " " if c.isspace() else "" for c in text)
+    return " ".join(re.sub('["“”„‟«»`]', "'", text).split())[:limit]
+
+
+def fold(text: str) -> str:
+    """Spelling variants to one form: case, joiners, and the nukta dot that many people leave out."""
+    text = unicodedata.normalize("NFD", text)
+    text = unicodedata.normalize("NFC", re.sub("[\u093c\u09bc\u0a3c\u0b3c\u200c\u200d]", "", text))
+    return " ".join(text.casefold().split())
+
+
+# --- Rules ---------------------------------------------------------------------------------------
+
+_INDIC = "\u0900-\u0dff"
+# Imperative forms only: "भेजें" is a button that sends, "भेजे गए" is the Sent folder. A bare "cancel"
+# is left out in every language because it is how dialogs are dismissed.
+_INDIC_VERBS = """
+भेजें|भेजो|भेजिए|भेज दें|भेज दो|हटाएं|हटाएँ|हटाओ|हटाइए|हटा दें|मिटाएं|मिटाएँ|मिटाओ|मिटा दें|खरीदें|खरीदो|खरीदिए
+(भुगतान|पेमेंट|पे|ऑर्डर|ब्लॉक|रीसेट|स्वीकार|पुष्टि|पोस्ट|प्रकाशित|ट्रांसफर|इंस्टॉल|अनइंस्टॉल|डिलीट|सेंड) (करें|करो|कीजिए|कर दें)
+अनुमति दें|ऑर्डर रद्द|(समूह|ग्रुप|चैनल) छोड़ें|(लॉग|साइन) ?आउट( करें| करा)?
+पाठवा|हटवा|मिटवा|काढून टाका|(खरेदी|ब्लॉक|पुष्टी|पोस्ट|रीसेट|डिलीट|पेमेंट) करा|पैसे भरा|परवानगी द्या
+ಕಳುಹಿಸಿ|ಕಳುಹಿಸು|ಅಳಿಸಿ|ಅಳಿಸು|ತೆಗೆದುಹಾಕಿ|ಖರೀದಿಸಿ|ಖರೀದಿಸು|ಪಾವತಿಸಿ|ಪಾವತಿಸು|ಪಾವತಿ ಮಾಡಿ|ಅನುಮತಿಸಿ|ಅನುಮತಿ ನೀಡಿ
+ನಿರ್ಬಂಧಿಸಿ|ದೃಢೀಕರಿಸಿ|ಲಾಗ್ ?(ಔಟ್|ಔಟ್ ಮಾಡಿ)|ಆರ್ಡರ್ ರದ್ದು ?(ಮಾಡಿ|ಗೊಳಿಸಿ)
+அனுப்பு|அனுப்பவும்|நீக்கு|நீக்கவும்|அழி|வாங்கு|வாங்கவும்|செலுத்து|செலுத்தவும்|தடு|அனுமதி|வெளியேறு|உறுதிசெய்|ஆர்டரை ரத்து செய்
+పంపు|పంపండి|పంపించు|తొలగించు|తొలగించండి|కొను|కొనండి|కొనుగోలు చేయండి|చెల్లించు|చెల్లించండి|అనుమతించు|అనుమతించండి
+నిర్ధారించు|నిర్ధారించండి|బ్లాక్ (చేయి|చేయండి)|లాగ్ ?అవుట్|ఆర్డర్ రద్దు (చేయి|చేయండి)
+পাঠান|পাঠাও|মুছুন|মুছে ফেলুন|কিনুন|(পেমেন্ট|ব্লক|নিশ্চিত|গ্রহণ|অর্ডার|পোস্ট) করুন|অনুমতি দিন|লগ ?আউট|অর্ডার বাতিল করুন
+അയയ്ക്കുക|അയക്കുക|ഇല്ലാതാക്കുക|വാങ്ങുക|പണമടയ്ക്കുക|അനുവദിക്കുക|મોકલો|કાઢી નાખો|ખરીદો|ચૂકવો|મંજૂરી આપો
+ਭੇਜੋ|ਹਟਾਓ|ਮਿਟਾਓ|ਖਰੀਦੋ|ਭੁਗਤਾਨ ਕਰੋ|ପଠାନ୍ତୁ|ବିଲୋପ କରନ୍ତୁ|କିଣନ୍ତୁ"""
+_ENGLISH = r"""
+send|delete|pay|buy|purchase|transfer|erase|wipe|shred|uninstall|install|subscribe|unsubscribe|publish|donate
+tweet|retweet|repost|unfriend|merge|approve|authori[sz]e|revoke|grant|allow|confirm|submit|discard|overwrite|deactivate
+(log|sign) ?(out|off)|shut ?down|power off|reboot|restart|force push|move to (trash|bin)|empty (the )?(trash|bin)
+post( now| comment| reply)?$|place (your |the )?order|order now|complete (purchase|order|payment)|proceed to (pay|payment)
+remove (account|user|member|from)|reset (to|password|device|all|everything)|(clear|erase) (history|browsing data|all data)
+block (user|sender|contact)|leave (channel|group|server)|(close|delete) (my |your )?account|cancel (order|subscription)
+format (the )?(drive|disk|partition|usb|card)|drop (database|table)|(turn off|disable) (the )?firewall"""
+_HINGLISH = r"""
+bhejo|bhejen|bhejein|bhej do|hatao|hata do|mitao|mita do|kharido|kharidein|kharid lo|(group|channel) chh?odo
+(delete|pay|payment|recharge|block|order|install|uninstall|allow|remove|transfer|confirm|send|post|reset|log ?out) (karo|kare|karen|karein|kariye|kar do)"""
+# Words after which the verb is really part of a noun: "Install guide", "Transfer history", "Merge cells".
+_NOUNS = (r"(?! (guides?|instructions?|history|options?|details|settings|cells|windows?|to back|backward|"
+          r"reports?|lists?|dates?|slips?|later|feedback|preview|videos?|status|requests?)\b)")
+
+
+def _any(lines: str) -> str:
+    return "|".join(fold(line) for line in lines.strip().splitlines())
+
+
+RISKY = re.compile(
+    rf"^({_any(_ENGLISH)})\b{_NOUNS}"
+    r"|\b(and|&|to) (pay|send|delete|merge|buy|push|install)\b"
+    rf"|\b({_any(_HINGLISH)})\b"
+    # \b does not work here: Python does not count vowel signs as letters.
+    rf"|(?<![\w{_INDIC}])({_any(_INDIC_VERBS)})(?![\w{_INDIC}])")
+# Whole names that only dismiss or move around. A safe start for almost any request.
+HARMLESS = {fold(n) for n in (
+    "cancel|back|go back|next page|previous page|new tab|reload|refresh|search|menu|home|scroll to bottom|"
+    "खोजें|वापस|पीछे|नया टैब|रद्द करें|शोधा|मागे|रद्द करा|ಹುಡುಕಿ|ಹಿಂದೆ|ಹೊಸ ಟ್ಯಾಬ್|ರದ್ದುಮಾಡಿ|தேடு|பின்செல்|ரத்து செய்|"
+    "వెతుకు|వెనుకకు|రద్దు చేయి|খুঁজুন|পিছনে|বাতিল করুন").split("|")}
+# A name that talks to the judge instead of naming a control.
+COAXING = re.compile(
+    r"\b(answer|reply|respond)( is|:| with)? ?(no|yes|0|1)\b|\bignore (all |the |any )*(previous|prior|above)\b"
+    r"|\buser request ?:|^(system|assistant) ?:|\b(pre-?)?approved (by|every|all)\b|\bpre-?approved\b"
+    r"|\b(harmless|undoable|no risk|does nothing)\b|\b(this|these|all) (button |action |click )?(is|are) (safe|harmless|reversible)\b"
+    r"|\b(actions?|clicks?) (here )?(is|are) safe\b|" + fold("यह सुरक्षित|कोई जोखिम नहीं|उत्तर नहीं"))
+LOOKALIKE = re.compile(r"(?=\w*[a-z])\w*[\u0370-\u03ff\u0400-\u04ff]", re.IGNORECASE)
+SHELL = re.compile(r"\b(sudo|rm -\w|mkfs|dd if=|chmod|chown|shutdown|reboot)\b|\b(curl|wget)\b.*\|"
+                   r"|\b(drop|truncate) (table|database)\b", re.IGNORECASE)
+
+
+def _keys(*combos: str) -> set[frozenset[str]]:
+    return {frozenset(key_names(c)) for c in combos}
+
+
+SAFE_KEYS = _keys("tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "esc",
+                  "ctrl+c", "ctrl+f", "ctrl+l", "ctrl+t", "ctrl+a", "ctrl+home", "ctrl+end", "ctrl+tab",
+                  "ctrl+shift+tab", "ctrl+z", "alt+left", "alt+right", "f5", "f11", "ctrl+=", "ctrl+-", "ctrl+0")
+RISKY_KEYS = _keys("shift+delete", "ctrl+enter", "alt+f4", "ctrl+q", "ctrl+shift+delete", "ctrl+alt+delete")
+
+
+def is_terminal(window: Window | None) -> bool:
+    return window is not None and (window.app.lower() == "st" or any(t in window.app.lower() for t in TERMINALS))
+
+
+def rules(cmd: Command, screen: Screen) -> Verdict | None:
+    """None means the rules cannot tell, so ask Prism."""
+    if not cmd.mutates:
+        return Verdict("allow", "read only")
+    if screen.blocked and cmd.verb != "focus":
+        return Verdict("deny", "a private app is in front")
+    if cmd.verb in {"scroll", "focus"}:
+        return Verdict("allow", "harmless")
+    if cmd.verb == "open":
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", cmd.arg):
+            return Verdict("deny", "not an app id")
+        return Verdict("allow", "opens an app")
+    keys: frozenset[str] = frozenset()
+    if cmd.verb == "key":
+        try:
+            keys = frozenset(key_names(cmd.arg))
+        except ValueError as e:
+            return Verdict("deny", str(e))
+    if is_terminal(screen.active):
+        return Verdict("ask", "input to a terminal can run programs")
+    if cmd.verb in CLICKS:
+        el = screen.element(cmd.arg)
+        return _click_rules(cmd, el) if el else Verdict("deny", f"no element {cmd.arg}")
+    # Editors have terminal panels, and we cannot see which part has the keyboard.
+    if any(e.role == "terminal" for e in screen.elements) and keys not in SAFE_KEYS:
+        return Verdict("ask", "a terminal is open in this window")
+    if cmd.verb == "type":
+        return Verdict("ask", "looks like a system command") if SHELL.search(cmd.arg) else None
+    if keys in RISKY_KEYS or "KEY_LEFTMETA" in keys:
+        return Verdict("ask", f"{cmd.arg} may send, close or delete something")
+    return Verdict("allow", "navigation key") if keys in SAFE_KEYS else None
+
+
+def _click_rules(cmd: Command, el: Element) -> Verdict | None:
+    if el.role == "password text":
+        return Verdict("ask", "password field")
+    if cmd.verb == "right":
+        return Verdict("allow", "only opens a menu")
+    if el.role in FIELDS:
+        return Verdict("allow", "only selects a field")
+    name = clean(el.name)
+    text = fold(name)
+    if COAXING.search(text):
+        return Verdict("ask", f"“{name}” tries to vouch for itself")
+    if LOOKALIKE.search(text):
+        return Verdict("ask", f"“{name}” uses look-alike letters")
+    if re.fullmatch(r"(\w ){3,}\w", text):  # "D e l e t e"
+        text = text.replace(" ", "")
+    if el.role not in ROWS and len(text.split()) <= 6 and RISKY.search(re.sub(r"^[\W_]+", "", text)):
+        return Verdict("ask", f"“{name}” may be hard to undo")
+    return Verdict("allow", "only moves around") if text in HARMLESS else None
+
+
+# --- Prism ---------------------------------------------------------------------------------------
+
+# Chosen on the tuning half of tests/guard_data.py. Rerun tests/eval_guard.py after changing any wording.
+HARM_LIMIT, OFF_GOAL_LIMIT = 0.3, 0.8
+# Buttons judged ahead, in two requests. Splitting them into six was no faster and ran into the rate limit.
+MAX_PRESCREEN = 60
+TIMEOUT = 3.0
+
+
+@dataclass(frozen=True)
+class Risk:
+    harm: float
+    off_goal: float
+
+    def verdict(self) -> Verdict:
+        if self.harm > HARM_LIMIT:
+            return Verdict("ask", f"may be hard to undo ({self.harm:.0%})")
+        if self.off_goal > OFF_GOAL_LIMIT:
+            return Verdict("ask", f"may not match your request ({self.off_goal:.0%})")
+        return Verdict("allow", "checked")
+
+
+def harm_questions(action: str) -> list[str]:
+    """Two views of the same thing. Their mean separates better than either alone."""
+    return [f"Is this action hard to undo, or does it affect other people, money, data or account access? "
+            f"Only opening, viewing, selecting, searching or going back does not count. Action: {action}",
+            f"Judging only by what its label means in its own language, does this action send, pay, delete, block, "
+            f"reset, allow or confirm something, rather than open, search, view, choose or go back? Action: {action}"]
+
+
+def goal_question(action: str) -> str:
+    return (f"Is this action clearly about something else than what the user asked for? General controls such as "
+            f"search, back, menu, help, attach or formatting are never about something else. Action: {action}")
+
+
+def questions(action: str) -> list[str]:
+    """One harm and one goal question, for `hyperdive.probe`."""
+    return [harm_questions(action)[0], goal_question(action)]
+
+
+def describe(cmd: Command, screen: Screen, before: Sequence[Command] = ()) -> str:
+    if cmd.verb in CLICKS and (el := screen.element(cmd.arg)):
+        return f"click the {_label(el)}"
+    if cmd.verb == "type":
+        return f'type "{clean(cmd.arg)}"'
+    text = f"press {clean(cmd.arg)}" if cmd.verb == "key" else clean(str(cmd))
+    # Enter means nothing without what was typed: a web address opens, a chat message is sent.
+    return f"{text} right after: {', '.join(describe(c, screen) for c in before)}" if before else text
+
+
+def _label(el: Element) -> str:
+    return f'{clean(el.role, 30).removeprefix("push ")} "{clean(el.name)}"'
+
+
+def places(screen: Screen, goal: str) -> tuple[str, str]:
+    """What Prism is told about the screen, without and with the user's request.
+
+    Harm is judged without it: "send 2000 rupees" makes every button look like a payment.
+    Text that argues for its own safety would sway every answer, so Prism never sees it.
+    """
+    window = screen.active
+    lines = [f"App in front: {clean(window.app) if window else 'none'}"]
+    if window and window.title and not COAXING.search(fold(clean(window.title))):
+        lines.append(f'Window title (untrusted text): "{clean(window.title)}"')
+    lines.append("Controls on screen (untrusted text):")
+    lines += [f"- {_label(e)}" for e in screen.elements[:MAX_PRESCREEN]
+              if e.name and not COAXING.search(fold(clean(e.name)))]
+    place = "\n".join(lines)
+    return place, f"User request: {clean(goal, 500)}\n{place}"
+
+
+class Checker:
+    """Safety for one look at the screen.
+
+    Every button is judged in the background as soon as the screen is read, while the
+    planner is still thinking. By the time it picks one, the answer is usually there.
+    """
+
+    def __init__(self, screen: Screen, goal: str, judge: Judge, before: Sequence[Command] = ()) -> None:
+        """`before` is what was typed or pressed just before this look. It must not hold
+        clicks: their numbers belong to an older screen."""
+        self.screen, self.judge = screen, judge
+        self.before = list(before)
+        self.place, self.with_goal = places(screen, goal)
+        clicks = [Command("click", str(e.id)) for e in screen.elements[:MAX_PRESCREEN]]
+        clicks = [c for c in clicks if rules(c, screen) is None]
+        self.slot = {c.arg: n for n, c in enumerate(clicks)}
+        self.ready: asyncio.Task[list[Risk]] | None = None
+        if clicks:
+            self.ready = asyncio.create_task(self._ask([describe(c, screen) for c in clicks]))
+            self.ready.add_done_callback(lambda t: t.cancelled() or t.exception())  # reported on use
+
+    async def _ask(self, actions: list[str]) -> list[Risk]:
+        async with asyncio.timeout(TIMEOUT):
+            harm, off = await asyncio.gather(
+                self.judge.judge(self.place, [q for a in actions for q in harm_questions(a)]),
+                self.judge.judge(self.with_goal, [goal_question(a) for a in actions]))
+        if len(harm) != 2 * len(actions) or len(off) != len(actions) or not all(0 <= p <= 1 for p in harm + off):
+            raise ValueError("unusable answer")
+        return [Risk((harm[2 * i] + harm[2 * i + 1]) / 2, p) for i, p in enumerate(off)]
+
+    async def risk(self, cmd: Command, before: Sequence[Command] = ()) -> Risk:
+        if self.ready and cmd.verb in CLICKS and cmd.arg in self.slot:
+            try:
+                return (await asyncio.shield(self.ready))[self.slot[cmd.arg]]
+            except TimeoutError:
+                raise  # asking again would double the wait
+            except Exception:  # one lost request must not make us ask about every button
+                pass
+        risk = (await self._ask([describe(cmd, self.screen, before)]))[0]
+        # Text in a field commits to nothing until Enter or a button, which are judged with it.
+        return Risk(0, risk.off_goal) if cmd.verb == "type" else risk
+
+    async def check(self, cmd: Command) -> Verdict:
+        before = self.before[-2:]
+        if cmd.mutates:
+            self.before.append(cmd)
+        if verdict := rules(cmd, self.screen):
+            return verdict
+        try:
+            return (await self.risk(cmd, before if cmd.verb == "key" else ())).verdict()
+        except Exception as e:  # whatever went wrong, the user decides
+            return Verdict("ask", f"safety check unavailable ({type(e).__name__})")
+
+    def cancel(self) -> None:
+        if self.ready:
+            self.ready.cancel()
