@@ -14,10 +14,12 @@ from .agent import Agent, Draft, Eyes, Talk, same_words
 from .audio import play
 from .config import Config
 from .hands import DryHands
+from .media import describe
 from .providers import speakable
 from .screen import apps, observe
 from .stop import StopWatch, watch
 from .types import Point, ProviderError, Providers, UiEvent, UiState, UiUpdate
+from .web import tabs
 from .voice import loudness, microphone
 
 
@@ -198,7 +200,7 @@ class Core:
         if self.draft:
             self.draft.cancel()
         self.draft = Draft(self.ai.planner, self.ai.judge, lambda: observe(self.front), text, [],
-                           talk=self._talk(), eyes=self._eyes()) if text else None
+                           talk=self._talk(), eyes=self._eyes(), playing=describe, open_tabs=tabs) if text else None
 
     async def _hide_later(self, owner) -> None:
         await asyncio.sleep(self.config.result_seconds)

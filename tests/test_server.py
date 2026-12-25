@@ -2,6 +2,7 @@ import asyncio
 import json
 import subprocess
 import sys
+from dataclasses import replace
 
 import pytest
 
@@ -26,7 +27,9 @@ class Planner:
 
 
 class Judge(Planner):
-    async def judge(self, state, questions): return [0.0] * len(questions)
+    async def judge(self, state, questions):
+        met = any("everything the user asked for" in q for q in questions)
+        return [0.0, 1.0, 0.0, 1.0] if met else [0.0] * len(questions)
 
 
 class Ear(Planner):
@@ -66,7 +69,9 @@ async def start(monkeypatch, tmp_path):
     screen = Screen([Window("0x1", "app", "t", 1, 0, 0, 9, 9, active=True)],
                     [Element(1, "button", "Open", 10, 20), Element(2, "button", "Send", 30, 40)])
     monkeypatch.setattr(core.hypr, "active_address", lambda: "0x1")
-    monkeypatch.setattr(core, "observe", lambda *_: screen)
+    clicks = []  # every click changes the title, as in an app that reacts
+    monkeypatch.setattr(core, "observe", lambda *_: replace(screen, windows=[
+        replace(screen.windows[0], title=f"after {len(clicks)}")]))
 
     async def never(*_): await asyncio.Event().wait()
     monkeypatch.setattr(core, "watch", never)
@@ -74,6 +79,7 @@ async def start(monkeypatch, tmp_path):
 
     async def go(plan="click 1\ndone ok", heard="open it"):
         hands = Hands()
+        hands.log = clicks
         s = server.Server(Providers(Planner(plan), Judge(""), Ear(heard), None), hands)
         ready = asyncio.Event()
         tasks.append(asyncio.create_task(s.run(ready)))

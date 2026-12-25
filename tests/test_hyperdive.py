@@ -1,22 +1,30 @@
 import asyncio
 import time
+from dataclasses import replace
 
 import pytest
 
-from hyperdive import guard, media
+from hyperdive import agent as agents, guard, picture
 from hyperdive.agent import Agent, Draft, Eyes, same_words
-from hyperdive.apps import App, Opened
 from hyperdive.commands import Command, CommandError, LineParser, parse_line
 from hyperdive.hands import DryHands, key_names
-from hyperdive.screen import Element, Screen, clean, is_blocked
+from hyperdive.screen import Box, Element, Range, Screen, clean, is_blocked
 from hyperdive.config import without_keys
 from hyperdive.stop import StopWatch
-from hyperdive.types import ProviderError, Window
+from hyperdive.apps import App, Opened
+from hyperdive.outcome import Senses, find_again
+from hyperdive.web import Page, Tab
+from hyperdive.types import ProviderError, Window, Workspace
 
 
 @pytest.fixture(autouse=True)
-def no_real_player(monkeypatch):
-    monkeypatch.setattr(media._media, "describe", lambda: "")
+def no_waiting(monkeypatch):
+    for limit in ("WATCH", "ANSWER", "PASTE"):
+        monkeypatch.setattr(Agent, limit, 0.05)
+    monkeypatch.setattr(Agent, "LOOK_AGAIN", 0.001)
+    for action in agents.PATIENCE:
+        monkeypatch.setitem(agents.PATIENCE, action, 0.02)
+    monkeypatch.setattr(picture, "same_spot", lambda old, new, *_: old == new)
 
 
 def screen(cls="org.gnome.TextEditor", **kw):
@@ -95,6 +103,9 @@ def test_stopwatch():
     assert s.reason
 
 
+SAME_SPOT = picture.same_spot
+
+
 class Hands(DryHands):
     def __init__(self): self.log = []
     def click(self, x, y, button="left", count=1): self.log.append(("click", x, y))
@@ -114,15 +125,21 @@ class Fake:
         self.replies, self.risk, self.fail, self.seen = list(replies), risk, fail, []
         self.judged, self.delay, self.pause = [], 0.0, 0.0
         self.questions = []
+        self.met, self.gives_up, self.claims, self.facts = 1.0, 0.0, 1.0, []
 
     async def stream(self, messages):
         self.seen.append(messages)
-        reply = self.replies.pop(0)
+        reply = self.replies.pop(0) if self.replies else "done"
         await asyncio.sleep(self.pause)
         for ch in reply:
             yield ch
 
     async def judge(self, state, questions):
+        if "everything the user asked for" in questions[min(1, len(questions) - 1)]:
+            self.facts.append(state)
+            if self.fail:
+                raise ProviderError("down")
+            return [1 - self.met, self.met, self.gives_up, self.claims]
         self.judged.append(len(questions))
         self.questions += questions
         await asyncio.sleep(self.delay)
@@ -140,7 +157,11 @@ def agent(fake, hands, yes=True, active="0x1", **kw):
 
     async def reply(q):
         return "answer"
-    a = Agent(fake, fake, hands, lambda *_: None, confirm, reply, see=screen, active=lambda: active, **kw)
+    def see():  # a desktop where every action changes something
+        s = screen()
+        s.windows = [replace(s.windows[0], title=f"after {len(hands.log)}")]
+        return s
+    a = Agent(fake, fake, hands, lambda *_: None, confirm, reply, see=see, active=lambda: active, **kw)
     a.asked = asked
     return a
 
@@ -178,9 +199,9 @@ async def test_window_change_blocks_input():
 
 
 async def test_invalid_output_is_reported_back_and_bounded():
-    f = Fake(*["I will click now\n"] * 3)
-    r = await agent(f, Hands(), max_steps=3).run("g")
-    assert "limit" in r and "invalid" in f.seen[1][1].content
+    f = Fake(*["I will click now\n"] * 9)
+    r = await agent(f, Hands()).run("g")
+    assert "stuck" in r and "invalid" in f.seen[1][1].content
 
 
 async def test_checks_run_while_the_planner_thinks():
@@ -236,12 +257,13 @@ async def test_enter_is_judged_with_text_typed_before_the_last_look():
 
 
 async def test_same_action_is_not_repeated_on_an_unchanged_screen():
-    h, f = Hands(), Fake("click 1\nlook", "click 1", "done ok")
-    assert await agent(f, h).run("g") == "ok"
-    assert len(h.log) == 1 and "not repeated" in f.seen[2][1].content
-    h, f = Hands(), Fake(*["click 1\nlook"] * 5)
-    assert (await agent(f, h).run("g")).startswith("stopped: I did click")
-    assert len(h.log) == 1
+    for replies in (["click 1\nlook", "click 1", "done ok"], ["click 1\nlook"] * 9):
+        h, f = Hands(), Fake(*replies)
+        f.met = 0.2
+        a = agent(f, h)
+        a.senses = Senses.of(screen)
+        assert (await a.run("g")).startswith("stopped")
+        assert len(h.log) == 1 and "nothing changed" in f.seen[1][1].content and "not repeated" in f.seen[2][1].content
 
 
 async def test_keys_may_repeat():
@@ -253,7 +275,7 @@ async def test_keys_may_repeat():
 async def test_same_action_is_fine_once_the_screen_changed():
     h, f = Hands(), Fake("click 1\nlook", "click 1\nlook", "done ok")
     a, n = agent(f, h), iter(range(99))
-    a.see = lambda: Screen(screen().windows, [*screen().elements, Element(5, "label", f"page {next(n)}", 500, 500)])
+    a.senses = Senses.of(lambda: Screen(screen().windows, [*screen().elements, Element(5, "label", f"page {next(n)}", 500, 500)]))
     await a.run("g")
     assert len(h.log) == 2
 
@@ -261,6 +283,13 @@ async def test_same_action_is_fine_once_the_screen_changed():
 async def test_several_things_open_in_different_places_from_one_plan():
     h, f = Hands(), Fake("workspace 3\nopen code\nworkspace 4\nopen code\nopen code\nmove w1 to workspace 2\ndone ok")
     a = agent(f, h)
+
+    def see():
+        went = [e[1] for e in h.log if e[0] == "workspace"] if len(h.log) < 6 else ["4"]
+        s = screen(workspaces=[Workspace(n, "m", 1, n == went[-1], n == went[-1]) for n in "34"] if went else [])
+        s.windows = [replace(s.windows[0], title=f"after {len(h.log)}", workspace="2" if len(h.log) > 5 else "1")]
+        return s
+    a.senses = Senses.of(see)
     assert await a.run("g") == "ok"
     assert h.log == [("workspace", "3"), ("open", "code"), ("workspace", "4"), ("open", "code", "new"), ("open", "code", "new"),
                      ("move", "0x1", "2")] and not a.asked and len(f.seen) == 1
@@ -298,7 +327,12 @@ def bare(cls="youtube_music"):
 def looking(*replies, see=bare, plan=(), **kw):
     eyes, h = Fake(*replies), Hands()
     a = agent(Fake(*plan, risk=kw.pop("risk", 0.0)), h, eyes=Eyes(eyes, take=lambda w: b"jpg", **kw))
-    a.see = see
+
+    def answering():  # titles tell that something happened, even where controls do not
+        s = see()
+        s.windows = [replace(w, title=f"after {len(h.log)}") for w in s.windows]
+        return s
+    a.senses = Senses.of(answering)
     return a, h, eyes
 
 
@@ -345,14 +379,6 @@ async def test_media_needs_no_window():
     assert h.log == [("media", "next")]
 
 
-async def test_the_planner_reads_what_the_player_confirmed():
-    f = Fake("media seek +10\nlook", "done")
-    await agent(f, Hands()).run("g")
-    assert "media seek +10 → seek +10: confirmed" in f.seen[1][1].content
-    with pytest.raises(CommandError):
-        parse_line("media dance")
-
-
 def test_playing_a_song_needs_no_approval():
     s = screen()
     s.elements += [Element(5, "button", "Play Kitna Pyaara Tujhe Rabne Banaya", 1, 1),
@@ -362,6 +388,150 @@ def test_playing_a_song_needs_no_approval():
     assert v is None or v.action == "ask"
 
 
+# --- Outcomes ------------------------------------------------------------------------------------
+
+def still(fake, hands, see=screen, **kw):
+    """An agent on a desktop where nothing ever happens."""
+    a = agent(fake, hands, **kw)
+    a.senses = Senses.of(see)
+    return a
+
+
+async def test_done_is_not_believed_when_nothing_changed():
+    f = Fake("click 1\ndone Song paused", "done Song paused", "done Song paused")
+    f.met = 0.1
+    r = await still(f, Hands()).run("pause the song")
+    assert r.startswith("stopped") and "nothing changed" in r and len(f.seen) == 4
+
+
+async def test_the_planner_gets_another_try_and_can_still_succeed():
+    h, f = Hands(), Fake("click 1\ndone Paused", "media pause\ndone Paused")
+    assert await still(f, h).run("pause the song") == "Paused"
+    assert h.log[-1] == ("media", "pause") and "nothing changed" in f.seen[1][1].content
+
+
+async def test_failed_playback_is_never_a_success():
+    class Broken(Hands):
+        def media(self, action): raise RuntimeError("nothing is playing")
+    f = Fake(*["media next\ndone Skipped"] * 9)
+    f.met = 0.1
+    r = await still(f, Broken()).run("next song")
+    assert r.startswith("stopped") and "nothing is playing" in r
+
+
+async def test_facts_that_do_not_meet_the_request_are_not_success():
+    f = Fake("media play\ndone Playing Kesariya", "done Playing Kesariya", "done Playing Kesariya")
+    f.met = 0.3
+    r = await still(f, Hands()).run("play Kesariya")
+    assert r.startswith("stopped") and "media play → play: confirmed" in r
+
+
+async def test_an_honest_no_is_passed_on():
+    f = Fake("done There is no such song", "done There is no such song")
+    f.met, f.gives_up = 0.0, 1.0
+    assert await still(f, Hands()).run("play x") == "There is no such song"
+
+
+async def test_no_answer_from_the_judge_is_not_a_yes():
+    f = Fake("scroll down\ndone ok", "done ok", "done ok", fail=True)
+    assert (await agent(f, Hands()).run("g")).startswith("stopped")
+    assert await agent(Fake("media pause\ndone ok", fail=True), Hands()).run("g") == "ok"  # the player itself said so
+
+
+async def test_a_command_in_a_terminal_is_not_success():
+    f = Fake("run xdotool key l\ndone Skipped 10 seconds", "done Skipped 10 seconds")
+    f.met = 0.2
+    r = await agent(f, Hands()).run("skip 10 seconds")
+    assert "Skipped" not in r and "cannot read" in r
+
+
+async def test_looking_without_result_ends_soon_and_says_so():
+    f = Fake(*["look"] * 30)
+    r = await still(f, Hands()).run("g")
+    assert r.startswith("stopped: I am stuck") and len(f.seen) == Agent.IDLE_LIMIT
+    pages = [m[1].content for m in f.seen]
+    assert len(set(pages)) == len(pages)  # a planner that sees the same page gives the same answer
+
+
+async def test_text_that_did_not_arrive_stops_before_enter():
+    def see(): return Screen(screen().windows, [Element(1, "entry", "Search", 1, 1, ("focused",), "")])
+    h, f = Hands(), Fake("type hello\nkey enter\ndone", "done", "done")
+    f.met = 0.1
+    await still(f, h, see).run("g")
+    assert h.log == [("type", "hello")] and "did not arrive" in f.seen[1][1].content
+
+
+class Native(Hands):
+    """An app that takes clicks by itself."""
+    def __init__(self, works=True): super().__init__(); self.works = works
+    def activate(self, element): self.log.append(("activate", element.id)); return self.works
+    def set_value(self, element, value): self.log.append(("set", element.id, value)); return True
+    def scroll_to(self, element): self.log.append(("scroll_to", element.id)); return True
+
+
+async def test_the_apps_own_action_comes_first_and_the_ring_is_still_shown():
+    h, shown = Native(), []
+    a = agent(Fake("click 1\ndone"), h)
+    a.emit = lambda kind, text: shown.append((kind, text))
+    await a.run("g")
+    assert h.log == [("activate", 1)] and ("target", "10,20") in shown
+    h = Native(works=False)
+    await agent(Fake("click 1\ndone"), h).run("g")
+    assert h.log == [("activate", 1), ("click", 10, 20)]
+
+
+async def test_a_real_click_follows_a_native_one_without_effect_only_if_harmless():
+    for risk, times in ((0.0, 1), (0.9, 0)):
+        h, f = Native(), Fake("click 1\n", "click 1\n", "click 1\n", "done", "done", "done", risk=risk)
+        f.met = 0.1
+        await still(f, h).run("g")
+        assert [e[0] for e in h.log].count("click") == times and h.log.count(("activate", 1)) == 1
+
+
+async def test_a_risky_native_click_still_needs_approval():
+    h = Native()
+    a = agent(Fake("click 2\ndone"), h, yes=False)
+    assert (await a.run("g")).startswith("stopped") and h.log == [] and a.asked
+
+
+async def test_controls_out_of_view_are_never_clicked_blindly():
+    def see(): return Screen(screen().windows, [Element(1, "button", "Open", 10, 9000, offscreen=True)])
+    h, f = Native(works=False), Fake("click 1\n", "done", "done", "done")
+    f.met = 0.1
+    await still(f, h, see).run("g")
+    assert ("scroll_to", 1) in h.log and not any(e[0] == "click" for e in h.log)
+
+
+async def test_sliders():
+    def see(): return Screen(screen().windows, [Element(1, "slider", "Volume", 1, 1), Element(2, "button", "Open", 1, 1)])
+    h = Native()
+    await still(Fake("set 1 to 40%\ndone", "done"), h, see).run("g")
+    assert h.log == [("set", 1, 40.0)]
+    assert guard.rules(parse_line("set 2 40"), see()).action == "deny" and guard.rules(parse_line("set 1 40"), see()) is None
+    for bad in ("set 1", "set x 4", "set 1 nan"):
+        with pytest.raises(CommandError):
+            parse_line(bad)
+
+
+async def test_playback_is_part_of_every_look():
+    f = Fake("done")
+    a = agent(f, Hands())
+    a.senses = replace(a.senses, playing=lambda: "paused “X” by Y")
+    await a.run("g")
+    assert "PLAYER\npaused “X” by Y" in f.seen[0][1].content
+
+
+@pytest.mark.parametrize("line", ["media seek +10", "media volume 40", "media pause in Spotify"])
+def test_media_commands(line):
+    assert guard.rules(parse_line(line), screen()).action == "allow"
+
+
+@pytest.mark.parametrize("line,action", [("open YouTube Music", "allow"), ("open यूट्यूब", "allow"), ("open code new", "allow"),
+                                         ("open ../x", "deny"), ("open a;b", "deny"), ("open -v", "deny"), ("open a$(b)", "deny")])
+def test_open_takes_names(line, action):
+    assert guard.rules(parse_line(line), screen()).action == action
+
+
 @pytest.mark.parametrize("now,why", [
     ([Element(1, "button", "Delete all", 10, 20)], "gone"), ([Element(1, "button", "Open", 10, 200)], "moved"),
     ([Element(1, "button", "Open", 10, 20), Element(2, "button", "Pay", 12, 22)], "over it"), ([], "gone")])
@@ -369,19 +539,13 @@ async def test_a_page_that_changed_meanwhile_is_not_clicked(now, why):
     looks = iter([[Element(1, "button", "Open", 10, 20)]])
     h, f = Hands(), Fake("click 1\n", "done", "done", "done")
     a = agent(f, h)
-    a.see = lambda: Screen(screen().windows, next(looks, now))
+    a.senses = Senses.of(lambda: Screen(screen().windows, next(looks, now)))
     await a.run("g")
     assert h.log == [] and why in f.seen[1][1].content
 
 
 def test_quotes_around_the_whole_text_are_not_typed():
     assert parse_line('type "wikipedia.org"').arg == "wikipedia.org" and parse_line('type say "hi"').arg == 'say "hi"'
-
-
-@pytest.mark.parametrize("line,action", [("open YouTube Music", "allow"), ("open यूट्यूब", "allow"), ("open code new", "allow"),
-                                         ("open ../x", "deny"), ("open a;b", "deny"), ("open -v", "deny"), ("open a$(b)", "deny")])
-def test_open_takes_names(line, action):
-    assert guard.rules(parse_line(line), screen()).action == action
 
 
 async def test_going_to_an_open_app_is_told_as_such_and_a_missing_app_is_a_failure():
@@ -394,5 +558,179 @@ async def test_going_to_an_open_app_is_told_as_such_and_a_missing_app_is_a_failu
     a = agent(f, Desk())
     await a.run("g")
     assert "it was already open, “Songs” is in front now on workspace 10" in f.seen[1][1].content and not a.asked
-    f = Fake("open nope\ndone Opened", "done there is no such app")
-    assert await agent(f, Desk()).run("g") == "there is no such app" and "no such app" in f.seen[1][1].content
+    f = Fake("open nope\ndone Opened", "done Opened", "done Opened")
+    f.met = 0.1
+    assert "no such app" in await agent(f, Desk()).run("g")
+
+
+def test_the_same_control_may_move_but_not_change():
+    a, b = ("bus", "/1"), ("bus", "/2")
+    old = Screen(screen().windows, [Element(1, "button", "Open", 10, 20, node=a)])
+
+    def now(*elements): return find_again(old.elements[0], Screen(screen().windows, list(elements)), old)
+    assert now(Element(7, "button", "Open", 10, 400, node=a))[0].y == 400
+    assert now(Element(1, "button", "Delete", 10, 20, node=a))[1] and now(Element(1, "button", "Open", 10, 20, node=b))[1]
+    assert now(Element(1, "button", "Open", 10, 20, ("covered",), node=a))[1]
+
+
+async def test_a_slider_is_dragged_by_hand_if_the_app_does_not_take_a_value():
+    class Bar(Native):
+        level = 100.0
+        def set_value(self, element, value): return False
+        def click(self, x, y, button="left", count=1): super().click(x, y); self.level = float(x)
+    h = Bar()
+
+    def see(): return Screen(screen().windows, [Element(1, "slider", "Volume", 50, 5, range=Range(h.level, 0, 100), box=Box(0, 0, 101, 10))])
+    f = Fake("set 1 40\ndone ok")
+    assert await still(f, h, see).run("volume 40") == "ok" and h.log == [("click", 40, 5)]
+    h = Bar()
+    h.click = lambda *a, **k: None
+    f = Fake("set 1 40\ndone ok", "done", "done")
+    f.met = 0.1
+    r = await still(f, h, see).run("volume 40")
+    assert r.startswith("stopped") and "it is at 100 now" in r
+
+
+async def test_a_claim_about_an_app_without_controls_is_checked_on_the_picture():
+    for said, want in (("yes", "Paused"), ("no", "stopped")):
+        a, h, eyes = looking("tap 500 250 Pause\n", "done Paused", said, "done Paused", said, "done Paused", said)
+        a.judge.met = 0.1
+        assert (await a.run("pause")).startswith(want)
+
+
+def test_a_copied_placeholder_is_dropped():
+    assert parse_line("tap 5 6 NAME Listen").arg == "5 6 Listen"
+
+
+# --- The picture as the last way ------------------------------------------------------------------
+
+def with_eyes(plan, look, hands=None, see=screen, take=lambda w: b"jpg", **kw):
+    """An agent whose screen lists controls, where nothing happens, and that can also look at pictures."""
+    eyes, plan, hands = Fake(*look), Fake(*plan, risk=kw.pop("risk", 0.0)), hands or Hands()
+    plan.met = 0.1
+    a = still(plan, hands, see, eyes=Eyes(eyes, take=take), **kw)
+    return a, plan, eyes, hands
+
+
+class NoPlayer(Hands):
+    def media(self, action): raise RuntimeError("use its window")
+
+
+@pytest.mark.parametrize("plan,hands,before", [
+    (["click 1\n"], Hands, 1),                        # nothing changed
+    (["click 99\n"], Hands, 1),                       # a control that is not listed
+    (["look", "look"], Hands, 2),                      # stuck
+    (["nonsense", "nonsense"], Hands, 2),
+    (["done I could not find it"], Hands, 1),          # giving up
+    (["media next\n", "media next\n"], NoPlayer, 2)])  # the window's own controls come first
+async def test_a_picture_follows_when_the_listed_controls_do_not_help(plan, hands, before):
+    a, f, eyes, _ = with_eyes(plan, ["tap 500 500 Next\n"], hands())
+    f.gives_up = 1.0 if plan[0].startswith("done") else 0.0
+    await a.run("next")
+    assert len(eyes.seen) >= 1 and eyes.seen[0][1].image and len(f.seen) >= before
+    assert ("click", 400, 300) in a.hands.log
+
+
+async def test_the_first_failure_of_the_player_leads_to_the_listed_controls_not_a_picture():
+    a, f, eyes, h = with_eyes(["media next\n", "done Next"], ["done"], NoPlayer())
+    f.met = 1.0
+    await a.run("next")
+    assert not f.seen[1][1].image and "use its window" in f.seen[1][1].content
+
+
+async def test_pictures_are_limited_per_request():
+    a, f, eyes, h = with_eyes(["click 1\n"] * 20, [f"tap 500 {n}00 X{n}\n" for n in range(1, 9)])
+    assert (await a.run("g")).startswith("stopped")
+    assert sum(bool(m[1].image) for m in eyes.seen) <= Agent.PICTURES + Agent.CHALLENGES
+
+
+async def test_a_risky_action_with_unknown_effect_is_not_tried_again_in_a_picture():
+    a, f, eyes, h = with_eyes(["click 2\n", "see", "done", "done", "done"], ["tap 500 500 Send message\n"] * 3)
+    await a.run("send it")
+    assert h.log == [("click", 30, 40)] and a.asked == ["click “Send”"]
+
+
+async def test_a_refusal_is_final():
+    a, f, eyes, h = with_eyes(["click 2\n"], ["tap 500 500 Send\n"], yes=False)
+    assert (await a.run("send it")).startswith("stopped") and not eyes.seen and h.log == []
+
+
+async def test_never_a_picture_of_a_terminal_or_a_private_app():
+    private = Screen([Window("0x9", "app", "t", 1, 0, 0, 9, 9)], blocked=True)
+    for see in (lambda: replace(screen("kitty"), elements=[]), lambda: private):
+        a, f, eyes, h = with_eyes(["scroll down\n", "look", "look", "look", "done"], [], see=see)
+        await a.run("g")
+        assert not eyes.seen
+
+
+async def test_what_is_found_in_a_picture_needs_approval_like_anything_else():
+    a, f, eyes, h = with_eyes(["click 1\n"], ["tap 500 500 Delete account\n"], yes=False)
+    assert "not approved" in await a.run("g") and h.log == [("click", 10, 20)]
+
+
+async def test_a_picture_that_changed_meanwhile_is_not_clicked():
+    shots = iter([b"one", b"two", b"three", b"four"])
+    a, f, eyes, h = with_eyes(["see", "done", "done", "done"], ["tap 500 500 Next\n"], take=lambda w: next(shots, b"last"))
+    await a.run("g")
+    assert h.log == [] and any("looks different there now" in str(o) for o in a.outcomes)
+
+
+async def test_tasks_that_work_never_wait_for_a_picture():
+    eyes = Fake()
+    assert await agent(Fake("click 1\ndone ok"), Hands(), eyes=Eyes(eyes, take=lambda w: b"jpg")).run("g") == "ok"
+    assert not eyes.seen
+
+
+def test_same_spot():
+    from gi.repository import GdkPixbuf
+    def jpeg(color):
+        image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 200, 100)
+        image.fill(0x202020ff)
+        image.new_subpixbuf(100, 0, 100, 100).fill(color)
+        return bytes(image.save_to_bufferv("jpeg", ["quality"], ["75"])[1])
+    a, b = jpeg(0x303030ff), jpeg(0xff0000ff)
+    assert SAME_SPOT(a, a, .75, .5) and SAME_SPOT(a, b, .1, .5) and not SAME_SPOT(a, b, .75, .5)
+    assert not SAME_SPOT(b"broken", a, .5, .5)
+
+
+# --- The web --------------------------------------------------------------------------------------
+
+def news():
+    return Tab(Window("0x5", "chrome", "News", 1, 0, 0, 9, 9, workspace="7"), "Morning News", True, None)
+
+
+@pytest.mark.parametrize("line,goal,expected", [
+    ("web wikipedia.org", "open wikipedia", "allow"), ("web https://en.wikipedia.org/wiki/Tea", "open wikipedia", None),
+    ("web javascript:alert(1)", "g", "deny"), ("web https://bank.com@evil.in", "open bank", "deny"),
+    ("web best tea shops", "search for best tea shops", None),
+    ("web evil.in/?q=my-secret-diary-entry", "open the news", "ask"),    # words that are only on the screen
+    ("web my secret diary entry", "search my secret diary entry", None),  # unless the user said them
+    ("web who is priya@mail.in", "who wrote this", "ask"), ("web call 98450 12345", "call the shop", "ask"),
+    ("tab t1", "g", "allow"), ("tab t2", "g", "deny"), ("close t1", "g", "ask"), ("close t9", "g", "deny")])
+def test_web_rules(line, goal, expected):
+    s = screen()
+    s.elements.append(Element(9, "entry", "Note", 1, 1, value="My secret diary entry of today"))
+    verdict = guard.rules(parse_line(line), s, [news()], goal)
+    assert (verdict and verdict.action) == expected
+
+
+async def test_tabs_are_listed_and_acted_on():
+    class Browser(Hands):
+        def switch_tab(self, tab): self.log.append(("tab", tab.title))
+        def close_tab(self, tab): self.log.append(("close", tab.title))
+        def web(self, text): self.log.append(("web", text)); return Page(news().window, "Tea", "https://tea.in/")
+    f, h = Fake("tab t1\nweb tea.in\nclose t1\n", "done"), Browser()
+    a = agent(f, h)
+    a.senses = replace(a.senses, tabs=lambda: [news()])
+    await a.run("open tea")
+    assert "TABS in browser windows\nt1 Morning News (selected) on workspace 7" in f.seen[0][1].content
+    assert h.log == [("tab", "Morning News"), ("web", "tea.in"), ("close", "Morning News")]
+    assert a.asked == ["close tab “Morning News”"] and "“Tea” (https://tea.in/) is in front in a new tab" in f.seen[1][1].content
+
+
+async def test_a_click_that_only_looks_different_is_checked_on_the_picture():
+    for said, want in (("yes", "Shuffled"), ("no", "stopped")):
+        h = Hands()
+        a, f, eyes, _ = with_eyes(["click 1\n", "done Shuffled", "done Shuffled", "done Shuffled"], [said, said, said, said], h,
+                                  take=lambda w: b"after" if h.log else b"before")
+        assert (await a.run("shuffle")).startswith(want) and h.log == [("click", 10, 20)]

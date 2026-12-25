@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Literal
 from pathlib import Path
 
-from . import apps, hypr, media
+from . import apps, hypr, media, screen, web
 from .config import without_keys
 
 Button = Literal["left", "right"]
@@ -58,7 +58,7 @@ class Clipboard:
     Apps fetch the text only after the keypress, so giving it back waits a moment in the
     background. A second paste in that time keeps the first saved content.
     """
-    RESTORE_AFTER = 0.25
+    RESTORE_AFTER = 1.5  # a busy app fetches the text late, and must not get the user's own instead
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -125,10 +125,26 @@ def _run(args: list[str], check: bool = True) -> subprocess.CompletedProcess[byt
         raise RuntimeError(f"clipboard could not be saved, so nothing was typed ({args[0]})") from e
 
 
+def readable(app: str) -> list[str] | None:
+    """How to start a Chromium or Electron app so that it lists its controls. They do so only when
+    given this flag along with ACCESSIBILITY_ENABLED. None for every other app."""
+    from gi.repository import GioUnix
+    try:
+        info = GioUnix.DesktopAppInfo.new(app.removesuffix(".desktop") + ".desktop")
+        args = [a for a in shlex.split(info.get_commandline() or "") if not re.fullmatch(r"%[a-zA-Z]", a)]
+    except (TypeError, ValueError, AttributeError):
+        return None
+    program = shutil.which(args[0]) if args else None
+    if not program or not (Path(program).resolve().parent / "v8_context_snapshot.bin").exists():
+        return None
+    return [*args, "--force-renderer-accessibility"]
+
+
 class DryHands:
     dry = True
 
     def click(self, x: int, y: int, button: Button = "left", count: int = 1) -> None: pass
+    def point(self, x: int, y: int) -> None: pass
     def scroll(self, direction: str, amount: int = 3) -> None: pass
     def key(self, combo: str) -> None: key_names(combo)
     def type(self, text: str, terminal: bool = False) -> None: pass
@@ -137,6 +153,12 @@ class DryHands:
     def run(self, command: str, terminal: str) -> None: pass
     def workspace(self, target: str) -> None: pass
     def media(self, action: str) -> str: return ""
+    def web(self, text: str) -> web.Page | None: return None
+    def switch_tab(self, tab: web.Tab) -> None: pass
+    def close_tab(self, tab: web.Tab) -> None: pass
+    def activate(self, element: screen.Element) -> bool: return False
+    def set_value(self, element: screen.Element, value: float) -> bool: return False
+    def scroll_to(self, element: screen.Element) -> bool: return False
     def arrange(self, verb: str, address: str, where: str = "") -> None: pass
     def release(self) -> None: pass
     def close(self) -> None: pass
@@ -194,6 +216,10 @@ class RealHands(DryHands):
                 time.sleep(self.BETWEEN_CLICKS)
             self._tap([self.e.BTN_LEFT if button == "left" else self.e.BTN_RIGHT])
 
+    def point(self, x: int, y: int) -> None:
+        """Only move there. Some controls show up when the pointer comes near."""
+        hypr.move_cursor(x, y)
+
     def scroll(self, direction: str, amount: int = 3) -> None:
         self._wait_ready()
         for _ in range(max(1, min(amount, 20))):
@@ -220,6 +246,16 @@ class RealHands(DryHands):
         """Go to the app's window, or start it if it has none. Waits until it is in front."""
         return apps.open_app(app, new)
 
+    def web(self, text: str) -> web.Page:
+        """Open an address, or search for words, in a new tab of the user's browser."""
+        return web.go(text)
+
+    def switch_tab(self, tab: web.Tab) -> None:
+        web.switch(tab)
+
+    def close_tab(self, tab: web.Tab) -> None:
+        web.close(tab)
+
     def run(self, command: str, terminal: str) -> None:
         """Run it in a new terminal window that stays open, so the user sees what happened."""
         shell = os.environ.get("SHELL", "/bin/sh")
@@ -233,6 +269,16 @@ class RealHands(DryHands):
     def media(self, action: str) -> str:
         """Control the player itself, without its window. Returns what the player then reported."""
         return media.control(media.parse(action))
+
+    def activate(self, element: screen.Element) -> bool:
+        """The app's own action for this control. False if it has none, so the pointer is needed."""
+        return screen.activate(element)
+
+    def set_value(self, element: screen.Element, value: float) -> bool:
+        return screen.set_value(element, value)
+
+    def scroll_to(self, element: screen.Element) -> bool:
+        return screen.scroll_to(element)
 
     def workspace(self, target: str) -> None:
         hypr.go_to(target)

@@ -1,6 +1,7 @@
 """The short line language the planner writes, parsed while it is still streaming."""
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -8,15 +9,19 @@ from . import media
 
 ARITY = {
     "click": 1, "double": 1, "right": 1, "focus": 1,   # element or window id
+    "set": 1,                                           # a slider, to a value
     "scroll": 1, "key": 1, "type": 1, "open": 1, "wait": 1,
     "workspace": 1, "move": 1, "place": 1, "float": 1, "fullscreen": 1, "close": 1,  # windows
     "tap": 1, "see": 0, "media": 1,
+    "web": 1, "tab": 1,                                 # pages and tabs of the user's browser
     "run": 1,                                           # a command in a visible terminal
     "say": 1, "ask": 1, "done": 0, "look": 0,
 }
 WINDOW_VERBS = {"focus", "move", "place", "float", "fullscreen", "close"}
 CLICKS = {"click", "double", "right"}
+BY_NUMBER = CLICKS | {"set"}  # these name an element of the latest look
 READ_ONLY = {"say", "ask", "done", "look", "see", "wait"}
+TAB = re.compile(r"t[1-9][0-9]{0,2}")
 WORKSPACE = re.compile(r"[1-9][0-9]{0,2}|next|previous|last|empty|special")
 
 
@@ -31,6 +36,12 @@ class Command:
 
     def __str__(self) -> str:
         return f"{self.verb} {self.arg}".strip()
+
+    @property
+    def tab(self) -> int | None:
+        """Which entry of TABS this is about, counting from 0."""
+        about = self.verb in {"tab", "close"} and TAB.fullmatch(self.arg.lower())
+        return int(self.arg[1:]) - 1 if about else None
 
     @property
     def mutates(self) -> bool:
@@ -51,6 +62,16 @@ def parse_line(line: str) -> Command | None:
         arg = arg.split()[0].strip("[]")
         if not arg.isdigit():
             raise CommandError(f"{verb} needs an element number, got {arg!r}")
+    if verb == "set":
+        number, _, value = arg.replace("%", "").replace(" to ", " ").partition(" ")
+        number = number.strip("[]")
+        try:
+            wanted = float(value)
+        except ValueError:
+            raise CommandError("set needs an element number and a value") from None
+        if not number.isdigit() or not math.isfinite(wanted):
+            raise CommandError("set needs an element number and a value")
+        arg = f"{number} {wanted:g}"
     if verb in {"workspace", "move", "place"}:
         arg = arg.lower().replace(" to workspace ", " ").replace(" to ", " ")
         words = arg.split()
@@ -61,12 +82,16 @@ def parse_line(line: str) -> Command | None:
         if verb != "place" and not WORKSPACE.fullmatch(words[-1]):
             raise CommandError(f"no workspace {words[-1]!r}")
         arg = " ".join(words)
+    if verb == "tab" and not TAB.fullmatch(arg := arg.lower()):
+        raise CommandError("tab needs a number from TABS, such as t2")
     if verb == "tap":
         words = arg.replace(",", " ").split(maxsplit=2)
         try:
             x, y = float(words[0]), float(words[1])
         except (ValueError, IndexError):
             raise CommandError("tap needs X Y NAME") from None
+        if len(words) > 2:
+            words[2] = words[2].removeprefix("NAME ")  # models copy the placeholder along
         if len(words) < 3:
             raise CommandError("tap needs the name of the control")
         arg = f"{x:g} {y:g} {words[2]}"

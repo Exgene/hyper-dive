@@ -7,15 +7,18 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urlsplit
 
 from .commands import CLICKS, WINDOW_VERBS, Command
 from .hands import key_names
 from .screen import Element, Screen
 from .types import Judge, Window
+from .web import Tab, address
 
 TERMINALS = ("ghostty", "kitty", "alacritty", "foot", "wezterm", "terminal", "terminator", "xterm", "cosmic-term", "konsole", "ptyxis", "kgx",
              "org.gnome.console", "tilix", "guake", "yakuake", "rxvt")
 FIELDS = {"entry", "text"}
+SLIDERS = {"slider", "spin button"}
 # Rows usually carry other people's words ("Priya: please send the file"), so words prove nothing there.
 ROWS = {"list item", "tree item", "table cell"}
 
@@ -118,10 +121,16 @@ def is_terminal(window: Window | None) -> bool:
     return window is not None and (window.app.lower() == "st" or any(t in window.app.lower() for t in TERMINALS))
 
 
-def rules(cmd: Command, screen: Screen) -> Verdict | None:
+def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = "") -> Verdict | None:
     """None means the rules cannot tell, so ask Prism."""
     if not cmd.mutates:
         return Verdict("allow", "read only")
+    if cmd.verb == "web":
+        return _web_rules(cmd.arg, screen, tabs, goal)
+    if (number := cmd.tab) is not None:
+        if number >= len(tabs):
+            return Verdict("deny", f"no tab {cmd.arg}")
+        return Verdict("allow", "goes to a tab") if cmd.verb == "tab" else Verdict("ask", "what was entered in it could be lost")
     if cmd.verb in WINDOW_VERBS and not screen.window(cmd.arg.split()[0]):
         return Verdict("deny", f"no window {cmd.arg.split()[0]}")
     if cmd.verb == "run":
@@ -149,6 +158,13 @@ def rules(cmd: Command, screen: Screen) -> Verdict | None:
     if cmd.verb in CLICKS:
         el = screen.element(cmd.arg)
         return _click_rules(cmd, el) if el else Verdict("deny", f"no element {cmd.arg}")
+    if cmd.verb == "set":
+        number = cmd.arg.split()[0]
+        el = screen.element(number)
+        if not el or el.role not in SLIDERS:
+            return Verdict("deny", f"{number} is not a slider")
+        # An amount of money can be a slider too, so its name is judged like a button's.
+        return Verdict("ask", f"“{clean(el.name)}” may be hard to undo") if RISKY.search(fold(clean(el.name))) else None
     # Editors have terminal panels, and we cannot see which part has the keyboard.
     if any(e.role == "terminal" for e in screen.elements) and keys not in SAFE_KEYS:
         return Verdict("ask", "a terminal is open in this window")
@@ -157,6 +173,43 @@ def rules(cmd: Command, screen: Screen) -> Verdict | None:
     if keys in RISKY_KEYS or "KEY_LEFTMETA" in keys:
         return Verdict("ask", f"{cmd.arg} may send, close or delete something")
     return Verdict("allow", "navigation key") if keys in SAFE_KEYS else None
+
+
+def _web_rules(text: str, screen: Screen, tabs: Sequence[Tab], goal: str) -> Verdict | None:
+    """An address or a search leaves this computer, so it must not carry private text along."""
+    try:
+        url = address(text)
+    except ValueError as e:
+        return Verdict("deny", str(e))
+    if reason := _leaks(text, screen, tabs, goal):
+        return Verdict("ask", reason)
+    if url:
+        parts = urlsplit(url)
+        labels = (parts.hostname or "").split(".")
+        named = max(labels[:-1] or labels, key=len)
+        if parts.path in {"", "/"} and not parts.query and not parts.fragment and named in "".join(_words(goal)):
+            return Verdict("allow", "the page you named")
+    return None
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(rf"[\w{_INDIC}]+", fold(text))
+
+
+def _leaks(text: str, screen: Screen, tabs: Sequence[Tab], goal: str) -> str:
+    asked = " ".join(_words(goal))
+    for token in re.findall(r"\S+@\S+|\d[\d -]{5,}", text):
+        if " ".join(_words(token)) not in asked:
+            return "it would send an address or number that you did not mention"
+    words = _words(text)
+    seen = [w.title for w in screen.windows] + [t.title for t in tabs] + [w.text for w in screen.words] \
+        + [part for e in screen.elements for part in (e.name, e.value, e.context)]
+    shown = "\n".join(f" {' '.join(_words(s))} " for s in seen)
+    for i in range(len(words) - 2):
+        run = " ".join(words[i:i + 3])
+        if f" {run} " in shown and run not in asked:
+            return "it would send text from your screen that you did not mention"
+    return ""
 
 
 def _run_rules(command: str) -> Verdict:
@@ -232,8 +285,12 @@ def questions(action: str) -> list[str]:
 
 
 def describe(cmd: Command, screen: Screen, before: Sequence[Command] = ()) -> str:
+    if cmd.verb == "web":
+        return f'search the web for or open "{clean(cmd.arg, 200)}"'
     if cmd.verb in CLICKS and (el := screen.element(cmd.arg)):
         return f"click the {_label(el)}"
+    if cmd.verb == "set" and (el := screen.element(cmd.arg.split()[0])):
+        return f"set the {_label(el)} to {cmd.arg.split()[1]}"
     if cmd.verb == "type":
         return f'type "{clean(cmd.arg)}"'
     text = f"press {clean(cmd.arg)}" if cmd.verb == "key" else clean(str(cmd))
@@ -269,10 +326,11 @@ class Checker:
     planner is still thinking. By the time it picks one, the answer is usually there.
     """
 
-    def __init__(self, screen: Screen, goal: str, judge: Judge, before: Sequence[Command] = ()) -> None:
+    def __init__(self, screen: Screen, goal: str, judge: Judge, before: Sequence[Command] = (),
+                 tabs: Sequence[Tab] = ()) -> None:
         """`before` is what was typed or pressed just before this look. It must not hold
         clicks: their numbers belong to an older screen."""
-        self.screen, self.judge = screen, judge
+        self.screen, self.judge, self.goal, self.tabs = screen, judge, goal, tabs
         self.before = list(before)
         self.place, self.with_goal = places(screen, goal)
         clicks = [Command("click", str(e.id)) for e in screen.elements[:MAX_PRESCREEN]]
@@ -308,7 +366,7 @@ class Checker:
         before = self.before[-2:]
         if cmd.mutates:
             self.before.append(cmd)
-        if verdict := rules(cmd, self.screen):
+        if verdict := rules(cmd, self.screen, self.tabs, self.goal):
             return verdict
         try:
             return (await self.risk(cmd, before if cmd.verb == "key" else ())).verdict()
