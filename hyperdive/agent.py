@@ -11,7 +11,7 @@ from . import guard, hypr, picture
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands
 from .media import Playing
-from .outcome import MET, WRITABLE, Kind, Outcome, Senses, answered, find_again, holds, new_playback, only_focus, pictured, review, same_control, typed, window_done
+from .outcome import MET, WRITABLE, Kind, Outcome, Review, Senses, answered, find_again, holds, new_playback, only_focus, pictured, review, same_control, typed, window_done
 from .screen import Element, Screen, apps, clean, observe
 from .web import Tab
 from .types import ChatMessage, Judge, Planner, Window
@@ -75,6 +75,7 @@ class Done:
     label: str
     screen: Screen
     outcome: Outcome
+    target: Element | None = None
 
 
 @dataclass(frozen=True)
@@ -445,10 +446,12 @@ class Agent:
         if target and cmd.verb in CLICKS and any(same_control(target.name, name) for name in self.spent):
             self._record(label, "skipped", "not pressed again: it may have worked the first time")
             return "look"
+        if self._again(cmd, label, screen, target) and await self._met(goal):
+            return f"Done: {self.last.outcome.fact}"
         verdict = await item.verdict
         if (cmd.verb in ONCE and self.last and self.last.label == label
                 and self.last.screen is not screen  # twice within one plan is on purpose: "open two terminals"
-                and (draft.pictured or not self.senses.changes(self.last.screen, screen))):
+                and (draft.pictured and not screen.elements or not self.senses.changes(self.last.screen, screen))):
             # The app took the click without any effect. A real click may still work, if a second one is harmless.
             by_pointer = (cmd.verb == "click" and self.native and verdict.action == "allow"
                           and self.last.outcome.kind == "unchanged")
@@ -497,7 +500,7 @@ class Agent:
             self.recent.append(cmd)
         elif cmd.verb not in TO_FRONT:
             self.recent.clear()
-        self.last = Done(label, screen, outcome)
+        self.last = Done(label, screen, outcome, target)
         # What follows was planned for a click or a text that arrived.
         # A field shows nothing when it is clicked; whether it was is seen when text is typed.
         waits = cmd.verb in {"double", "right", "type", "set"} or cmd.verb == "click" and target.role not in WRITABLE
@@ -509,6 +512,19 @@ class Agent:
         if not self.eyes or not window or screen.blocked or guard.is_terminal(window):
             return None
         return await asyncio.to_thread(self.eyes.take, window)
+
+    def _again(self, cmd: Command, label: str, screen: Screen, target: Element | None) -> bool:
+        """A planner that forgot to say done does the same thing once more: another song skipped, or a
+        button pressed back to what it was, often under its new name."""
+        last = self.last
+        if not last or not last.outcome.worked or last.screen is screen or cmd.verb not in ONCE | {"media"}:
+            return False
+        same = target and last.target and target.node and target.node == last.target.node
+        return last.label == label or bool(same)
+
+    async def _met(self, goal: str) -> bool:
+        found = await self._review(self.last.outcome.fact, goal)
+        return found is not None and found.met >= MET
 
     async def _looks_the_same(self, draft: Draft, target: Element) -> bool:
         """A control known only from a picture is still there if that spot has not changed."""
@@ -708,14 +724,17 @@ class Agent:
             return "look"
         return f"stopped: I could not confirm that it is done. {self._account()}"
 
-    async def _doubt(self, claim: str, goal: str) -> tuple[str, bool]:
-        """Why the claim does not hold, or nothing, and whether it admits that it was not done."""
+    async def _review(self, claim: str, goal: str) -> Review | None:
         try:
             player = await asyncio.to_thread(self.senses.playing)
         except (RuntimeError, OSError):
             player = ""
         self.now = self.now or await asyncio.to_thread(self.senses.see)
-        found = await review(self.judge, goal, claim, self.outcomes, player, self.now)
+        return await review(self.judge, goal, claim, self.outcomes, player, self.now)
+
+    async def _doubt(self, claim: str, goal: str) -> tuple[str, bool]:
+        """Why the claim does not hold, or nothing, and whether it admits that it was not done."""
+        found = await self._review(claim, goal)
         sure = bool(self.outcomes) and self.outcomes[-1].kind == "confirmed"
         if found is None:
             return ("" if sure else "it could not be checked"), False

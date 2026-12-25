@@ -274,6 +274,7 @@ async def test_keys_may_repeat():
 
 async def test_same_action_is_fine_once_the_screen_changed():
     h, f = Hands(), Fake("click 1\nlook", "click 1\nlook", "done ok")
+    f.met = 0.2
     a, n = agent(f, h), iter(range(99))
     a.senses = Senses.of(lambda: Screen(screen().windows, [*screen().elements, Element(5, "label", f"page {next(n)}", 500, 500)]))
     await a.run("g")
@@ -769,3 +770,21 @@ def test_harmless_toggles(name, action):
     s.elements.append(Element(9, "button", name, 1, 1))
     verdict = guard.rules(parse_line("click 9"), s)
     assert (verdict and verdict.action) == action or action is None and verdict.action == "ask"
+
+
+async def test_what_already_worked_is_not_done_again_once_the_request_is_met():
+    h, f = Hands(), Fake("media next\n", "media next\n", "media next\n")
+    assert await agent(f, h).run("next song") == "Done: next: confirmed" and h.log == [("media", "next")]
+    h, f = Hands(), Fake("media next\n", "media next\n", "done ok")
+    f.met = 0.2
+    await agent(f, h).run("skip two songs")
+    assert h.log == [("media", "next")] * 2
+
+
+async def test_a_toggle_is_not_pressed_back_under_its_new_name():
+    h, f = Hands(), Fake("click 1\n", "click 1\n", "click 1\n")
+    a = agent(f, h)
+    a.senses = Senses.of(lambda: Screen(screen().windows, [
+        Element(1, "button", "Repeat one" if h.log else "Repeat off", 10, 20, node=("bus", "/1"))]))
+    await a.run("repeat this song")
+    assert len(h.log) == 1
