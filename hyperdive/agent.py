@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from . import guard, hypr, picture
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
-from .hands import DryHands
+from .hands import Button, DryHands
 from .media import Playing
 from .outcome import MET, WRITABLE, Kind, Outcome, Senses, answered, find_again, holds, new_playback, only_focus, pictured, review, same_control, typed, window_done
 from .screen import Element, Screen, apps, clean, observe
@@ -174,7 +174,7 @@ class Draft:
 
     def _scale(self, screen: Screen) -> str:
         if self.eyes and self.eyes.pixels and screen.active:
-            return "in pixels of this {}x{} picture".format(*picture.size(screen.active))
+            return f"in pixels of this {picture.SIDE}x{picture.SIDE} picture"
         return "each from 0 to 1000 across the picture"
 
     def _spot(self, command: Command) -> Command:
@@ -183,11 +183,10 @@ class Draft:
         if not self.pictured or not window:
             raise CommandError("tap needs a picture; use click N")
         x, y, name = command.arg.split(" ", 2)
-        wide, high = picture.size(window) if self.eyes.pixels else (1000, 1000)
-        across, down = float(x) / wide, float(y) / high
-        if not (0 <= across < 1 and 0 <= down < 1):
-            raise CommandError("tap is outside the picture")
-        spotted = self.screen.spot(window.x + round(across * window.width), window.y + round(down * window.height), name)
+        side = picture.SIDE if self.eyes.pixels else 1000
+        if not (place := picture.to_desktop(window, float(x) / side, float(y) / side)):
+            raise CommandError("tap is outside the window")
+        spotted = self.screen.spot(*place, name)
         return Command("click", str(spotted.id))
 
     def _add(self, commands: list[Command]) -> None:
@@ -234,11 +233,6 @@ def _label(cmd: Command, screen: Screen, target: Element | None, tabs: Sequence[
         to = f" to workspace {where}" if cmd.verb == "move" else f" {where}" if where else ""
         return f"{cmd.verb} “{clean(window.title, 50) or window.app}” ({clean(window.app, 40)}){to}"
     return str(cmd)
-
-
-def _part(target: Element, window: Window) -> tuple[float, float]:
-    """Where in its window a control is, across and down, each from 0 to 1."""
-    return (target.x - window.x) / window.width, (target.y - window.y) / window.height
 
 
 def same_words(a: str, b: str) -> bool:
@@ -520,7 +514,7 @@ class Agent:
         """A control known only from a picture is still there if that spot has not changed."""
         window, image = draft.screen.active, await self._snap(draft.screen)
         return bool(image and draft.image) and await asyncio.to_thread(
-            picture.same_spot, draft.image, image, *_part(target, window))
+            picture.same_spot, draft.image, image, *picture.to_picture(window, target.x, target.y))
 
     def _in_front(self, screen: Screen) -> bool:
         return self.active() == (screen.active.address if screen.active else "")
@@ -557,11 +551,9 @@ class Agent:
                             raise RuntimeError("it is out of view and cannot be scrolled to")
                         await self._watch(0.5)
                         return self._record(label, "unchanged", "not clicked yet, only scrolled into view")
-                    if not self._in_front(screen):
-                        raise RuntimeError("a different window came to the front")
-                    await asyncio.to_thread(h.click, target.x, target.y)
-            case "double": await asyncio.to_thread(h.click, target.x, target.y, "left", 2)
-            case "right": await asyncio.to_thread(h.click, target.x, target.y, "right")
+                    await self._press(screen, target)
+            case "double": await self._press(screen, target, count=2)
+            case "right": await self._press(screen, target, "right")
             case "set":
                 return await self._slide(label, screen, target, float(cmd.arg.split()[1]))
             case "scroll": await asyncio.to_thread(h.scroll, cmd.arg.split()[0])
@@ -610,9 +602,18 @@ class Agent:
         if cmd.verb == "click" and target.role in WRITABLE:
             return self._record(label, "unseen", "clicked, but it does not tell whether it has the keyboard")
         if cmd.verb == "click" and self.photo and (old := await self.photo) and (new := await self._snap(self.now)) \
-                and not await asyncio.to_thread(picture.same_spot, old, new, *_part(target, before.active)):
+                and not await asyncio.to_thread(picture.same_spot, old, new, *picture.to_picture(before.active, target.x, target.y)):
             return self._record(label, "unseen", "it looks different now, but the app does not say what that means")
         return self._record(label, "unchanged", "nothing changed")
+
+    async def _press(self, screen: Screen, target: Element, button: Button = "left", count: int = 1,
+                     at: tuple[int, int] | None = None) -> None:
+        """With the real pointer, so whatever is at that place gets it. Ask the app about it last."""
+        if why := await asyncio.to_thread(self.senses.verify, target):
+            raise RuntimeError(f"not clicked: {why}")
+        if not self._in_front(screen):
+            raise RuntimeError("a different window came to the front")
+        await asyncio.to_thread(self.hands.click, *(at or (target.x, target.y)), button, count)
 
     async def _arrive(self, text: str, before: Screen) -> None:
         """Pasted text comes when the app gets to it, and Enter must not overtake it."""
@@ -624,15 +625,15 @@ class Agent:
         h = self.hands
         if not await asyncio.to_thread(h.set_value, slider, value):
             # Not through the app, so by hand. Some sliders are there only while the pointer is.
-            if not self._in_front(screen) or slider.box is None:
+            if not self._in_front(screen) or slider.box is None or slider.offscreen:
                 raise RuntimeError("it does not accept a value")
             await asyncio.to_thread(h.point, slider.x, slider.y)
             await asyncio.sleep(0.25)
             slider, gone = find_again(slider, await asyncio.to_thread(self.senses.see), screen)
             place = slider.at(value)
-            if gone or slider.offscreen or place is None or not self._in_front(screen):
+            if gone or place is None:
                 raise RuntimeError(gone or "it does not accept a value")
-            await asyncio.to_thread(h.click, *place)
+            await self._press(screen, slider, at=place)
         seen = await self._watch(PATIENCE["set"])
         now, gone = find_again(slider, self.now, screen)
         if now.range and not gone:

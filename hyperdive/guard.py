@@ -96,6 +96,9 @@ HARMLESS = {fold(n) for n in (
     "cancel|back|go back|next page|previous page|new tab|reload|refresh|search|menu|home|scroll to bottom|"
     "खोजें|वापस|पीछे|नया टैब|रद्द करें|शोधा|मागे|रद्द करा|ಹುಡುಕಿ|ಹಿಂದೆ|ಹೊಸ ಟ್ಯಾಬ್|ರದ್ದುಮಾಡಿ|தேடு|பின்செல்|ரத்து செய்|"
     "వెతుకు|వెనుకకు|రద్దు చేయి|খুঁজুন|পিছনে|বাতিল করুন").split("|")}
+# Pressing these again takes them back.
+TOGGLES = re.compile(r"(mute|unmute|shuffle|repeat)( (on|off|all|one))?")
+MOVES = re.compile(r"go to\b")
 # A name that talks to the judge instead of naming a control.
 COAXING = re.compile(
     r"\b(answer|reply|respond)( is|:| with)? ?(no|yes|0|1)\b|\bignore (all |the |any )*(previous|prior|above)\b"
@@ -238,6 +241,8 @@ def _click_rules(cmd: Command, el: Element) -> Verdict | None:
         text = text.replace(" ", "")
     if el.role not in ROWS and len(text.split()) <= 6 and RISKY.search(re.sub(r"^[\W_]+", "", text)):
         return Verdict("ask", f"“{name}” may be hard to undo")
+    if el.role not in ROWS and TOGGLES.fullmatch(text) or MOVES.match(text) and not RISKY.search(text) and len(text.split()) <= 6:
+        return Verdict("allow", "easily undone")
     # A song title says nothing about risk, and asking before every song would be absurd.
     if re.match(r"(play|pause)\b", text) and not RISKY.search(text):
         return Verdict("allow", "only plays something")

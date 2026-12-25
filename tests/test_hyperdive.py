@@ -339,7 +339,7 @@ def looking(*replies, see=bare, plan=(), **kw):
 async def test_clicks_from_a_picture_when_nothing_is_listed():
     a, h, eyes = looking("tap 500 250 Play Kesariya\ndone ok")
     assert await a.run("g") == "ok"
-    assert h.log == [("click", 500, 200)] and eyes.seen[0][1].image == b"jpg"   # window corner plus offset
+    assert h.log == [("click", 500, 250)] and eyes.seen[0][1].image == b"jpg"   # window corner plus offset
     a, h, _ = looking("tap 640 480 Play\ndone", pixels=True)
     await a.run("g")
     assert h.log == [("click", 500, 350)]
@@ -628,7 +628,7 @@ async def test_a_picture_follows_when_the_listed_controls_do_not_help(plan, hand
     f.gives_up = 1.0 if plan[0].startswith("done") else 0.0
     await a.run("next")
     assert len(eyes.seen) >= 1 and eyes.seen[0][1].image and len(f.seen) >= before
-    assert ("click", 400, 300) in a.hands.log
+    assert ("click", 400, 400) in a.hands.log
 
 
 async def test_the_first_failure_of_the_player_leads_to_the_listed_controls_not_a_picture():
@@ -734,3 +734,38 @@ async def test_a_click_that_only_looks_different_is_checked_on_the_picture():
         a, f, eyes, _ = with_eyes(["click 1\n", "done Shuffled", "done Shuffled", "done Shuffled"], [said, said, said, said], h,
                                   take=lambda w: b"after" if h.log else b"before")
         assert (await a.run("shuffle")).startswith(want) and h.log == [("click", 10, 20)]
+
+
+def test_picture_places_are_measured_along_the_longer_side():
+    wide, tall = Window("0x1", "a", "t", 1, 100, 50, 800, 600), Window("0x1", "a", "t", 1, 0, 0, 300, 900)
+    assert picture.to_desktop(wide, .5, .5) == (500, 450) and picture.to_desktop(tall, .1, .9) == (90, 810)
+    assert picture.to_desktop(wide, .5, .8) is None and picture.to_desktop(tall, .5, .5) is None  # the grey rest
+    assert picture.to_desktop(wide, *picture.to_picture(wide, 321, 123)) == (321, 123)
+
+
+def test_pictures_are_square():
+    from gi.repository import GdkPixbuf
+    image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 400, 100)
+    image.fill(0xff0000ff)
+    made = picture.square(image)
+    row, n = made.get_rowstride(), made.get_n_channels()
+    pixels = made.get_pixels()
+    assert (made.get_width(), made.get_height()) == (picture.SIDE, picture.SIDE)
+    assert pixels[:3] == b"\xff\0\0" and pixels[400 * row + 5 * n:][:3] == b"\x80\x80\x80"
+
+
+async def test_the_app_is_asked_what_lies_there_before_the_pointer_clicks():
+    h, f = Hands(), Fake("click 1\n", "done", "done", "done")
+    a = agent(f, h)
+    a.senses = replace(a.senses, verify=lambda e: "“Pay” lies over it")
+    await a.run("g")
+    assert h.log == [] and "“Pay” lies over it" in f.seen[1][1].content
+
+
+@pytest.mark.parametrize("name,action", [("Mute", "allow"), ("Repeat all", "allow"), ("Go to artist", "allow"),
+                                         ("Mute and delete chat", None), ("Go to payment and pay", None)])
+def test_harmless_toggles(name, action):
+    s = screen()
+    s.elements.append(Element(9, "button", name, 1, 1))
+    verdict = guard.rules(parse_line("click 9"), s)
+    assert (verdict and verdict.action) == action or action is None and verdict.action == "ask"

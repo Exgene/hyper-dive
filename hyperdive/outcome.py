@@ -39,6 +39,7 @@ class Senses:
     see: Callable[[], Screen] = screens.observe
     settle: Callable[[Screen | None, float], Screen] = screens.settle
     changes: Callable[[Screen, Screen], str] = screens.changes
+    verify: Callable[[Element], str] = screens.verify
     playing: Callable[[], str] = media.describe
     players: Callable[[], Sequence[media.Playing]] = media.players
     tabs: Callable[[], Sequence[web.Tab]] = web.tabs
@@ -47,7 +48,7 @@ class Senses:
     def of(see: Callable[[], Screen]) -> Senses:
         """Everything read through one function, for a screen that is not the real one."""
         return Senses(see, lambda before, timeout: see(), lambda a, b: "" if a.text() == b.text() else "the screen changed",
-                      lambda: "", lambda: [], lambda: [])
+                      lambda element: "", lambda: "", lambda: [], lambda: [])
 
     async def track(self) -> media.Playing | None:
         """The player that matters most. Playback never gets in the way of a task."""
