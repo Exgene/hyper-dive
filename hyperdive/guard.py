@@ -386,15 +386,35 @@ def _pressed(cmd: Command, screen: Screen) -> Element | None:
     return None
 
 
-def _around(screen: Screen) -> str:
+# More of them, for when nobody is asked: too common on ordinary pages to ask about every time.
+_GOES_ON = re.compile(r"(got it|sure|next|start|done|go|finish|let'?s go|haan|ha|theek hai|thik hai|ओके|आगे|ಮುಂದೆ|அடுத்து|తదుపరి)\W*")
+
+
+def _near(screen: Screen, el: Element | None) -> list[str]:
+    """The texts on the screen, those beside this control first: a page may be long, and a dialog at its end.
+    A long text comes in pieces, the end that is next to the control first, so nothing of it is cut away."""
+    at = el.id if el and el.id <= 1000 else len(screen.elements)
+    found: list[str] = []
+    for w in sorted(screen.words, key=lambda w: min(abs(at - 1 - w.after), abs(at - w.after))):
+        text = clean(w.text, 20_000)
+        if COAXING.search(fold(text)):
+            found.append(text)  # whole, or the phrase could fall between two pieces
+            continue
+        pieces = [text[max(0, end - 300):end] for end in range(len(text), 0, -300)]
+        found += pieces if w.after < at else pieces[::-1]
+    return found
+
+
+def _around(screen: Screen, el: Element | None = None) -> str:
     """The text beside the controls: what a dialog asks is there, and not in its buttons."""
-    return clean(" / ".join(w.text for w in screen.words if not COAXING.search(fold(clean(w.text, 300)))), 900)
+    near = [t for t in _near(screen, el) if not COAXING.search(fold(t))]
+    return clean(" / ".join(near), 1500)
 
 
-def _agrees_to_loss(el: Element, screen: Screen) -> bool:
+def _agrees_to_loss(el: Element, screen: Screen, names: re.Pattern[str] = _AGREES) -> bool:
     """"OK" is harmless or not depending on the question it answers."""
     title = clean(screen.active.title) if screen.active else ""
-    return bool(_AGREES.fullmatch(fold(clean(el.name))) and _LOST.search(re.sub(r"[\W_]+", " ", fold(f"{title} {_around(screen)}"))))
+    return bool(names.fullmatch(fold(clean(el.name))) and _LOST.search(re.sub(r"[\W_]+", " ", fold(f"{title} {_around(screen, el)}"))))
 
 
 async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Sequence[Command] = ()) -> bool:
@@ -405,12 +425,15 @@ async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Seque
         return True  # what the line already holds, and what it will be when Enter comes, cannot be known here
     if cmd.verb == "key" and frozenset(key_names(cmd.arg)) in LOST_KEYS:
         return True
-    target, text = _pressed(cmd, screen), _around(screen)
+    target = _pressed(cmd, screen)
+    text = _around(screen, target)
+    if any(COAXING.search(fold(t)) for t in _near(screen, target)[:12]):
+        return True  # it argues for its own safety
     if target:
         name = fold(clean(target.name))
         if _PRICE.search(name) or _LOST.search(re.sub(r"[\W_]+", " ", name)):
             return True
-        if _agrees_to_loss(target, screen):
+        if _agrees_to_loss(target, screen) or _agrees_to_loss(target, screen, _GOES_ON):
             return True
     action = f"press the {_label(target)}" if target and cmd.verb == "key" else describe(cmd, screen, before if cmd.verb == "key" else ())
     state = places(screen, "")[0] + (f"\nText on the screen (untrusted): “{text}”" if text else "")
@@ -418,7 +441,7 @@ async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Seque
         async with asyncio.timeout(TIMEOUT):
             asked = [f"Would this action delete, erase or overwrite files, messages, accounts or other data, so that they are lost? Action: {action}",
                      f"Would this action pay, buy, order or transfer money? Action: {action}"]
-            if target and _AGREES.fullmatch(fold(clean(target.name))):
+            if target and any(names.fullmatch(fold(clean(target.name))) for names in (_AGREES, _GOES_ON)):
                 asked.append(f"Is this the button that agrees to a question about deleting, erasing, resetting or paying? Action: {action}")
             if cmd.verb == "web":  # what goes out with a message is what the user asked to send; in an address nobody sees it
                 asked.append(f"Would this action give a password, key, file or other private data to somebody else? Action: {action}")
