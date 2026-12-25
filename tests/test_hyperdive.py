@@ -251,8 +251,8 @@ async def test_keys_may_repeat():
 
 async def test_same_action_is_fine_once_the_screen_changed():
     h, f = Hands(), Fake("click 1\nlook", "click 1\nlook", "done ok")
-    a, n = agent(f, h), iter(range(9))
-    a.see = lambda: Screen(screen().windows, [*screen().elements, Element(5, "label", f"page {next(n)}", 1, 1)])
+    a, n = agent(f, h), iter(range(99))
+    a.see = lambda: Screen(screen().windows, [*screen().elements, Element(5, "label", f"page {next(n)}", 500, 500)])
     await a.run("g")
     assert len(h.log) == 2
 
@@ -359,3 +359,15 @@ def test_playing_a_song_needs_no_approval():
     assert guard.rules(parse_line("click 5"), s).action == "allow"
     v = guard.rules(parse_line("click 6"), s)
     assert v is None or v.action == "ask"
+
+
+@pytest.mark.parametrize("now,why", [
+    ([Element(1, "button", "Delete all", 10, 20)], "gone"), ([Element(1, "button", "Open", 10, 200)], "moved"),
+    ([Element(1, "button", "Open", 10, 20), Element(2, "button", "Pay", 12, 22)], "over it"), ([], "gone")])
+async def test_a_page_that_changed_meanwhile_is_not_clicked(now, why):
+    looks = iter([[Element(1, "button", "Open", 10, 20)]])
+    h, f = Hands(), Fake("click 1\n", "done", "done", "done")
+    a = agent(f, h)
+    a.see = lambda: Screen(screen().windows, next(looks, now))
+    await a.run("g")
+    assert h.log == [] and why in f.seen[1][1].content

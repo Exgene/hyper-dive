@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from . import guard, hypr, media, picture
 from .commands import CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import DryHands
+from .outcome import still_there
 from .screen import Element, Screen, apps, clean, observe
 from .types import ChatMessage, Judge, Planner, Window
 
@@ -316,6 +317,9 @@ class Agent:
         expected = screen.active.address if screen.active else ""
         if cmd.verb in TO_FRONT and self.active() != expected:
             history.append(f"{label}: skipped, a different window came to the front")
+            return "look"
+        if target and (gone := still_there(target, await asyncio.to_thread(self.see), screen)):
+            history.append(f"{label}: skipped, the screen changed first: {gone}")
             return "look"
         if self.began:
             self.emit("time", f"first action {1000 * (time.monotonic() - self.began):.0f} ms")
