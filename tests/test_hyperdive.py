@@ -330,7 +330,7 @@ def bare(cls="youtube_music"):
 
 def looking(*replies, see=bare, plan=(), **kw):
     eyes, h = Fake(*replies), Hands()
-    a = agent(Fake(*plan, risk=kw.pop("risk", 0.0)), h, eyes=Eyes(eyes, take=lambda w: b"jpg", **kw))
+    a = agent(Fake(*plan, risk=kw.pop("risk", 0.0)), h, eyes=Eyes(eyes, take=lambda w, show=False: b"jpg", **kw))
 
     def answering():  # titles tell that something happened, even where controls do not
         s = see()
@@ -608,7 +608,7 @@ def test_a_copied_placeholder_is_dropped():
 
 # --- The picture as the last way ------------------------------------------------------------------
 
-def with_eyes(plan, look, hands=None, see=screen, take=lambda w: b"jpg", **kw):
+def with_eyes(plan, look, hands=None, see=screen, take=lambda w, show=False: b"jpg", **kw):
     """An agent whose screen lists controls, where nothing happens, and that can also look at pictures."""
     eyes, plan, hands = Fake(*look), Fake(*plan, risk=kw.pop("risk", 0.0)), hands or Hands()
     plan.met = 0.1
@@ -674,14 +674,14 @@ async def test_what_is_found_in_a_picture_needs_approval_like_anything_else():
 
 async def test_a_picture_that_changed_meanwhile_is_not_clicked():
     shots = iter([b"one", b"two", b"three", b"four"])
-    a, f, eyes, h = with_eyes(["see", "done", "done", "done"], ["tap 500 500 Next\n"], take=lambda w: next(shots, b"last"))
+    a, f, eyes, h = with_eyes(["see", "done", "done", "done"], ["tap 500 500 Next\n"], take=lambda w, show=False: next(shots, b"last"))
     await a.run("g")
     assert h.log == [] and any("looks different there now" in str(o) for o in a.outcomes)
 
 
 async def test_tasks_that_work_never_wait_for_a_picture():
     eyes = Fake()
-    assert await agent(Fake("click 1\ndone ok"), Hands(), eyes=Eyes(eyes, take=lambda w: b"jpg")).run("g") == "ok"
+    assert await agent(Fake("click 1\ndone ok"), Hands(), eyes=Eyes(eyes, take=lambda w, show=False: b"jpg")).run("g") == "ok"
     assert not eyes.seen
 
 
@@ -736,7 +736,7 @@ async def test_a_click_that_only_looks_different_is_checked_on_the_picture():
     for said, want in (("yes", "Shuffled"), ("no", "stopped")):
         h = Hands()
         a, f, eyes, _ = with_eyes(["click 1\n", "done Shuffled", "done Shuffled", "done Shuffled"], [said, said, said, said], h,
-                                  take=lambda w: b"after" if h.log else b"before")
+                                  take=lambda w, show=False: b"after" if h.log else b"before")
         assert (await a.run("shuffle")).startswith(want) and h.log == [("click", 10, 20)]
 
 
@@ -835,3 +835,74 @@ def test_ticking_a_box_and_zoom_keys():
     s.elements.append(Element(9, "check box", "Send me the newsletter", 1, 1))
     assert guard.rules(parse_line("click 9"), s) is None
     assert key_names("ctrl+plus") == ["KEY_LEFTCTRL", "KEY_EQUAL"]
+
+
+class Live:
+    """A stand-in for watch.Watcher."""
+    made: list["Live"] = []
+
+    def __init__(self, window):
+        self.window, self.problem, self.closed, self.moved = window, "", False, True
+        Live.made.append(self)
+
+    def __enter__(self): return self
+    def close(self): self.closed = True
+    def latest(self, wait=0): return "frame"
+    def settle(self, timeout=3, react=.5, since=None): return "frame"
+    def changed(self, since): return self.moved
+
+
+@pytest.fixture
+def live(monkeypatch):
+    from hyperdive import sight
+    Live.made = []
+    monkeypatch.setattr(sight, "Watcher", Live)
+    monkeypatch.setattr(sight, "jpeg", lambda frame: b"live")
+    monkeypatch.setattr(sight.Sight, "same_spot", lambda *_: True)
+    return Live.made
+
+
+async def test_a_window_is_watched_only_while_pictures_are_used(live):
+    await agent(Fake("click 1\ndone ok"), Hands(), eyes=Eyes(Fake(), take=lambda w, show=False: b"jpg")).run("g")
+    assert live == []
+    eyes = Fake("tap 100 100 Play\nlook", "tap 100 200 Next\nlook", "done", "done", "done")
+    eyes.met = 0.2
+    empty = Screen(screen().windows, [])
+    await agent(eyes, Hands(), lambda: empty, eyes=Eyes(eyes, take=lambda w, show=False: b"jpg")).run("g")
+    assert len(live) == 1 and live[0].closed
+
+
+async def test_the_live_view_ends_when_the_request_is_cancelled(live):
+    from hyperdive.sight import Sight
+    s = Sight(lambda w, show=False: b"jpg")
+    window = screen().windows[0]
+    assert s.take(window) == b"jpg" and not live
+    s.live = True
+    assert s.take(window) == b"live" and s.reacted(window, 0) is True
+    live[0].problem = "gone"
+    assert s.take(window) == b"jpg" and live[0].closed and s.reacted(window, 0) is None and len(live) == 1
+    s.close()
+    assert not s.live
+
+
+def test_windows_that_cannot_be_watched_get_single_pictures(monkeypatch):
+    from hyperdive import sight
+    def refuse(window): raise sight.WatchError("private")
+    monkeypatch.setattr(sight, "Watcher", refuse)
+    s = sight.Sight(lambda w, show=False: b"jpg")
+    s.live = True
+    assert s.take(screen().windows[0]) == b"jpg"
+
+
+async def test_the_picture_from_before_a_click_is_really_from_before_it():
+    import time
+    h, seen = Hands(), []
+
+    def take(w, show=False):
+        if not seen:
+            time.sleep(0.1)  # a busy machine
+        seen.append(len(h.log))
+        return b"jpg"
+    a, *_ = with_eyes(["click 1\n", "done", "done", "done"], ["no"] * 4, h, take=take)
+    await a.run("shuffle")
+    assert seen[0] == 0

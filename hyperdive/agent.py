@@ -5,7 +5,7 @@ import asyncio
 import time
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import guard, hypr, picture
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
@@ -13,6 +13,7 @@ from .hands import Button, DryHands
 from .media import Playing
 from .outcome import MET, UNSURE, WRITABLE, Kind, Outcome, Review, Senses, answered, find_again, holds, new_playback, only_focus, pictured, review, same_control, typed, window_done
 from .screen import Node, Element, Screen, apps, clean, observe
+from .sight import Sight
 from .web import Tab, address
 from .types import ChatMessage, Judge, Planner, Window
 
@@ -95,7 +96,7 @@ class Talk:
 class Eyes:
     """How to look at apps that do not list their controls."""
     planner: Planner
-    take: Callable[[Window], bytes | None] = picture.take
+    take: Callable[..., bytes | None] = lambda window, show=False: picture.take(window)
     pixels: bool = False  # the model counts in pixels of the picture, not 0 to 1000
 
 
@@ -167,7 +168,7 @@ class Draft:
         window = screen.active
         # A terminal never lists controls, and pictures of one could give away secrets for nothing.
         if self.eyes and window and not screen.blocked and not guard.is_terminal(window):
-            self.photo = asyncio.create_task(asyncio.to_thread(self.eyes.take, window))
+            self.photo = asyncio.create_task(asyncio.to_thread(self.eyes.take, window, True))
 
     async def _picture(self, screen: Screen) -> bytes | None:
         """For the planner to look at, if it needs one."""
@@ -258,7 +259,8 @@ class Agent:
                  active: Callable[[], str] = hypr.active_address, max_steps: int = 15,
                  talk: Talk = Talk(), terminal: str = "ghostty", eyes: Eyes | None = None,
                  senses: Senses | None = None) -> None:
-        self.eyes, self.look_closely = eyes, False
+        self.sight = Sight((eyes or Eyes(planner)).take)
+        self.eyes, self.look_closely = replace(eyes, take=self.sight.take) if eyes else None, False
         self.talk, self.terminal = talk, terminal
         self.planner, self.judge, self.hands, self.emit = planner, judge, hands, emit
         self.confirm, self.reply, self.active = confirm, reply, active
@@ -267,7 +269,7 @@ class Agent:
         self._reset()
 
     def _reset(self) -> None:
-        self.began = time.monotonic()
+        self.began = self.acted = time.monotonic()
         self.last: Done | None = None
         self.recent: list[Command] = []  # typed or pressed since the last change of window
         self.outcomes: list[Outcome] = []
@@ -314,6 +316,10 @@ class Agent:
                                                   if t.selected and t.window.address == front.address) + ")")
                 if news and news[-1].worked:
                     self.checked = asyncio.create_task(self._review(news[-1].fact, goal))
+                if step.screen and step.screen.blocked:
+                    self.sight.close()
+                elif step.pictured:  # pictures are how this app has to be used, so keep looking
+                    self.sight.live = True
                 useful = any(o.worked or o.kind == "unseen" for o in news)
                 self.idle = 0 if useful else self.idle + 1
                 steps += useful
@@ -326,6 +332,7 @@ class Agent:
         finally:
             if self.checked:
                 self.checked.cancel()
+            self.sight.close()
             self.hands.release()
 
     def _route_fails(self, last: Outcome | None) -> bool:
@@ -351,7 +358,7 @@ class Agent:
                 and last in TO_FRONT | BY_NUMBER and any(w.address == window.address for w in now.windows)):
             await asyncio.to_thread(self.hands.focus, window.address)
             self.now = None
-        self.look_closely = True
+        self.look_closely = self.sight.live = True
         return True
 
     def _latest(self) -> Callable[[], Screen]:
@@ -502,6 +509,9 @@ class Agent:
         self.risky = verdict.action == "ask"
         if self.risky and target and cmd.verb in CLICKS:
             self.spent.append(target.name)
+        if self.photo and cmd.verb in CLICKS and not (await asyncio.wait({self.photo}, timeout=0.3))[0]:
+            self.photo = None  # it would show the window after the click, as if nothing had changed
+        self.acted = time.monotonic()
         try:
             outcome = await self._act(cmd, label, screen, target, by_pointer, draft.tabs)
         except (ValueError, RuntimeError, OSError) as e:
@@ -556,9 +566,9 @@ class Agent:
 
     async def _looks_the_same(self, draft: Draft, target: Element) -> bool:
         """A control known only from a picture is still there if that spot has not changed."""
-        window, image = draft.screen.active, await self._snap(draft.screen)
-        return bool(image and draft.image) and await asyncio.to_thread(
-            picture.same_spot, draft.image, image, *picture.to_picture(window, target.x, target.y))
+        window = draft.screen.active
+        return bool(window and draft.image) and await asyncio.to_thread(
+            self.sight.same_spot, window, draft.image, target.x, target.y)
 
     def _in_front(self, screen: Screen) -> bool:
         return self.active() == (screen.active.address if screen.active else "")
@@ -688,6 +698,12 @@ class Agent:
         """For an app that lists no controls: does it at least look different?"""
         if not (old := self.picture):
             return None
+        was_live = self.sight.shown is not None
+        reacted = await asyncio.to_thread(self.sight.reacted, before.active, self.acted) if before.active else None
+        if reacted is not None or was_live:
+            self.now = await asyncio.to_thread(self.senses.see)
+            return None if reacted is False else self._record(
+                label, "unseen", "the window looks different now" if reacted else "the pictures stopped, so its effect is unknown")
         for _ in range(8):
             await asyncio.sleep(self.LOOK_AGAIN)
             new = await self._snap(before)
