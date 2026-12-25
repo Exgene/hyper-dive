@@ -286,10 +286,12 @@ class Core:
             if part.address:
                 await self._agent(steps=6).run(f"open {part.address}, unless it is already in front")
             player = self.player = self.player if self.player and self.player.part == part.title else Player(
-                self.ai.thinker, self.ai.judge, self.hands, self._confirm, lambda label: self._emit("act", label), part.title)
+                self.ai.thinker, self.ai.judge, self.hands, self._confirm, lambda label: self._emit("act", label), part.title,
+                find=lambda goal: self._agent(steps=12).run(goal))
             result = await player.play(goal, notes, seconds)
             now = await asyncio.to_thread(observe)
-            return Try(result, [line for r in player.rounds[-2:] for line in (*r.log[-15:], *r.story[-12:], f"program ended {r.ended}")],
+            return Try(result, [*(line for r in player.rounds[-2:] for line in (*r.log[-10:], *r.story[-6:])),
+                                *(f"program {n} ended {r.ended[:160]}, and then the page said: {r.page[:140]}" for n, r in enumerate(player.rounds[-8:], 1))],
                        "" if now.blocked else now.text(), player.shown)
         agent = self._agent(notes or "(nothing is known yet)", steps=80)
         try:

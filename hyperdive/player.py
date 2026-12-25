@@ -26,6 +26,8 @@ from .watch import Frame, WatchError, Watcher
 GAME_FRAME = 0.4  # of the page: a frame larger than this is what the page is about
 GRID = 4         # real pixels between two that are looked at when searching for a colour
 RING = 12        # times: a piece that much larger than another is its background, not a part of the same thing
+STILL = 16        # real pixels between two that are compared to see whether the page moves
+WRITING = 5.0     # seconds it takes at least to write the next program
 MANY = 300       # pieces: more than this is a picture, not things to tell apart
 FRESH = 0.35     # seconds a look at the controls stays good for a click
 ROUNDS = 12      # programs for one go
@@ -54,6 +56,7 @@ ABILITIES = """The program is Python, but only the basics: no imports, classes, 
   wait(seconds)
   wait_change(x, y, seconds=10)      wait until that pixel has another colour; True if it did. Reacts at once
   wait_until(test, seconds=10)       wait until test(), a function without arguments, is true; returns what it gave
+  wait_still(quiet=0.3, seconds=10)  wait until nothing on the page has moved or changed colour for so long; True if so
   wait_text(part, seconds=10)        wait until the page shows this text; True if it does
   digits(words)                      the groups of digits in a text, as a list of texts
   clock()                            seconds
@@ -65,7 +68,8 @@ WRITER = f"""You play games and do quick or repetitive exercises on a web page b
 It must react by itself to whatever the page does, over all rounds, until the game is over: it is not asked again in between.
 {ABILITIES}
 What is worth knowing: the page stays as the last program left it, so begin with restart() unless you want to go on from there. A page takes a moment to react, so after a click wait until what you expect is there. Things that flash or \
-vanish must be remembered in lists as places or texts. When order matters, watch the page in a quick loop and note each change once. Compare colours with tolerance. \
+vanish must be remembered in lists as places or texts. Many games ignore clicks while they are still showing or \
+fading something: when what flashed is gone, call wait_still(0.3) before answering, and after answering watch for the next flash at once. When order matters, watch the page in a quick loop and note each change once. Compare colours with tolerance. \
 Take colours, names and places from what you were shown or logged, never guess them; if you do not know them yet, write a short program \
 that starts the game and logs text(), items() names, colours() and spots() at the interesting moments. Give every loop an end.
 Count by what the page itself says (such as how many are left or the level), never by your own clicks: a click can miss.
@@ -117,6 +121,7 @@ class Round:
     result: str = ""
     story: list[str] = field(default_factory=list)  # what the program and the page did, with the time
     page: str = ""    # what the page said when it ended
+    seconds: float = 0.0  # how long it played
 
 
 def area_of(screen: Screen) -> Box | None:
@@ -246,7 +251,7 @@ class Page:
         a = self.area
         return {"LEFT": a.x, "TOP": a.y, "RIGHT": a.x + a.width, "BOTTOM": a.y + a.height, "text": self.text, "lines": lambda: self.text().split("\n"), "items": self.items, "texts": self.texts,
                 "find": self.find, "colour": self.colour, "color": self.colour, "spots": self.spots, "colours": self.colours, "colors": self.colours,
-                "click": self.click, "type": self.type, "key": self.key, "restart": self.restart, "scroll": self.scroll, "wait": self.wait, "sleep": self.wait,
+                "click": self.click, "type": self.type, "key": self.key, "restart": self.restart, "wait_still": self.wait_still, "scroll": self.scroll, "wait": self.wait, "sleep": self.wait,
                 "wait_change": self.wait_change, "wait_until": self.wait_until, "wait_text": self.wait_text,
                 "digits": lambda words: re.findall(r"\d+", str(words)), "clock": time.monotonic, "left": lambda: max(0.0, self.end - time.monotonic()), "log": self.note, "print": self.note, "result": self.finish}
 
@@ -388,6 +393,24 @@ class Page:
     def wait_change(self, x: float, y: float, seconds: float = 10) -> bool:
         before = self.colour(x, y)
         return bool(self.wait_until(lambda: max(abs(a - b) for a, b in zip(before, self.colour(x, y))) > 24, seconds))
+
+    def wait_still(self, quiet: float = 0.3, seconds: float = 10) -> bool:
+        """Adverts move all the time, so only the page's own part is compared."""
+        end, last, since = time.monotonic() + min(float(seconds), 60), None, time.monotonic()
+        while (now := time.monotonic()) < end:
+            frame = self._frame()
+            real, area = self._scaled(frame)
+            others = [Box(round((f.x - self.window.x) * real), round((f.y - self.window.y) * real), round(f.width * real), round(f.height * real))
+                      for f in others_in(self.screen, self.area)]
+            seen = [line[i:i + 3] for y in range(area.y, area.y + area.height, STILL) for line in (frame.row(area.x, y, area.width),)
+                    for i in range(0, len(line), STILL * 4) if not any(o.holds((area.x + i // 4, y)) for o in others)]
+            if seen != last:
+                last, since = seen, now
+            elif now - since >= quiet:
+                self.awaited = now
+                return True
+            self.wait(0.015)
+        return False
 
     def wait_text(self, part: str, seconds: float = 10) -> bool:
         return bool(self.wait_until(lambda: str(part).casefold() in self.text().casefold(), seconds))
@@ -559,6 +582,7 @@ class Player:
     confirm: Callable[[str, str], Awaitable[bool]]
     show: Callable[[str], None]
     part: str = ""  # what it is for
+    find: Callable[[str], Awaitable[object]] | None = None  # gets to a page by ordinary means
     rounds: list[Round] = field(default_factory=list)
     shown: set[str] = field(default_factory=set)
 
@@ -568,12 +592,21 @@ class Player:
         screen = await self._loaded()
         if screen.blocked or not screen.active or guard.is_terminal(screen.active):
             return "stopped: this window is not for programs"
+        if self.part and self.find and not self.rounds and not await self._fits(screen):
+            self.show("Looking for the right page")
+            await self.find(f"open the page of this site for: {self.part}. Only open it, do not start anything")
+            screen = await self._loaded()
+            if screen.blocked or not screen.active or not await self._fits(screen):
+                return f"stopped: I could not find the page for {self.part}"
         if not await self._may_play(screen):
             return "stopped: playing on this page was not approved"
         tab = await asyncio.to_thread(self._tab)
         for number in range(ROUNDS):
             if end - time.monotonic() < 8:
                 break
+            longest = max((r.seconds for r in self.rounds if r.result), default=0.0)
+            if end - time.monotonic() < longest + WRITING:
+                break  # too little time to do better, and starting again would wipe the score off the page
             if number and not await asyncio.to_thread(self._back_to, tab):
                 return "stopped: the page went somewhere else, and I could not get back"
             self.show("Writing a program for this" if not number else "Improving the program")
@@ -587,7 +620,9 @@ class Player:
                         return f"stopped: no program could be written ({e or 'the model took too long'})"
             if source is None:
                 return self.rounds[-1].result or "Done"
-            latest = await self._run(source, goal, end - time.monotonic())
+            began = time.monotonic()
+            latest = await self._run(source, goal, end - began)
+            latest.seconds = time.monotonic() - began
             before = next((r.result for r in reversed(self.rounds) if r.result), "")
             if before and latest.result and not any(" DID " in line for line in latest.story):
                 return before  # it did not play again, so it is content
@@ -631,6 +666,15 @@ class Player:
             calm = calm + 1 if now.text() == screen.text() and (len(now.words) > 2 or not now.pages) else 0
             screen = now
         return screen
+
+    async def _fits(self, screen: Screen) -> bool:
+        """Addresses are guessed at times, and lead to another game."""
+        about = f"Web page “{guard.clean(screen.active.title if screen.active else '')}”. It says: {guard.clean(screen.text(), 1500)}"
+        try:
+            async with asyncio.timeout(3):
+                return (await self.judge.judge(about, [f"Is this the page for “{guard.clean(self.part, 200)}” itself, and not for another game, test or subject?"]))[0] >= 0.5
+        except Exception:  # then the program will find out
+            return True
 
     async def _may_play(self, screen: Screen) -> bool:
         """Places in a game have no names to judge, so the page is judged as a whole, once."""
