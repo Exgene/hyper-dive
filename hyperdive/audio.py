@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from array import array
 from collections.abc import AsyncIterator, Callable
 
 from .providers import RATE
@@ -12,7 +13,7 @@ BLOCK = RATE // 10 * 2  # 100 ms of mono PCM16
 
 
 async def play(audio: AsyncIterator[bytes], level: Callable[[float], None] = lambda v: None,
-               volume: float = 1.0) -> float:
+               volume: float = 1.0, gain: Callable[[], float] = lambda: 1.0) -> float:
     """Play as it arrives. Returns seconds played. Cancelling silences it at once."""
     proc = await asyncio.create_subprocess_exec(
         "pw-cat", "--playback", "--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16",
@@ -23,6 +24,8 @@ async def play(audio: AsyncIterator[bytes], level: Callable[[float], None] = lam
     async def put(block: bytes) -> None:
         nonlocal start, blocks
         start = start or time.monotonic()
+        if (now := gain()) != 1.0:
+            block = array("h", (int(s * now) for s in array("h", block))).tobytes()
         proc.stdin.write(block)
         await proc.stdin.drain()
         level(loudness(block))

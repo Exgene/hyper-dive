@@ -40,6 +40,16 @@ class Ear(Planner):
         yield Transcript("final", self.reply)
 
 
+class Quiet:
+    """A microphone in a silent room."""
+    clean, now = True, 0
+    async def open(self): pass
+    async def close(self): pass
+    async def listen(self, since=None):
+        await asyncio.Event().wait()
+        yield b""
+
+
 class Ui:
     """A UI written from the protocol alone."""
     def __init__(self): self.states = []
@@ -75,6 +85,7 @@ async def start(monkeypatch, tmp_path):
 
     async def never(*_): await asyncio.Event().wait()
     monkeypatch.setattr(core, "watch", never)
+    monkeypatch.setattr(core, "Microphone", Quiet)
     tasks = []
 
     async def go(plan="click 1\ndone ok", heard="open it"):

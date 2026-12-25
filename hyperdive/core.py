@@ -13,6 +13,7 @@ from . import hypr
 from .agent import Agent, Draft, Eyes, Talk, same_words
 from .audio import play
 from .config import Config
+from .ears import Microphone, Voice, interruption, only_stops
 from .hands import DryHands
 from .media import describe
 from .providers import speakable
@@ -20,7 +21,7 @@ from .screen import apps, observe
 from .stop import StopWatch, watch
 from .types import Point, ProviderError, Providers, UiEvent, UiState, UiUpdate
 from .web import tabs
-from .voice import loudness, microphone
+from .voice import loudness
 
 
 class Core:
@@ -37,6 +38,8 @@ class Core:
         self.stop = StopWatch()
         self.watcher: asyncio.Task | None = None
         self.voice: asyncio.Task | None = None
+        self.saying = Voice()
+        self.mic: Microphone | None = None
         self.draft: Draft | None = None
         self.front = ""
 
@@ -46,9 +49,12 @@ class Core:
         if self.ai.speaker is None or not (text := speakable(text)):
             return None
 
+        self.saying.say(text)
+
         async def run() -> None:
             try:
-                await play(self.ai.speaker.stream(text), level=lambda v: self.ui(level=v))
+                await play(self.ai.speaker.stream(text), level=lambda v: self.ui(level=v),
+                           gain=self.saying.level)
             except (ProviderError, OSError, RuntimeError) as e:
                 print(f"voice: {e}", flush=True)
         self.voice = asyncio.create_task(run())
@@ -124,16 +130,27 @@ class Core:
         try:
             self.config = Config.load()
             result = ""
+            since: int | None = None  # where in the sound the user began to speak
+            self.mic = Microphone()
+            await self.mic.open()
             while True:
                 final = UiState.HIDDEN
                 self._draft_from("")
                 self.stop = StopWatch(self.config.stop_on_mouse)
                 # Remember what was in front before our popup takes the keyboard.
                 self.front = await asyncio.to_thread(hypr.active_address)
-                goal = await self._get_request(result, first=not self.earlier)
+                goal = await self._get_request(result, first=not self.earlier, since=since)
+                since = None
                 if not goal:
                     break
-                result = await self._carry_out(goal)
+                if only_stops(goal) and self.earlier:
+                    result = ""
+                    continue
+                result, since = await self._carry_out(goal)
+                if since is not None:
+                    self.earlier.append(f"user: {goal}\nresult: the user interrupted before this was finished")
+                    result = ""
+                    continue
                 final = UiState.ERROR if result.startswith("stopped") else UiState.DONE
                 self.ui(final, text=result)
                 self.earlier.append(f"user: {goal}\nresult: {result}")
@@ -141,8 +158,7 @@ class Core:
                 if not self.config.follow_up_seconds:
                     why = "finished"
                     break
-                # Never listen to our own voice, and leave time to read the result.
-                await asyncio.gather(asyncio.sleep(1.2), *([asyncio.wait({voice})] if voice else []))
+                since = await self._say_out(voice, 1.2)
                 why = "no further request"
         except asyncio.CancelledError:
             self._hush()
@@ -162,12 +178,49 @@ class Core:
             self._draft_from("")
             warming.cancel()
             self.hands.release()
+            if self.mic:
+                await self.mic.close()
+                self.mic = None
             if final is UiState.HIDDEN:
                 self.ui(final)
             else:
                 asyncio.get_running_loop().create_task(self._hide_later(self.task))
 
-    async def _carry_out(self, goal: str) -> str:
+    async def _say_out(self, voice: asyncio.Task | None, at_least: float = 0.0) -> int | None:
+        """Let our voice finish, unless the user speaks. Returns where in the sound to listen from."""
+        assert self.mic
+        spoken = asyncio.ensure_future(asyncio.gather(
+            asyncio.sleep(at_least), *([asyncio.wait({voice})] if voice else [])))
+        heard = self._watch_for_words(lambda: False) if self.config.interrupt != "off" else None
+        try:
+            await asyncio.wait({spoken, heard} if heard else {spoken}, return_when=asyncio.FIRST_COMPLETED)
+            if not spoken.done():
+                if heard and not heard.exception():
+                    self._hush()
+                    return heard.result()
+                await spoken
+            if heard and self.saying.gain < 1:  # a sound at the very end: was it the user?
+                await asyncio.wait({heard}, timeout=2.5)
+                if heard.done() and not heard.exception():
+                    return heard.result()
+            return None
+        finally:
+            for t in (spoken, heard):
+                if t:
+                    t.cancel()
+            await asyncio.gather(*(t for t in (spoken, heard) if t), return_exceptions=True)
+
+    def _watch_for_words(self, busy: Callable[[], bool]) -> asyncio.Task[int]:
+        assert self.mic
+        return asyncio.create_task(interruption(self.mic, self.ai.transcriber, self.config.language, self.saying, busy))
+
+    def _occupied(self) -> bool:
+        """While a question or an approval is open, the user's words belong to that."""
+        silent = self.voice is None or self.voice.done()
+        return bool(self.hearing or self.answer) or (self.config.interrupt == "speaking" and silent)
+
+    async def _carry_out(self, goal: str) -> tuple[str, int | None]:
+        """The result, or where in the sound the user interrupted."""
         self.ui(UiState.THINKING, text=goal)
         await self._focus_back()
         agent = Agent(self.ai.planner, self.ai.judge, self.hands, self._emit, self._confirm, self._reply,
@@ -175,9 +228,21 @@ class Core:
                       terminal=self.config.terminal, eyes=self._eyes())
         self.goal = goal
         self._arm()
+        work = asyncio.create_task(agent.run(goal, self.draft))
+        heard = self._watch_for_words(self._occupied) if self.config.interrupt != "off" else None
         try:
-            return await agent.run(goal, self.draft)
+            await asyncio.wait({work, heard} if heard else {work}, return_when=asyncio.FIRST_COMPLETED)
+            if not work.done() and heard and not heard.exception():
+                self._hush()
+                return "", heard.result()
+            return await work, None
         finally:
+            # Nothing may go on acting after this, whether the user spoke, stopped it or it ended.
+            for t in (work, heard):
+                if t:
+                    t.cancel()
+            await asyncio.gather(*(t for t in (work, heard) if t), return_exceptions=True)
+            self.hands.release()
             self._disarm()
 
     def _eyes(self) -> Eyes | None:
@@ -212,14 +277,15 @@ class Core:
         if self.task is owner:
             self.ui(UiState.HIDDEN)
 
-    async def _get_request(self, note: str = "", first: bool = True, question: bool = False) -> str:
+    async def _get_request(self, note: str = "", first: bool = True, question: bool = False,
+                           since: int | None = None) -> str:
         """Speech or typing, whichever finishes first. Typing turns the microphone off."""
         # After the first request the user may be working in the app, so leave the keyboard there.
         self.show(UiUpdate(state=UiState.LISTENING, sub=note, hint=self.config.hint, grab=first or question,
                            label=None if first or question else "Anything else?"))
         self.typed = asyncio.get_running_loop().create_future()
         self.hearing = asyncio.create_task(self._hear(
-            note, question, self.config.listen_seconds if first or question else self.config.follow_up_seconds))
+            note, question, self.config.listen_seconds if first or question else self.config.follow_up_seconds, since))
         try:
             await asyncio.wait({self.typed, self.hearing}, return_when=asyncio.FIRST_COMPLETED)
             if self.typed.done():
@@ -234,12 +300,13 @@ class Core:
                 await self.hearing
             self.hearing = None
 
-    async def _mic(self) -> AsyncIterator[bytes]:
-        async for chunk in microphone():
+    async def _mic(self, since: int | None) -> AsyncIterator[bytes]:
+        assert self.mic
+        async for chunk in self.mic.listen(since):
             self.ui(level=loudness(chunk))
             yield chunk
 
-    async def _hear(self, note: str, question: bool, seconds: float) -> str:
+    async def _hear(self, note: str, question: bool, seconds: float, since: int | None) -> str:
         spoke = asyncio.Event()
 
         async def settle(text: str) -> None:
@@ -250,7 +317,7 @@ class Core:
 
         async def run() -> str:
             nonlocal settling
-            async for heard in self.ai.transcriber.listen(self._mic(), self.config.language, self.config.pause_ms):
+            async for heard in self.ai.transcriber.listen(self._mic(since), self.config.language, self.config.pause_ms):
                 text = heard.text
                 if text:
                     spoke.set()
@@ -305,9 +372,8 @@ class Core:
     async def _reply(self, question: str) -> str:
         self._disarm()
         self.ui(UiState.THINKING, label="Question", text=question)
-        if voice := self._speak(question):
-            await asyncio.wait({voice})  # finish asking before the microphone opens
-        answer = await self._get_request(question, question=True)
+        since = await self._say_out(voice) if (voice := self._speak(question)) else None
+        answer = await self._get_request(question, question=True, since=since)
         self.ui(UiState.THINKING, text=answer)
         await asyncio.sleep(0.12)
         self._arm()

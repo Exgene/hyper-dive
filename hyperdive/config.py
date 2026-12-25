@@ -28,6 +28,8 @@ class Config(BaseModel):
     reply_language: str = Field("", description="language of replies; empty means the one you speak")
     pause_ms: int = Field(1200, ge=300, le=10_000, description="silence that ends your turn")
     listen_seconds: float = Field(20, ge=2, le=300, description="wait this long for you to start speaking")
+    interrupt: Literal["always", "speaking", "off"] = Field(
+        "always", description="when your voice interrupts: while it works or speaks, only while it speaks, or never")
     follow_up_seconds: float = Field(12, ge=0, le=300, description="stay open for another request; 0 closes")
     result_seconds: float = Field(6, ge=1, le=60, description="how long a last message stays visible")
     stop_on_mouse: int = Field(300, ge=0, description="mouse travel that stops the agent; 0 turns it off")

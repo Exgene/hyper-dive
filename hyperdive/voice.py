@@ -33,11 +33,12 @@ LEAD_IN_MS = 300
 REPLY_TIMEOUT = 6.0
 
 
-async def microphone() -> AsyncIterator[bytes]:
+async def microphone(source: str = "") -> AsyncIterator[bytes]:
     # The default source is the microphone, never what the speakers are playing.
     # pw-record buffers 100 ms unless told otherwise.
     proc = await asyncio.create_subprocess_exec(
-        "pw-record", "--latency", "20ms", "--rate", str(RATE), "--channels", "1", "--format", "s16", "--raw", "-",
+        "pw-record", "--latency", "20ms", "--rate", str(RATE), "--channels", "1", "--format", "s16", "--raw",
+        *(["--target", source] if source else []), "-",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     assert proc.stdout is not None
     try:
@@ -67,7 +68,7 @@ async def tap_levels(audio: AsyncIterator[bytes], on_level: Callable[[float], No
         yield chunk
 
 
-def _crisp_decibels(samples: array[int]) -> float:
+def crisp_decibels(samples: array[int]) -> float:
     """Level with the low frequencies turned down: fans and hum sit there, and they hide the
     weak "s" and "k" sounds that begin and end words."""
     return _decibels(array("i", (b - a * 15 // 16 for a, b in zip(samples, samples[1:]))))
@@ -118,7 +119,7 @@ class SpeechDetector:
         whole = len(data) - len(data) % _FRAME
         self._rest = data[whole:]
         for i in range(0, whole, _FRAME):
-            self._frame(_crisp_decibels(array("h", data[i:i + _FRAME])))
+            self._frame(crisp_decibels(array("h", data[i:i + _FRAME])))
 
     def _frame(self, level: float) -> None:
         self._recent.append(level)
