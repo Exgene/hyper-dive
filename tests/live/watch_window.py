@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from general_kit import Site, chrome, clear, hands, hypr, main, observe, start, wake, window
-from hyperdive import picture
+from hyperdive import picture, watch
 from hyperdive.hypr import Client
 from hyperdive.watch import Box, Frame, Watcher, jpeg
 
@@ -27,13 +27,13 @@ if mode := os.environ.get("MODE"):
 
 # A page that is still, moves, flashes or changes when told to, and reports when it did.
 PAGE = """<body style="margin:0;background:#fff;overflow:hidden"><h1 style="margin:20px">Watch me</h1>
-<p style="margin:20px">Some text that stays where it is, and a <button>Button</button></p>
-<div id=t onpointerdown="say('hit')" style="position:absolute;left:300px;top:300px;width:90px;height:60px;background:#06c;color:#fff;
+<p style="margin:20px">Some text that stays where it is, and a <button>Button</button></p><h1 id=n style="margin:20px">Caught 0</h1>
+<div id=t onpointerdown="say('hit'); $('n').textContent = 'Caught ' + ++caught" style="position:absolute;left:300px;top:300px;width:90px;height:60px;background:#06c;color:#fff;
  font:20px sans-serif;line-height:60px;text-align:center">Catch</div>
 <div id=all style="position:absolute;inset:0;background:repeating-linear-gradient(45deg,#fff,#aac 40px);display:none"></div>
 <script>
 const now = () => performance.timeOrigin + performance.now();
-let step = null, turn = 0;
+let step = null, turn = 0, caught = 0;
 const loop = () => { if (step) { step(); requestAnimationFrame(loop); } };
 const go = f => { const idle = !step; step = f; if (idle) loop(); };
 document.addEventListener('pointerdown', e => { if (e.target.id != 't') say('miss'); });
@@ -145,6 +145,7 @@ async def right() -> None:
 
 async def cost() -> None:
     site, client = page()
+    time.sleep(8)  # a new browser keeps drawing the same for a while
     print("window", client.width, client.height)
     for what in ("still", "small", "whole"):
         site.order(what)
@@ -181,7 +182,7 @@ async def latency() -> None:
     waits, taken = [], []
     with Watcher(client) as eyes:
         box = spot(eyes.latest(2))
-        for turn in range(40):
+        for turn in range(100):
             red, count, end = turn % 2 == 0, site.got("blink"), time.monotonic() + 2
             for listener in site.listeners:
                 listener.put("blink")
@@ -191,13 +192,13 @@ async def latency() -> None:
             while site.got("blink") == count and time.monotonic() < end:
                 time.sleep(0.001)
             waits.append(1000 * (seen + skew - float(site.last("blink")) / 1000))
-            time.sleep(random.uniform(0.05, 0.4))
+            time.sleep(random.uniform(0.0, 0.3))  # also while the watcher rests between two pictures
     for _ in range(20):
         t = time.monotonic()
         picture.take(client)
         taken.append(1000 * (time.monotonic() - t))
         time.sleep(0.1)
-    print("change to picture ready, ms:", middle(waits), "| picture.take() alone, ms:", middle(taken))
+    print("change to picture ready, ms:", middle(waits), "| which ones took over 50:", {i: round(w) for i, w in enumerate(waits) if w > 50}, "| picture.take() alone, ms:", middle(taken))
     clear()
 
 
@@ -288,6 +289,14 @@ async def resize() -> None:
     eyes.close()
     eyes._thread.join(2)
     print(f"stopped {1000 * (time.monotonic() - t):.1f} ms after close(); alive", eyes._thread.is_alive())
+    watch.UNUSED = 1.0
+    for what in ("still", "small"):
+        site.order(what)
+        with Watcher(client) as forgotten:
+            forgotten.latest(2)
+            forgotten._thread.join(3)
+            print(f"nobody asks for 1 s, page {what}: alive {forgotten._thread.is_alive()}, {forgotten.problem}")
+    watch.UNUSED = 60.0
     clear()
 
 
