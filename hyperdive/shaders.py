@@ -1,4 +1,10 @@
-"""Shaders. Output is premultiplied alpha, as GTK expects. Lengths are logical pixels, y pointing down."""
+"""Shaders. Output is premultiplied alpha, as GTK expects. Lengths are logical pixels, y pointing down.
+
+All inputs arrive in one array, because one call a frame is cheaper than fifteen. Its layout is
+that of the defines here and of the lists that ui.py builds.
+"""
+
+INPUTS = 6
 
 VERTEX = """
 out vec2 uv;
@@ -11,8 +17,14 @@ void main() {
 
 COMMON = """
 in vec2 uv; out vec4 frag;
-uniform float phase, level, energy, tintAmount, show;
-uniform vec3 tint; uniform vec2 size;
+uniform vec4 u[6];
+#define phase u[0].x
+#define level u[0].y
+#define energy u[0].z
+#define show u[0].w
+#define tint u[1].xyz
+#define tintAmount u[1].w
+#define size u[2].xy
 const vec3 TEAL = vec3(.00, .78, .74), INDIGO = vec3(.27, .22, 1.), PINK = vec3(1., .13, .50), GOLD = vec3(1., .64, .10);
 vec3 tinted(vec3 c) { return mix(c, tint * (.45 + .75 * dot(c, vec3(.35, .4, .25))), tintAmount); }
 vec3 palette(float x) {
@@ -31,9 +43,12 @@ float grain() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.0671
 """
 
 CARD = COMMON + """
-uniform vec4 card;      // centre, half size
-uniform vec3 orb;       // centre, radius
-uniform float corner, comet, glass, px;
+#define card u[3]       // centre, half size
+#define orb u[4].xyz    // centre, radius
+#define corner u[4].w
+#define comet u[5].x
+#define glass u[5].y
+#define px u[5].z
 
 mat2 turn(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 
@@ -116,9 +131,17 @@ void main() {
 """
 
 EDGE = COMMON + """
-uniform vec2 origin, screen; uniform float depth;
+#define screen u[3].xy
+#define depth u[3].z
+#define gap u[3].w
+// The picture has a row for each side: top, bottom, left, right. The last two run downwards.
+vec2 place(vec2 at) {
+    float row = floor(at.y / (depth + 2. * gap)), y = at.y - row * (depth + 2. * gap) - gap;
+    if (row < 2.) return vec2(at.x, row < 1. ? y : screen.y - depth + y);
+    return vec2((row < 3. ? depth : screen.x) - y, depth + at.x);
+}
 void main() {
-    vec2 at = origin + uv * size, h = screen * .5, p = at - h;
+    vec2 at = place(uv * size), h = screen * .5, p = at - h;
     float d = max(-box(p, h, 22.), 0.);
     // Distance along the frame, so light travels at an even speed on every side.
     float a = atan(p.y / h.y, p.x / h.x) / 6.2832;
@@ -133,7 +156,7 @@ void main() {
 """
 
 RING = COMMON + """
-uniform float age;
+#define age u[3].x
 void main() {
     vec2 p = (uv - .5) * size;
     float r = length(p), k = 1. - age, out_ = 1. - k * k * k;

@@ -16,7 +16,6 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
 os.environ.setdefault("GDK_DISABLE", "vulkan")  # unused; looking for it costs 200 ms at startup
 os.environ.setdefault("GSK_RENDERER", "gl")  # shares textures with our shaders; vulkan was slower to show and busier
 ctypes.CDLL("libgtk4-layer-shell.so.0", mode=ctypes.RTLD_GLOBAL)  # must load before GTK
@@ -27,15 +26,11 @@ for _name, _version in (("Gdk", "4.0"), ("Graphene", "1.0"), ("Gsk", "4.0"), ("G
                         ("GLibUnix", "2.0"), ("Gtk4LayerShell", "1.0")):
     gi.require_version(_name, _version)
 import cairo  # noqa: E402
-import OpenGL  # noqa: E402
-
-OpenGL.ERROR_CHECKING = False
 from gi.repository import Gdk, GLib, GLibUnix, Graphene, Gsk, Gtk, Pango  # noqa: E402
 from gi.repository import Gtk4LayerShell as Layer  # noqa: E402
-from OpenGL import GL  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
-from . import shaders  # noqa: E402
+from . import gl, shaders  # noqa: E402
 from .types import UiEvent, UiState, UiUpdate  # noqa: E402
 
 # Logical pixels. The surface is larger than the card so that shadow and glow are never cut off.
@@ -46,10 +41,15 @@ TEXT_W = CARD_W - TEXT_LEFT - TEXT_RIGHT
 TOP_MARGIN = 12
 EDGE_DEPTH = 84
 EDGE_SHRINK = 2  # the glow is soft, so draw it small and stretch it
+EDGE_GAP = 4     # around each row of the glow, so that rows do not bleed into each other
+EDGE_ROW = EDGE_DEPTH + 2 * EDGE_GAP
+EDGE_SEEN = 0.004
 RING_SIZE = 120
 RING_SECONDS = 0.75
-# Seconds between frames, a little short so that a 60 Hz screen never skips one. 55 and 33 a second at 165 Hz.
-CARD_EVERY, EDGE_EVERY = 1 / 60 - 0.003, 1 / 30 - 0.004
+# Frames per second. Every frame costs power here and in the compositor, so draw no more than the eye can use:
+# entrances follow the screen up to MOVE_FPS, a voice and quick clicks look alive at VOICE_FPS, and what flows slowly needs less.
+MOVE_FPS, VOICE_FPS, EDGE_FPS, REST_FPS = 90, 30, 15, 12
+REST_AFTER = 8.0  # seconds without any change
 
 CSS = """
 window, .canvas { background: none; }
@@ -78,12 +78,13 @@ class Style:
     comet: float = 0.0         # light running round the card
     tint: tuple[float, float, float] = (1.0, 1.0, 1.0)
     tint_amount: float = 0.0
+    fps: int = 24
 
 
 STYLES = {
     UiState.LISTENING: Style("Listening", 0.30),
-    UiState.THINKING: Style("Thinking", 1.0, edge=0.55, comet=1.0, tint=(0.50, 0.42, 1.0), tint_amount=0.35),
-    UiState.ACTING: Style("Working · Esc twice to stop", 0.70, edge=1.0, comet=0.8),
+    UiState.THINKING: Style("Thinking", 1.0, edge=0.55, comet=1.0, tint=(0.50, 0.42, 1.0), tint_amount=0.35, fps=30),
+    UiState.ACTING: Style("Working · Esc twice to stop", 0.70, edge=1.0, comet=0.8, fps=30),
     UiState.CONFIRM: Style("Needs your OK", 0.12, edge=0.65, tint=(1.0, 0.66, 0.12), tint_amount=0.80),
     UiState.DONE: Style("Done", 0.10, tint=(0.14, 0.95, 0.62), tint_amount=0.75),
     UiState.ERROR: Style("Stopped", 0.08, tint=(1.0, 0.27, 0.24), tint_amount=0.80),
@@ -172,18 +173,31 @@ class Look:
         self.phase += dt * (0.12 if self.calm else 0.45 + 1.5 * self.energy + 1.3 * self.level)
 
     @property
+    def entering(self) -> bool:
+        """Something changes place or size, which only looks smooth at a high rate."""
+        return any(abs(s.speed) > slow or abs(s.target - s.value) > near
+                   for s, slow, near in ((self.open, 0.1, 0.004), (self.height, 10, 1)))
+
+    @property
+    def voiced(self) -> bool:
+        return max(self.level, self.level_to) > 0.03
+
+    @property
     def gone(self) -> bool:
         return not self.visible and self.open.value < 0.02 and self.edge < 0.01
 
 
-class Shader(Gtk.GLArea):
-    """Draws one fragment shader over its whole area. `feed` sets the uniforms that are its own."""
+# Width, height and, for the edge, where it starts; how visible it is; everything else. See shaders.py.
+Feed = tuple[tuple[float, float, float, float], float, tuple[float, ...]]
 
-    def __init__(self, look: Look, source: str, feed: Callable[[Shader], None]) -> None:
+
+class Shader(Gtk.GLArea):
+    """Draws one fragment shader over its whole area. `feed` gives its size and the inputs that are its own."""
+
+    def __init__(self, look: Look, source: str, feed: Callable[[], Feed]) -> None:
         super().__init__(has_depth_buffer=False, has_stencil_buffer=False, auto_render=False, can_target=False)
         self.look, self.source, self.feed = look, source, feed
-        self.program = 0
-        self.places: dict[str, int] = {}
+        self.program: gl.Program | None = None
         self.connect("realize", self._realize)
         self.connect("render", self._render)
 
@@ -192,87 +206,96 @@ class Shader(Gtk.GLArea):
         if error := self.get_error():
             print(f"popup: no OpenGL: {error.message}", file=sys.stderr)
             return
-        es = self.get_api() == Gdk.GLAPI.GLES
-        head = "#version 300 es\nprecision highp float;\n" if es else "#version 330 core\n"
-        program = GL.glCreateProgram()
-        for kind, src in ((GL.GL_VERTEX_SHADER, shaders.VERTEX), (GL.GL_FRAGMENT_SHADER, self.source)):
-            shader = GL.glCreateShader(kind)
-            GL.glShaderSource(shader, head + src)
-            GL.glCompileShader(shader)
-            if not GL.glGetShaderiv(shader, GL.GL_COMPILE_STATUS):
-                print(f"popup: shader: {GL.glGetShaderInfoLog(shader)!r}", file=sys.stderr)
-                return
-            GL.glAttachShader(program, shader)
-        GL.glLinkProgram(program)
-        self.places = {}
-        GL.glUseProgram(program)
-        GL.glBindVertexArray(GL.glGenVertexArrays(1))  # core profile wants one, even without vertex data
-        self.program = program
-
-    def set(self, name: str, *values: float) -> None:
-        if name not in self.places:
-            self.places[name] = GL.glGetUniformLocation(self.program, name)
-        (GL.glUniform1f, GL.glUniform2f, GL.glUniform3f, GL.glUniform4f)[len(values) - 1](self.places[name], *values)
+        try:
+            self.program = gl.Program(shaders.VERTEX, self.source, self.get_api() == Gdk.GLAPI.GLES, shaders.INPUTS)
+        except RuntimeError as e:
+            print(f"popup: {e}", file=sys.stderr)
 
     def _render(self, *_) -> bool:
-        if not self.program:
-            GL.glClearColor(0, 0, 0, 0)
-            GL.glClear(GL.GL_COLOR_BUFFER_BIT)
-            return True
-        k = self.look
-        GL.glDisable(GL.GL_BLEND)
-        GL.glUseProgram(self.program)
-        self.set("phase", k.phase)
-        self.set("level", k.level)
-        self.set("energy", k.energy)
-        self.set("tint", *k.tint)
-        self.set("tintAmount", k.tint_amount)
-        self.feed(self)
-        GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
+        if self.program:
+            k = self.look
+            size, show, own = self.feed()
+            self.program.draw([k.phase, k.level, k.energy, show, *k.tint, k.tint_amount, *size, *own])
+        else:
+            gl.clear()
         return True
 
 
+class Sharp(Gtk.Widget):
+    """Draws its shader with exactly the pixels of the screen. GTK alone rounds a scale of 1.33 up to 2."""
+
+    def __init__(self, shader: Shader) -> None:
+        super().__init__(can_target=False)
+        self.shader = shader
+        shader.set_parent(self)
+
+    def do_measure(self, *_):
+        return 0, 0, -1, -1
+
+    def do_size_allocate(self, w: int, h: int, _baseline: int) -> None:
+        surface = self.get_native().get_surface()
+        ratio = surface.get_scale() / surface.get_scale_factor()
+        iw, ih = max(1, round(w * ratio)), max(1, round(h * ratio))
+        self.shader.measure(Gtk.Orientation.HORIZONTAL, -1)
+        self.shader.allocate(iw, ih, -1, Gsk.Transform().scale(w / iw, h / ih))
+
+
 class Glow(Gtk.Widget):
-    """Light along the screen edges as four thin strips, so the middle of the screen costs nothing."""
+    """Light along the screen edges as four thin strips, so the middle of the screen costs nothing.
+
+    The strips are drawn in one go as rows of a single picture, because each picture costs a round
+    trip to the driver. The upright ones lie on their side in it.
+    """
 
     def __init__(self, look: Look) -> None:
         super().__init__(can_target=False)
         self.look = look
-        self.strips = [Shader(look, shaders.EDGE, lambda s, i=i: self._feed(s, i)) for i in range(4)]
+        self.rows = Shader(look, shaders.EDGE, self._feed)
         self.ring = Shader(look, shaders.RING, self._feed_ring)
         self.ring.set_visible(False)
         self.ring_x = self.ring_y = 0
-        self.rects: list[tuple[float, float, float, float]] = []
-        for child in (*self.strips, self.ring):
+        self.lit = False
+        for child in (self.rows, self.ring):
             child.set_parent(self)
 
     def do_measure(self, *_):
         return 0, 0, -1, -1
 
     def do_size_allocate(self, w: int, h: int, _baseline: int) -> None:
-        d = EDGE_DEPTH
-        self.rects = [(0, 0, w, d), (0, h - d, w, d), (0, d, d, h - 2 * d), (w - d, d, d, h - 2 * d)]
-        for strip, (x, y, sw, sh) in zip(self.strips, self.rects):
-            iw, ih = max(1, sw // EDGE_SHRINK), max(1, sh // EDGE_SHRINK)
-            strip.measure(Gtk.Orientation.HORIZONTAL, -1)
-            strip.allocate(iw, ih, -1, Gsk.Transform().translate(Graphene.Point().init(x, y)).scale(sw / iw, sh / ih))
+        longest, high = max(w, h), 4 * EDGE_ROW
+        iw, ih = max(1, longest // EDGE_SHRINK), high // EDGE_SHRINK
+        self.rows.measure(Gtk.Orientation.HORIZONTAL, -1)
+        self.rows.allocate(iw, ih, -1, Gsk.Transform().scale(longest / iw, high / ih))
         if self.ring.get_visible():
             self.ring.measure(Gtk.Orientation.HORIZONTAL, -1)
             corner = Graphene.Point().init(self.ring_x - RING_SIZE / 2, self.ring_y - RING_SIZE / 2)
             self.ring.allocate(RING_SIZE, RING_SIZE, -1, Gsk.Transform().translate(corner))
 
-    def _feed(self, s: Shader, i: int) -> None:
-        x, y, w, h = self.rects[i]
-        s.set("size", w, h)
-        s.set("origin", x, y)
-        s.set("screen", self.get_width(), self.get_height())
-        s.set("depth", EDGE_DEPTH)
-        s.set("show", self.look.edge)
+    def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
+        w, h, d = self.get_width(), self.get_height(), EDGE_DEPTH
+        if self.look.edge > EDGE_SEEN:
+            # Where the start of each row goes, whether it is turned to run downwards, and how long it is.
+            for i, (x, y, turned, long) in enumerate(((0, 0, False, w), (0, h - d, False, w),
+                                                      (d, d, True, h - 2 * d), (w, d, True, h - 2 * d))):
+                snapshot.save()
+                snapshot.translate(Graphene.Point().init(x, y))
+                if turned:
+                    snapshot.rotate(90)
+                snapshot.push_clip(Graphene.Rect().init(0, 0, long, d))
+                snapshot.translate(Graphene.Point().init(0, -(i * EDGE_ROW + EDGE_GAP)))
+                self.snapshot_child(self.rows, snapshot)
+                snapshot.pop()
+                snapshot.restore()
+        if self.ring.get_visible():
+            self.snapshot_child(self.ring, snapshot)
 
-    def _feed_ring(self, s: Shader) -> None:
-        s.set("size", RING_SIZE, RING_SIZE)
-        s.set("age", min(1.0, (time.monotonic() - self.look.ring_at) / RING_SECONDS))
-        s.set("show", 1.0)
+    def _feed(self) -> Feed:
+        w, h = self.get_width(), self.get_height()
+        return (max(w, h), 4 * EDGE_ROW, 0, 0), self.look.edge, (w, h, EDGE_DEPTH, EDGE_GAP)
+
+    def _feed_ring(self) -> Feed:
+        age = min(1.0, (time.monotonic() - self.look.ring_at) / RING_SECONDS)
+        return (RING_SIZE, RING_SIZE, 0, 0), 1.0, (age,)
 
     def click(self, x: int, y: int) -> None:
         self.ring_x, self.ring_y, self.look.ring_at = x, y, time.monotonic()
@@ -280,9 +303,13 @@ class Glow(Gtk.Widget):
         self.queue_allocate()
 
     def draw(self) -> None:
-        if self.look.edge > 0.004:
-            for strip in self.strips:
-                strip.queue_render()
+        if self.look.edge > EDGE_SEEN:
+            self.rows.queue_render()
+            self.queue_draw()  # GTK does not pass this on from a child that was left out of the last frame
+            self.lit = True
+        elif self.lit:
+            self.lit = False
+            self.queue_draw()  # leave nothing behind
 
     def draw_ring(self) -> None:
         if self.ring.get_visible():
@@ -298,9 +325,9 @@ class Popup(Gtk.Application):
         self.shown = Shown()
         self.look = Look()
         self.typing = False
-        self.ticking = 0
-        self.last_us = 0
-        self.last_card = self.last_edge = 0.0
+        self.ticking = 0   # while something moves: called for every frame of the screen
+        self.timer = 0     # at rest: called when the next frame is due
+        self.last = self.last_edge = self.changed_at = 0.0
         self.pending = b""
         self.keyboard = os.environ.get("HYPERDIVE_KEYBOARD") != "0"
         self.grab = True
@@ -352,7 +379,8 @@ class Popup(Gtk.Application):
         self.win.set_resizable(False)
         Layer.set_margin(self.win, Layer.Edge.TOP, TOP_MARGIN)
         self.canvas = Shader(self.look, shaders.CARD, self._feed_card)
-        self.canvas.set_size_request(CANVAS_W, CANVAS_H)
+        drawing = Sharp(self.canvas)
+        drawing.set_size_request(CANVAS_W, CANVAS_H)
 
         self.column = col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3,
                                     halign=Gtk.Align.START, valign=Gtk.Align.START)
@@ -381,7 +409,7 @@ class Popup(Gtk.Application):
             self.buttons.append(b)
         col.append(self.buttons)
 
-        stack = Gtk.Overlay(child=self.canvas)
+        stack = Gtk.Overlay(child=drawing)
         stack.add_overlay(col)
         self.win.set_child(stack)
         self.win.connect("map", lambda _w: self._reach())
@@ -396,11 +424,12 @@ class Popup(Gtk.Application):
         self.edge.present()
         self.win.present()
         self.canvas.queue_render()
-        for strip in self.glow.strips:
-            strip.queue_render()
+        self.look.edge = 2 * EDGE_SEEN
+        self.glow.draw()
 
         def done() -> bool:
             if not self.look.visible:
+                self.look.edge = 0.0
                 self.win.set_visible(False)
                 self.edge.set_visible(False)
             return False
@@ -408,7 +437,7 @@ class Popup(Gtk.Application):
 
     # what the shaders need
 
-    def _feed_card(self, s: Shader) -> None:
+    def _feed_card(self) -> Feed:
         k = self.look
         o = max(0.0, k.open.value)
         seed = ORB_R + 14.0                             # the card grows out of a drop this big
@@ -418,18 +447,14 @@ class Popup(Gtk.Application):
         cx = CANVAS_W / 2
         cy = CARD_TOP + CARD_MIN_H / 2 + (k.height.value - CARD_MIN_H) / 2 * min(1.0, wide * 1.3) - 26 * (1 - min(1.0, o))
         orb_x = cx - half_w + seed + (CARD_MIN_H / 2 - seed + 4) * wide
-        s.set("size", CANVAS_W, CANVAS_H)
-        s.set("card", cx, cy, half_w, half_h)
-        s.set("corner", min(half_h, half_w, CORNER + (seed - CORNER) * (1 - min(1.0, wide))))
-        s.set("orb", orb_x, cy, ORB_R * min(1.0, 0.72 + 0.28 * o))
-        s.set("comet", k.comet)
-        s.set("glass", self.glass)
-        s.set("px", 0.75 / max(1.0, self.win.get_surface().get_scale()))
-        s.set("show", min(1.0, o / 0.12))
+        corner = min(half_h, half_w, CORNER + (seed - CORNER) * (1 - min(1.0, wide)))
         if self.trace and self.asked_us:
             print(f"trace drawn {GLib.get_monotonic_time() - self.asked_us} us after the message", file=sys.stderr, flush=True)
             GLib.timeout_add(120, self._report, self.win.get_frame_clock().get_current_timings(), self.asked_us)
             self.asked_us = 0
+        return (CANVAS_W, CANVAS_H, 0, 0), min(1.0, o / 0.12), (
+            cx, cy, half_w, half_h, orb_x, cy, ORB_R * min(1.0, 0.72 + 0.28 * o), corner,
+            k.comet, self.glass, 0.75 / max(1.0, self.win.get_surface().get_scale()))
 
     # input
 
@@ -485,12 +510,17 @@ class Popup(Gtk.Application):
 
     def apply(self, m: UiUpdate) -> None:
         if m.level is not None:
+            silent = not self.look.voiced
             self.look.level_to = min(1.0, max(0.0, m.level))
+            if silent and self.look.voiced:
+                self._hurry()
         if m.ring is not None and self.look.visible:
             corner = self._monitor_corner()
             self.glow.click(m.ring.x - corner[0], m.ring.y - corner[1])
+            self._hurry()
         if m.state is None and m.text is None and m.sub is None and m.label is None:
             return
+        self.changed_at = time.monotonic()
         if m.hint is not None:
             self.entry.set_placeholder_text(m.hint)
         changed = self.shown.apply(m)
@@ -510,6 +540,7 @@ class Popup(Gtk.Application):
         if changed:
             self._take_keyboard()
             self._show()
+        self._hurry()  # the card may have to grow
 
     def _refresh(self, changed: bool) -> None:
         now = self.shown
@@ -604,9 +635,9 @@ class Popup(Gtk.Application):
         self.win.present()
         self._reach()
         self.canvas.queue_render()
-        if not self.ticking:
-            self.last_us = 0
-            self.ticking = self.win.add_tick_callback(self._tick)
+        if not self.ticking and not self.timer:
+            self.last = 0.0
+        self._keep_going()
 
     def _hide(self) -> None:
         k = self.look
@@ -616,34 +647,71 @@ class Popup(Gtk.Application):
             k.open.jump(0.0)
         Layer.set_keyboard_mode(self.win, Layer.KeyboardMode.NONE)
         self._reach()
+        self._hurry()
+
+    def _hurry(self) -> None:
+        """Do not let a change wait for the slow beat it was resting at."""
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+            self._keep_going()
 
     def _text_opacity(self) -> float:
         return min(1.0, max(0.0, (self.look.open.value - 0.86) / 0.13))
 
-    def _tick(self, _w: Gtk.Widget, clock: Gdk.FrameClock) -> bool:
-        now_us = clock.get_frame_time()
-        dt = min((now_us - self.last_us) / 1e6, 0.05) if self.last_us else 0.0
-        self.last_us = now_us
+    def _keep_going(self) -> None:
+        """Arrange the next frame, by the screen's own rhythm or by a timer."""
         k = self.look
-        k.tick(dt)
+        if k.entering:
+            if self.timer:
+                GLib.source_remove(self.timer)
+                self.timer = 0
+            if not self.ticking:
+                self.ticking = self.win.add_tick_callback(self._tick)
+            return
+        if self.ticking:
+            self.win.remove_tick_callback(self.ticking)
+            self.ticking = 0
+        if not self.timer:
+            self.timer = GLib.timeout_add(round(1000 / self._fps()), self._timed)
+
+    def _fps(self) -> int:
+        k = self.look
+        if k.voiced or self.glow.ring.get_visible() or not k.visible:
+            return VOICE_FPS
+        return REST_FPS if time.monotonic() - self.changed_at > REST_AFTER and not k.style.comet else k.style.fps
+
+    def _tick(self, _w: Gtk.Widget, clock: Gdk.FrameClock) -> bool:
+        now = clock.get_frame_time() / 1e6
+        if now - self.last > 1 / MOVE_FPS - 0.002:
+            self._advance(now)
+        return GLib.SOURCE_CONTINUE
+
+    def _timed(self) -> bool:
+        self.timer = 0
+        self._advance(time.monotonic())
+        return GLib.SOURCE_REMOVE
+
+    def _advance(self, now: float) -> None:
+        k = self.look
+        k.tick(min(max(now - self.last, 0.0), 0.1) if self.last else 0.0)
+        self.last = now
         if k.gone:
             self.win.set_visible(False)
             self.edge.set_visible(False)
             self.glow.ring.set_visible(False)
-            self.ticking = 0
-            return GLib.SOURCE_REMOVE  # nothing is drawn while hidden
-        now = now_us / 1e6
-        self.column.set_opacity(self._text_opacity())
-        # Entrances run at the full refresh rate; the resting liquid does not need it.
-        moving = abs(k.open.speed) > 0.05 or abs(k.height.speed) > 2
-        if moving or now - self.last_card > CARD_EVERY:
-            self.last_card = now
-            self.canvas.queue_render()
+            if self.ticking:
+                self.win.remove_tick_callback(self.ticking)
+                self.ticking = 0
+            return  # nothing is drawn while hidden
+        if (opacity := self._text_opacity()) != self.column.get_opacity():
+            self.column.set_opacity(opacity)
+        self.canvas.queue_render()
         self.glow.draw_ring()
-        if now - self.last_edge > EDGE_EVERY:
+        if now - self.last_edge > 1 / EDGE_FPS - 0.004 or not k.visible:
             self.last_edge = now
             self.glow.draw()
-        return GLib.SOURCE_CONTINUE
+        self._keep_going()
 
     def _report(self, t: Gdk.FrameTimings, asked: int) -> bool:
         print(f"trace presented {t.get_presentation_time() - asked} us after the message", file=sys.stderr, flush=True)
