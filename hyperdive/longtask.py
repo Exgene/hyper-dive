@@ -20,6 +20,7 @@ from .types import ChatMessage, Judge, Planner, ProviderError, Searcher
 IS_LONG = ("Is this a task of many steps over several minutes, such as playing a game, doing a series of tests or levels, "
            "or working through many items?",
            "Would someone new to it first have to find out how it works, and perhaps try several times, to do it well?")
+COPY = 0.15   # from here on a site is taken for an imitation: real ones got at most 0.05, copies at least 0.24
 PROVEN = 0.5  # how sure the judge must be of a result before it is told
 LONG = 0.6
 GO_ON = "Does the user ask to continue or resume the earlier task that was interrupted, rather than ask for something new?"
@@ -79,6 +80,10 @@ class Progress:
 
 
 Go = Callable[[Part, str, str, float], Awaitable[Try]]  # its goal in full, notes on how it works, and seconds it may take
+
+
+def host_of(address: str) -> str:
+    return address.split("//")[-1].split("/")[0].split("?")[0].split("@")[-1].lower().removeprefix("www.")
 
 
 async def is_long(judge: Judge, goal: str) -> bool:
@@ -176,10 +181,32 @@ class LongTask:
         return "\n".join(lines.values())[:9000]
 
     async def _plan(self, facts: str) -> list[Part]:
+        steps = await self._parts(facts)
+        copies = await self._copies(steps)
+        if copies:  # searches find many imitations of a well-known site
+            steps = await self._parts(f"{facts}\n\nThese are imitations or other sites, not the one the request means; never use them: {', '.join(sorted(copies))}")
+            copies = await self._copies(steps)
+        return [p.model_copy(update={"address": ""}) if host_of(p.address) in copies else p for p in steps]
+
+    async def _copies(self, steps: list[Part]) -> set[str]:
+        """Hosts that are not the site that the request names."""
+        hosts = sorted({host_of(p.address) for p in steps if p.address})
+        if not hosts:
+            return set()
+        try:
+            async with asyncio.timeout(4):
+                sure = await self.judge.judge(f"The user's request: “{clean(self.goal, 500)}”", [
+                    f"Is “{clean(h, 100)}” an imitation or a different site, rather than the original, official site that the request means?" for h in hosts])
+        except Exception:  # an address nobody could check is looked up by hand instead
+            return set(hosts)
+        return {h for h, copy in zip(hosts, sure) if copy >= COPY}
+
+    async def _parts(self, facts: str) -> list[Part]:
         plan = await self._ask(Plan, 'You plan a long task that an assistant then does on the user\'s desktop. It sees the screen, clicks and types. '
                                'Split it into parts, in order. A part is one whole thing with a result of its own, such as one game played to its end or one form sent: '
                                'never make parts of opening, reading, starting or finishing it. If the request names one thing, make exactly one part. '
-                               'Include every part that the request covers. {"steps": [{"title": "short", "goal": "one instruction", "address": "the exact web address of that part, or empty", '
+                               'Include every part that the request covers: if it asks for all of something, go through every single one that exists, also those that WEB leaves out. '
+                               'A name in the request means the original, official site of that name; WEB also lists imitations, which are only good for the rules. {"steps": [{"title": "short", "goal": "one instruction", "address": "the exact web address of that part, or empty", '
                                '"fast": true if it is a game, test or drill on one page that needs quick reactions, short-term memory or many repeats, '
                                '"how": "the rules, and what to do again and again, precisely", "done_when": "what the screen shows at the end"}]}. '
                                'Never add accounts, sign-ups, purchases, downloads or sharing unless the request asks for them.',
@@ -197,7 +224,7 @@ class LongTask:
         log = "\n".join(clean(line, 220) for line in tried.log[-40:])
         try:
             return await self._ask(Lesson, 'An assistant tried one part of a task on a desktop. Judge how it went, from the log and the screen only. '
-                                   '{"finished": true if this part reached its end, "result": "the score or result that SCREEN shows, a few words, or empty", '
+                                   '{"finished": true if this part reached its end, "result": "the best score, level or result that the page itself showed, in LOG or SCREEN, with what it counts, a few words, or empty. A program can misread the page, so trust what the page said over what a program ended with", '
                                    '"again": true if another try would clearly do better, "lesson": "what to do differently next time, concretely: '
                                    'which control, which command, what order; empty if nothing"}. '
                                    f'Write result in {self.language}.',

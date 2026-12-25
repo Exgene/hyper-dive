@@ -102,6 +102,7 @@ async def play(goal: str, page: str = "", tries: int = 1) -> None:
 
 def case(name: str) -> Callable[[], object]:
     words = name.replace("-", " ").replace("reactiontime", "reaction time")
+    words = "visual memory" if words == "memory" else words
     return lambda: play(f"figure out the {words} test on human benchmark and do as well as you can", f"https://{SITE}/tests/{name}",
                         int(os.environ.get("TRIES", 1)))
 
