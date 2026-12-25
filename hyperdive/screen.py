@@ -389,6 +389,11 @@ def _still(text: str) -> str:
     return re.sub(r"\d+", "0", text)
 
 
+def _bare(name: str) -> str:
+    """A name without a note that comes and goes, as in "Ad blocker (12)" or "Ad blocker (!)"."""
+    return re.sub(r" *\((\d+|\W)\)", "", name)
+
+
 def _things(screen: Screen) -> list[object]:
     return list(screen.nodes) or [(e.role, _still(e.name)) for e in screen.elements if not e.offscreen] \
         + [_still(w.text) for w in screen.words]
@@ -416,7 +421,7 @@ def changes(before: Screen, after: Screen, focus: bool = True) -> str:
     kept = [(old[k], e) for k, e in new.items() if k in old]
     counted: list[str] = []
     for a, b in kept:
-        if a.name != b.name and _still(a.name) == _still(b.name):
+        if a.name != b.name and _still(_bare(a.name)) == _still(_bare(b.name)):
             # A counter on the browser's own buttons (blocked ads) is not about what was done.
             if not _ticked(a.name, b.name, passed) and (not after.pages or any(p.holds((b.x, b.y)) for p in after.pages)):
                 counted.append(f"“{a.name}” became “{b.name}”")
@@ -697,7 +702,7 @@ class Tree:
             return f"it is now called “{now}”"
         names = self._ask([_text(n) if self.roles.get(n) == PARAGRAPH else _name(n) for n, _ in element.beside])
         for (_, old), new in zip(element.beside, names):
-            if _still(clean(new or "")) != _still(old[:80]):
+            if CLOCK.sub("", clean(new or "")) != CLOCK.sub("", clean(old)):  # "Invoice 1" is not "Invoice 2"
                 return f"beside it is now “{clean(new or 'nothing')}”, not “{old}”"
         return ""
 
