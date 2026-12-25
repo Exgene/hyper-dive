@@ -194,7 +194,7 @@ def test_most_relevant_first():
 
 
 def test_one_player_under_two_names_is_listed_once():
-    bus = Bus(**{"vlc.instance1": Player(state("vlc.instance1", owner=":1")), "vlc": Player(state("vlc", owner=":1"))})
+    bus = Bus(**{"vlc.instance1": Player(state("vlc.instance1", process=9)), "vlc": Player(state("vlc", process=9))})
     assert [p.player for p in bus.media().players()] == ["vlc"]
 
 

@@ -98,6 +98,7 @@ class Reading:
     can_next: bool = True
     can_previous: bool = True
     can_seek: bool = True
+    process: int = 0
 
     @property
     def loading(self) -> bool:
@@ -294,7 +295,8 @@ class Media:
                 del self.anchors[gone]
             self.seen.update((r.name, (r, self.now())) for r in found)
             # VLC is on the bus twice, under a short and a long name.
-            found = list({r.owner: r for r in sorted(found, key=lambda r: -len(r.name))}.values())
+            found = list({(r.process or r.owner, r.name.split(".")[0]): r
+                          for r in sorted(found, key=lambda r: -len(r.name))}.values())
             rank = {"playing": 0, "paused": 1, "stopped": 2}
             return sorted(found, key=lambda r: (rank[r.status], not r.title, -self.recent.get(r.owner, 0)))
 
@@ -572,6 +574,7 @@ class Reply:
 class AppName:
     app: str
     aliases: str
+    process: int = 0
 
 
 class Session:
@@ -709,11 +712,13 @@ class BusLink:
         self.owners = self.session.current()  # after the answers, so that they belong together
         known = [(n, self.owners.get(n, ""), s.body) for n, s in zip(names, states)]
         new = [(n, owner) for n, owner, state in known if owner and state is not None and owner not in self.session.apps]
-        roots = self.ask([Ask(PREFIX + n, PATH, PROPERTIES, "GetAll", GLib.Variant("(s)", (ROOT,))) for n, _ in new],
-                         timeout)
-        for (name, owner), root in zip(new, roots):
-            if root.body is not None:
-                self.session.apps[owner] = app_name(name, root.body)
+        about = self.ask([q for n, owner in new for q in (
+            Ask(PREFIX + n, PATH, PROPERTIES, "GetAll", GLib.Variant("(s)", (ROOT,))),
+            Ask(DBUS, "/org/freedesktop/DBus", DBUS, "GetConnectionUnixProcessID", GLib.Variant("(s)", (owner,))))],
+            timeout)
+        for i, (name, owner) in enumerate(new):
+            if (root := about[2 * i].body) is not None:
+                self.session.apps[owner] = replace(app_name(name, root), process=about[2 * i + 1].body or 0)
         return [reading(n, owner, self.session.apps.get(owner) or app_name(n, {}), state)
                 if owner and state is not None else None for n, owner, state in known]
 
@@ -819,7 +824,7 @@ def reading(name: str, owner: str, app: AppName, state: dict[str, Any]) -> Readi
         return state.get(what) is not False and state.get("CanControl") is not False
 
     return Reading(
-        name=name, owner=owner, app=app.app, aliases=app.aliases,
+        name=name, owner=owner, app=app.app, aliases=app.aliases, process=app.process,
         status=status if status in ("playing", "paused") else "stopped",
         title=title, artist=clean(", ".join(a for a in artists if isinstance(a, str) and a)),
         album=clean(about.get("xesam:album")), track=track,
