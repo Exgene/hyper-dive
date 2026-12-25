@@ -20,6 +20,7 @@ from .types import ChatMessage, Judge, Planner, ProviderError, Searcher
 IS_LONG = ("Is this a task of many steps over several minutes, such as playing a game, doing a series of tests or levels, "
            "or working through many items?",
            "Would someone new to it first have to find out how it works, and perhaps try several times, to do it well?")
+PROVEN = 0.5  # how sure the judge must be of a result before it is told
 LONG = 0.6
 GO_ON = "Does the user ask to continue or resume the earlier task that was interrupted, rather than ask for something new?"
 FOREIGN = 0.6  # a part that has nothing to do with the request, perhaps because a page asked for it
@@ -124,7 +125,7 @@ class LongTask:
                 self.show(f"Part {number} of {len(self.parts)}{again}", part.part.title)
                 tried = await self.go(part.part, self._goal(part.part), part.notes(), min(self.PART_SECONDS, left))
                 part.tries += 1
-                self._learn(part, tried, await self._review(part, tried))
+                self._learn(part, tried, await self._proven(tried, await self._review(part, tried)))
         return self.report()
 
     def _goal(self, part: Part) -> str:
@@ -204,6 +205,21 @@ class LongTask:
                                    f"ENDED WITH: {clean(tried.result, 400)}\n\nSCREEN\n{tried.screen[:3500]}")
         except (ProviderError, TimeoutError):
             return Lesson(finished=not tried.result.startswith(("stopped", "I ")))
+
+    async def _proven(self, tried: Try, found: Lesson) -> Lesson:
+        """What the user is told must follow from what was seen. Being cut off is not the same as losing, for example."""
+        if not found.result:
+            return found
+        log = "\n".join(clean(line, 220) for line in tried.log[-30:])
+        try:
+            sure = (await self.judge.judge(f"LOG\n{log}\nENDED WITH: {clean(tried.result, 400)}\nSCREEN AT THE END\n{tried.screen[:1800]}\n\nSTATEMENT: {found.result}",
+                                           ["Do the log and the screen show that every part of the statement is true?"]))[0]
+        except Exception:  # nobody can tell, so nothing is claimed
+            sure = 0.0
+        if sure >= PROVEN:
+            return found
+        plain = "" if tried.result.startswith(("stopped", "I ")) else clean(tried.result, 160)
+        return found.model_copy(update={"result": plain})
 
     def _learn(self, part: Progress, tried: Try, found: Lesson) -> None:
         """A result with a number that was never on the screen is made up, so it is not told."""

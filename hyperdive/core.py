@@ -289,7 +289,7 @@ class Core:
                 self.ai.thinker, self.ai.judge, self.hands, self._confirm, lambda label: self._emit("act", label), part.title)
             result = await player.play(goal, notes, seconds)
             now = await asyncio.to_thread(observe)
-            return Try(result, [line for r in player.rounds[-2:] for line in (*r.log[-15:], f"program ended {r.ended}")],
+            return Try(result, [line for r in player.rounds[-2:] for line in (*r.log[-15:], *r.story[-12:], f"program ended {r.ended}")],
                        "" if now.blocked else now.text(), player.shown)
         agent = self._agent(notes or "(nothing is known yet)", steps=80)
         try:
