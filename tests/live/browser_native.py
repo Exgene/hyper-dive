@@ -59,8 +59,7 @@ def main() -> None:
     except RuntimeError as e:
         error = str(e)
     took = time.monotonic() - began
-    print("  buttons in tabs:", [(t.title, web._reader()._run(lambda: web._reader().tree._ask([web._name(n) for n in web._reader()._matches(t.node, 43)]))) for t in web.tabs()])
-    check("close a tab never looked at", sorted(t.title for t in tabs()) == ["Garden Wiki", "Tulip Shop"], time.monotonic() - took, error)
+    check("close a tab never looked at", sorted(t.title for t in tabs()) == ["Garden Wiki", "Tulip Shop"] and "Wiki" in front(), time.monotonic() - took, error)
     browse(site.root + "leave"); until(lambda: any(t.title == "Unsaved" for t in tabs())); time.sleep(1)
     hypr.focus(next(w.address for w in browsers() if "Unsaved" in w.title)); time.sleep(.3)
     e = next(e for e in kit.observe().elements if e.name == "edit"); kit.hands().click(e.x, e.y); time.sleep(.3)

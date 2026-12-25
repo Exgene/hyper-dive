@@ -298,17 +298,29 @@ def switch(tab: Tab, seconds: float = 2.0) -> Window:
 
 
 def close(tab: Tab, seconds: float = 2.0) -> None:
-    """Close exactly this tab with its own button, without selecting it."""
+    """Close exactly this tab with its own button. The tab that was selected stays selected."""
     # A window on a hidden workspace draws nothing, and the tab stays listed until it has faded out.
     bring_to_front(tab.window)
+    front = None if tab.selected else next((t for t in tabs(only=tab.window.address) if t.selected), None)
+    if _closed(tab, 0.5 if front else seconds):
+        return
+    if front:  # a tab that was never shown may have a button that does not work yet
+        switch(tab)
+        if _closed(tab, seconds):
+            switch(front)
+            return
+    raise RuntimeError(f"the tab {tab.title!r} is still open; the page may be asking whether to leave")
+
+
+def _closed(tab: Tab, seconds: float) -> bool:
     if not _reader().press(tab, close=True):
         raise RuntimeError(f"the tab {tab.title!r} has no close button")
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if not _same(tab, tabs(only=tab.window.address)):
-            return
+            return True
         time.sleep(0.05)
-    raise RuntimeError(f"the tab {tab.title!r} is still open; the page may be asking whether to leave")
+    return False
 
 
 # --- Reading -------------------------------------------------------------------------------------
