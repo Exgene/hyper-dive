@@ -1,0 +1,299 @@
+"""The user's own web browser: open an address, search the web, and find tabs in any window.
+
+Addresses go to the browser on its command line, as when a link is clicked in another app, so nothing
+has to be typed into an address bar. Blocking; from asyncio use asyncio.to_thread.
+"""
+from __future__ import annotations
+
+import functools
+import ipaddress
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from typing import Any
+from urllib.parse import urlsplit
+
+from . import apps, hypr
+from .apps import App, bring_to_front
+from .screen import ACCESSIBLE, COLLECTION, Call, Node, Tree, _name, _state, clean, is_blocked
+from .types import Window
+
+
+class NotAllowed(ValueError):
+    """An address that must not be opened, whoever asked for it."""
+
+
+# --- Addresses -----------------------------------------------------------------------------------
+
+LETTER = r"\w\u0900-\u0dff"  # \w misses the vowel signs of Indic scripts
+HOST = re.compile(rf"(?!-)[{LETTER}-]{{1,63}}(?<!-)(\.(?!-)[{LETTER}-]{{1,63}}(?<!-))*\.?")
+
+LOCAL_SCHEMES = {"javascript", "vbscript", "data", "file", "blob", "filesystem", "about", "view-source", "chrome"}
+
+
+def address(text: str) -> str | None:
+    """A full http(s) address if the text is one, or None if it is words to search for."""
+    text = text.strip()
+    if not text or not text.isprintable():
+        raise NotAllowed("empty, or contains hidden characters")
+    if " " in text:
+        return None
+    scheme = _scheme(text)
+    if scheme not in {None, "http", "https"}:
+        if "://" in text or scheme in LOCAL_SCHEMES:
+            raise NotAllowed(f"only web addresses can be opened, not {scheme}:")
+        return None  # "define:monsoon"
+    full = text if scheme else f"//{text}"
+    try:
+        parts = urlsplit(full)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return None
+    if parts.username is not None or "\\" in text:
+        # "https://bank.com@evil.in" opens evil.in; an "@" without a scheme is just an email address.
+        if scheme:
+            raise NotAllowed("the address hides where it leads")
+        return None
+    local = host == "localhost" or host.endswith(".localhost") or _is_ip(host)
+    if not local and not HOST.fullmatch(host):
+        return None
+    if not scheme and not local and not re.search(rf"\.[^\W\d_][{LETTER}-]+\.?$", host):  # "3.5" and "hello" are words
+        return None
+    return full if scheme else f"{'http' if local or port else 'https'}:{full}"
+
+
+def _scheme(text: str) -> str | None:
+    """The part before a colon, unless that is a host with its port."""
+    found = re.match(r"([a-z][a-z0-9+.-]*):(?!\d+(/|\?|#|$))", text, re.IGNORECASE)
+    return found[1].lower() if found else None
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        return bool(ipaddress.ip_address(host))
+    except ValueError:
+        return False
+
+
+# --- Opening -------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Page:
+    """What a browser window shows now."""
+    window: Window
+    title: str
+    address: str = ""   # "" if the browser does not tell
+    node: Node | None = None
+    loading: bool = False
+
+    @property
+    def failed(self) -> bool:
+        return self.address.startswith(("chrome-error:", "about:neterror", "about:certerror"))
+
+
+@functools.lru_cache(maxsize=256)
+def _browser_of(window_class: str, first: str, pid: int) -> App | None:
+    window = hypr.Client("", window_class, "", pid, 0, 0, 0, 0, first_app=first)
+    return next((a for a in apps.installed() if a.links and apps.window_of(a, [window])), None)
+
+
+def browser_of(window: Window) -> App | None:
+    """The installed browser this window belongs to, if it is one."""
+    return _browser_of(window.app, getattr(window, "first_app", ""), window.pid)
+
+
+def browser(windows: list[Window]) -> App:
+    """The one in front, otherwise the user's default, otherwise one that is open or installed."""
+    front = next((w for w in windows if w.active), None)
+    found = (front and browser_of(front)) or apps.default_for("x-scheme-handler/https") \
+        or next(filter(None, map(browser_of, windows)), None) or next((a for a in apps.installed() if a.links), None)
+    if not found:
+        raise RuntimeError("no web browser is installed")
+    return found
+
+
+def _arguments(app: App, url: str | None, words: str) -> tuple[str, ...]:
+    if url:
+        return (url,)
+    program = app.program
+    if program and apps.is_chromium(program):
+        return (f"? {words}",)  # the search engine chosen in the browser
+    if program and (program.parent / "application.ini").exists():  # the Firefox family
+        return ("--search", words)
+    raise RuntimeError(f"{app.name} takes no searches from outside; open a search page by its address instead")
+
+
+COLD_SECONDS, ARRIVE_SECONDS, BLIND_SECONDS = 20.0, 10.0, 3.0
+
+
+def go(text: str) -> Page:
+    """Open an address, or search the web for anything else, in a new tab.
+
+    Returns what is then in front, once the page is there. Raises RuntimeError if it could not be reached.
+    """
+    url = address(text)
+    windows = hypr.windows()
+    app = browser(windows)
+    before = {p.window.address: p for p in pages(windows, app)}
+    process = apps.start(apps.start_command(app, _arguments(app, url, text.strip())))
+    began = time.monotonic()
+    limit = ARRIVE_SECONDS if before else COLD_SECONDS
+    shown: Page | None = None
+    while (waited := time.monotonic() - began) < limit:
+        time.sleep(0.05)
+        now = pages(hypr.windows(), app)
+        shown = next((p for p in now if _is_new(p, before.get(p.window.address))), shown)
+        if shown and (shown.address or not shown.node and waited > BLIND_SECONDS):
+            break
+        if process.poll() and not shown:
+            raise RuntimeError(f"{app.name} did not open it (it ended with code {process.returncode})")
+    if not shown:
+        raise RuntimeError(f"{app.name} was asked to open it, but shows no new page")
+    window = bring_to_front(shown.window)
+    if shown.failed:
+        raise RuntimeError(f"the page could not be reached: {shown.title}")
+    return replace(shown, window=window, title=clean(shown.title or window.title))
+
+
+def _is_new(page: Page, before: Page | None) -> bool:
+    if before is None:
+        return True
+    return page.node != before.node if page.node and before.node else page.title != before.title
+
+
+def pages(windows: list[Window], app: App | None = None) -> list[Page]:
+    """What each browser window shows, most recent window first; only one browser's if `app` is given."""
+    mine = [w for w in windows if not is_blocked(w) and (found := browser_of(w))
+            and (not app or found == app or found.program == app.program)]  # one browser may have two entries
+    return _reader().pages(mine, windows) if mine else []
+
+
+# --- Tabs ----------------------------------------------------------------------------------------
+
+PAGE_TAB, BUTTON, WEB_PAGE = 37, 43, 95  # AT-SPI roles
+BUSY, SELECTED, SHOWN = 1 << 3, 1 << 23, 1 << 25
+MAX_TABS = 60
+
+
+@dataclass(frozen=True)
+class Tab:
+    window: Window
+    title: str
+    selected: bool
+    node: Node
+
+
+class _TabReader(Tree):
+    """Tabs are read from the browser's own controls, also in windows that are not in front."""
+
+    def _with_bus(self, work: Callable[[], Any]) -> Any:
+        from gi.repository import GLib
+        with self.lock:
+            self.deadline = time.monotonic() + 0.4
+            self.context = self.context or GLib.MainContext.new()
+            self.context.push_thread_default()
+            try:
+                if self.bus is None or self.bus.is_closed():
+                    self._connect()
+                return work()
+            except GLib.Error as e:
+                raise RuntimeError(f"accessibility does not answer: {e.message}") from e
+            finally:
+                self.context.pop_thread_default()
+
+    def tabs(self, windows: list[Window], every: list[Window]) -> list[Tab]:
+        return self._with_bus(lambda: [t for w in windows for t in self._tabs(w, _alone(w, every))])
+
+    def pages(self, windows: list[Window], every: list[Window]) -> list[Page]:
+        return self._with_bus(lambda: [self._page(w, _alone(w, every)) for w in windows])
+
+    def _page(self, window: Window, alone: bool) -> Page:
+        frame = self._frame(window, alone)
+        node = next(iter(self._matches(frame[0], WEB_PAGE, SHOWN)), None) if frame else None
+        if not node:
+            return Page(window, window.title)
+        name, state, about = self._ask([_name(node), _state(node), Call(node, "org.a11y.atspi.Document", "GetAttributes")])
+        about = about or {}
+        return Page(window, name or "", about.get("URI") or about.get("DocURL") or "", node, bool(state and state[0] & BUSY))
+
+    def _tabs(self, window: Window, alone: bool) -> list[Tab]:
+        frame = self._frame(window, alone)
+        if not frame:
+            return []
+        nodes = self._matches(frame[0], PAGE_TAB)
+        facts = self._ask([q for n in nodes for q in (_name(n), _state(n), Call(n, ACCESSIBLE, "GetAttributes"))])
+        found = [(n, *facts[3 * i:3 * i + 3]) for i, n in enumerate(nodes)]
+        # Pages can contain tabs of their own. Only those carry an HTML tag.
+        return [Tab(window, clean(name), bool(state and state[0] & SELECTED), n)
+                for n, name, state, about in found if name and "tag" not in (about or {})]
+
+    def _matches(self, top: Node, role: int, state: int = 0) -> list[Node]:
+        from gi.repository import GLib
+        roles = [0] * 5
+        roles[role // 32] = -(1 << 31) if role % 32 == 31 else 1 << role % 32  # a signed number
+        ALL, ANY, IN_ORDER = 1, 2, 1
+        rule = ([state, 0], ALL, {}, ALL, roles, ANY, [], ALL, False)
+        found = self._ask([Call(top, COLLECTION, "GetMatches", GLib.Variant(
+            "((aiia{ss}iaiiasib)uib)", (rule, IN_ORDER, MAX_TABS, True)))])[0]
+        return [Node(*n) for n in found or []]
+
+    def press(self, tab: Tab, close: bool = False) -> bool:
+        """The tab's own action, or that of its close button: the last one in it, after "mute"."""
+        from gi.repository import GLib
+
+        def work() -> bool:
+            found = self._matches(tab.node, BUTTON) if close else [tab.node]
+            return bool(found and self._ask([Call(
+                found[-1], "org.a11y.atspi.Action", "DoAction", GLib.Variant("(i)", (0,)))])[0])
+        return self._with_bus(work)
+
+
+def _alone(window: Window, among: list[Window]) -> bool:
+    return sum(w.pid == window.pid for w in among) == 1
+
+
+@functools.cache
+def _reader() -> _TabReader:
+    return _TabReader()
+
+
+def tabs(windows: list[Window] | None = None, only: str = "") -> list[Tab]:
+    """Every tab of every browser window that lists its controls, most recent window first.
+    `only` is the address of one window."""
+    windows = hypr.windows() if windows is None else windows
+    mine = [w for w in windows if not is_blocked(w) and only in ("", w.address) and browser_of(w)]
+    return _reader().tabs(mine, windows) if mine else []
+
+
+def _same(tab: Tab, among: list[Tab]) -> Tab | None:
+    return next((t for t in among if t.node == tab.node), None)
+
+
+def switch(tab: Tab, seconds: float = 2.0) -> Window:
+    """Select it and bring its window to the front."""
+    window = bring_to_front(tab.window)
+    end = time.monotonic() + seconds
+    pressed = False
+    while time.monotonic() < end:
+        now = _same(tab, tabs(only=window.address))
+        if now and now.selected:
+            return next(w for w in hypr.windows() if w.address == window.address)
+        if not pressed:
+            pressed = _reader().press(tab)
+        time.sleep(0.05)
+    raise RuntimeError(f"could not switch to the tab {tab.title!r}")
+
+
+def close(tab: Tab, seconds: float = 2.0) -> None:
+    """Close exactly this tab with its own button, without selecting it."""
+    # A window on a hidden workspace draws nothing, and the tab stays listed until it has faded out.
+    bring_to_front(tab.window)
+    if not _reader().press(tab, close=True):
+        raise RuntimeError(f"the tab {tab.title!r} has no close button")
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if not _same(tab, tabs(only=tab.window.address)):
+            return
+        time.sleep(0.05)
+    raise RuntimeError(f"the tab {tab.title!r} is still open; the page may be asking whether to leave")
