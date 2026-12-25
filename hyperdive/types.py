@@ -40,8 +40,9 @@ class Judge(Protocol):
 
 
 class Transcriber(Protocol):
-    def listen(self, audio: AsyncIterator[bytes], language: str) -> AsyncIterator[Transcript]:
-        """One utterance of 16 kHz mono PCM16. Ends after the first final transcript."""
+    def listen(self, audio: AsyncIterator[bytes], language: str, pause_ms: int) -> AsyncIterator[Transcript]:
+        """One turn of 16 kHz mono PCM16. Ends after the first final transcript, which comes
+        once the user has been silent for pause_ms."""
         ...
     async def warm(self) -> None: ...
     async def aclose(self) -> None: ...
@@ -103,7 +104,8 @@ class Point(BaseModel):
 
 
 class UiUpdate(BaseModel):
-    """App to popup, one JSON object per line. Fields left as None do not change."""
+    """Core to any UI. Fields left as None do not change, except that a new state clears
+    text, sub and label unless they are given."""
     model_config = ConfigDict(extra="forbid")
     state: UiState | None = None
     text: str | None = None
@@ -111,10 +113,12 @@ class UiUpdate(BaseModel):
     label: str | None = None
     level: float | None = None
     ring: Point | None = None
+    hint: str | None = None   # shown where the request will appear
+    grab: bool | None = None  # False: listen without taking the keyboard from the app in use
 
 
 class UiEvent(BaseModel):
-    """Popup to app, one JSON object per line."""
+    """Any UI to the core. `attach` subscribes to updates; `toggle` opens or stops."""
     model_config = ConfigDict(extra="forbid")
-    event: Literal["submit", "typing", "allow", "refuse", "dismiss"]
+    event: Literal["attach", "toggle", "submit", "typing", "allow", "refuse", "dismiss"]
     text: str = ""

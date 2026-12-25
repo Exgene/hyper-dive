@@ -1,4 +1,4 @@
-"""Real keyboard and mouse always win: Esc twice stops, any mouse movement stops."""
+"""Real keyboard and mouse always win: Esc twice, a click or a deliberate mouse movement stops."""
 from __future__ import annotations
 
 import asyncio
@@ -10,7 +10,7 @@ from .hands import RealHands
 class StopWatch:
     """Counts physical input. Pure logic, so it can be tested without devices."""
 
-    def __init__(self, move_limit: int = 40) -> None:
+    def __init__(self, move_limit: int = 300) -> None:
         self.reason: str | None = None
         self._esc = -10.0
         self._moved, self._moved_at = 0, 0.0
@@ -26,7 +26,7 @@ class StopWatch:
             self._moved = 0
         self._moved_at = now
         self._moved += abs(delta)
-        if self._moved > self.move_limit:
+        if self.move_limit and self._moved > self.move_limit:
             self.reason = self.reason or "you moved the mouse"
 
     def button(self) -> None:
