@@ -6,6 +6,7 @@ BROWSER=chrome tests another browser than Helium.
 """
 from __future__ import annotations
 
+import itertools
 import os
 import socket
 import subprocess
@@ -25,7 +26,6 @@ PROGRAM = {"helium": "/home/kausthubh/Apps/helium.AppImage", "chrome": "/usr/bin
 NAME = os.environ.get("BROWSER", "helium")
 CLASS = {"helium": "helium", "chrome": "google-chrome"}[NAME]
 ENTRY = {"helium": "helium", "chrome": "google-chrome"}[NAME]  # as each is really installed
-PROFILE = ISO / f"profile-{NAME}"
 
 
 def _free_port() -> int:
@@ -35,12 +35,16 @@ def _free_port() -> int:
 
 
 PORT = _free_port()
-ARGS = [PROGRAM[NAME], f"--user-data-dir={PROFILE}", f"--remote-debugging-port={PORT}", "--no-first-run",
-        "--no-default-browser-check", "--password-store=basic", "--disable-sync"]
+PROGRAM_ARGS = [f"--remote-debugging-port={PORT}", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
+                "--disable-sync"]
+profiles = itertools.count(1)
+ARGS: list[str] = []
 
 
 def install() -> None:
-    """Desktop entries as on the user's computer: this browser declares web links but takes no %u."""
+    """Desktop entries as on the user's computer: this browser declares web links but takes no %u.
+    A new empty profile each time, so that no check sees the tabs or history of another."""
+    ARGS[:] = [PROGRAM[NAME], f"--user-data-dir={ISO}/profile-{next(profiles)}", *PROGRAM_ARGS]
     entries = Path(os.environ["XDG_DATA_HOME"]) / "applications"
     entries.mkdir(parents=True, exist_ok=True)
     (entries / f"{ENTRY}.desktop").write_text(
@@ -119,6 +123,7 @@ def seen() -> str:
 def quit_all() -> None:
     kit.clear()
     until(lambda: not tabs(), 5)
+    install()
 
 
 install()

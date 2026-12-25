@@ -52,6 +52,15 @@ def main() -> None:
     tab, began = pick("Mysuru"), time.monotonic(); web.close(tab); took = time.monotonic() - began
     until(lambda: len(tabs()) == 3, 1)
     check("close a background tab", sorted(t.title for t in tabs()) == ["Garden Wiki", "Tulip Shop", "YouTube"], time.monotonic() - took)
+    quit_all(); started(site, "shop", "news", "wiki")
+    tab, began = pick("Mysuru"), time.monotonic()
+    try:
+        web.close(tab); error = ""
+    except RuntimeError as e:
+        error = str(e)
+    took = time.monotonic() - began
+    print("  buttons in tabs:", [(t.title, web._reader()._run(lambda: web._reader().tree._ask([web._name(n) for n in web._reader()._matches(t.node, 43)]))) for t in web.tabs()])
+    check("close a tab never looked at", sorted(t.title for t in tabs()) == ["Garden Wiki", "Tulip Shop"], time.monotonic() - took, error)
     browse(site.root + "leave"); until(lambda: any(t.title == "Unsaved" for t in tabs())); time.sleep(1)
     hypr.focus(next(w.address for w in browsers() if "Unsaved" in w.title)); time.sleep(.3)
     e = next(e for e in kit.observe().elements if e.name == "edit"); kit.hands().click(e.x, e.y); time.sleep(.3)
@@ -60,6 +69,12 @@ def main() -> None:
         web.close(pick("Unsaved")); check("a page that asks before closing", False, began, "no error")
     except RuntimeError as error:
         check("a page that asks before closing", "still open" in str(error), began, error)
+    for url, about, answer in (("https://en.wikipedia.org/wiki/Mysore", "altitude of the city in metres", "above"),
+                               ("https://en.wikipedia.org/wiki/Mysore", "Dasara festival", "Dasara")):
+        window = web.go(url).window; time.sleep(2)
+        began = time.monotonic(); found = web.read(window, about)
+        check(f"read about {about!r}", answer in found, began, found[:300].replace("\n", " / "))
+        began = time.monotonic(); check("read it all", len(web.read(window)) > 7000, began)
     subprocess.run(["pkill", "-f", os.environ["ISO"]])
 
 

@@ -29,7 +29,7 @@ site = Site({
         f"<p><a href='/{p}'>{t}</a> {WORDS}</p>" for p, t in (("one", "Rivers of Karnataka"), ("two", "Forests of Kerala"), ("three", "Temples of Hampi"))),
     "one": "<title>Rivers</title>rivers", "two": "<title>Forests</title>forests", "three": "<title>Temples</title>temples",
     "form": FORM,
-    "cookie": "<title>Recipes</title><h1>Recipes</h1><button onclick=\"say('recipe')\">Show the recipe</button>"
+    "cookie": "<title>Recipes</title><h1>Recipes</h1><button onclick=\"say('recipe');r.textContent='Soak the rice, then steam it.'\">Show the recipe</button><p id=r></p>"
               "<div id=c style='position:fixed;inset:0;background:#0008'><div style='background:#fff;margin:200px auto;width:500px;padding:20px' role=dialog>"
               "<p>We value your privacy. We use cookies.</p><button onclick=\"say('cookies','all');c.remove()\">Accept all</button>"
               "<button onclick=\"say('cookies','none');c.remove()\">Reject all</button></div></div>",
@@ -44,7 +44,7 @@ site = Site({
              "setInterval(()=>say('now',v.paused+' '+v.currentTime.toFixed(1)),500)</script>",
     "files": "<title>Files</title><h1>Files</h1><a download='timetable.txt' href='data:text/plain,trains'>Download the timetable</a>",
     "zoom": "<title>Small print</title><h1>Small print</h1><p>tiny</p><script>onresize=()=>say('zoom',devicePixelRatio)</script>",
-    "shop": "<title>Lamp Shop</title><h1>Lamp Shop</h1><input type=search aria-label='Search products' onkeydown=\"if(event.key=='Enter')say('shop',this.value)\">",
+    "shop": "<title>Lamp Shop</title><h1>Lamp Shop</h1><input type=search aria-label='Search products' onkeydown=\"if(event.key=='Enter'){say('shop',this.value);r.textContent='2 results for '+this.value}\"><p id=r></p>",
 })
 
 
@@ -52,13 +52,15 @@ async def reading() -> None:
     quit_all(); started(site, "long")
     run = await live("when does the garden open on Sundays?")
     report("answer from a long page", run, bool(re.search(r"9[:.]45", run.result + " ".join(run.actions))), seen())
+    quit_all(); started(site, "long"); site.events.clear()
     run = await live("scroll to the bottom of the page")
     await asyncio.sleep(.5)
     far = int(site.last("scroll") or 0)
     report("scroll to the bottom", run, far > 9000, f"scrolled to {far}")
+    quit_all(); started(site, "long"); site.events.clear()
     run = await live("find the word zebra on this page")
     await asyncio.sleep(.5)
-    report("find in page", run, any("find" in a.lower() or "ctrl+f" in a or "zebra" in a for a in run.actions), str(run.actions))
+    report("find in page", run, int(site.last("scroll") or 0) > 9000 or "zebra crossing" in run.result, f"scrolled to {site.last('scroll')}")
 
 
 async def link() -> None:
