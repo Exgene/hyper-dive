@@ -38,7 +38,8 @@ CLICKABLE = {7: "check box", 8: "check menu item", 11: "combo box", 26: "icon", 
              44: "radio button", 45: "radio menu item", 51: "slider", 52: "spin button",
              56: "table cell", 60: "terminal", 61: "text", 62: "toggle button", 79: "entry",
              88: "link", 91: "tree item", 129: "menu button", 130: "switch"}
-NAMELESS_OK = {"entry", "text", "password text"}
+NAMELESS_OK = {"entry", "text", "password text", "slider", "spin button", "combo box"}
+NOT_PRESSED = {"password text", "terminal", "slider", "progress bar"}
 FIELDS = {"entry", "text", "combo box"}
 WEB_PAGE, HEADING, STATIC, PARAGRAPH = 95, 83, 116, 73
 WORDS = {STATIC, 29, PARAGRAPH}  # 29 is a label
@@ -100,6 +101,7 @@ class Element:
     range: Range | None = None
     box: Box | None = field(default=None, compare=False)  # on the desktop
     node: Node | None = field(default=None, compare=False, repr=False)
+    beside: tuple[tuple[Node, str], ...] = field(default=(), compare=False, repr=False)  # what its context was read from
 
     def at(self, value: float) -> tuple[int, int] | None:
         """Where to click on a slider or progress bar to get this value."""
@@ -123,6 +125,7 @@ class Words:
     text: str
     after: int
     heading: bool = False
+    read_from: tuple[tuple[Node, str], ...] = field(default=(), compare=False, repr=False)
 
 
 @dataclass
@@ -136,6 +139,7 @@ class Screen:
     words: list[Words] = field(default_factory=list)
     taken: float = field(default_factory=time.monotonic, compare=False)
     nodes: frozenset[Node] = field(default=frozenset(), compare=False)  # everything visible, even if not listed
+    pages: tuple[Box, ...] = field(default=(), compare=False)  # where the web page is, in a browser
 
     @property
     def active(self) -> Window | None:
@@ -262,7 +266,7 @@ def observe(active: str | None = None, brief: bool = False) -> Screen:
     elif front:
         view = _tree().read(front, alone=sum(w.pid == front.pid for w in all_windows) == 1, brief=brief)
         screen.elements, screen.words, screen.truncated = view.elements, view.words, view.truncated
-        screen.nodes = view.nodes
+        screen.nodes, screen.pages = view.nodes, view.pages
     return screen
 
 
@@ -393,7 +397,8 @@ def _things(screen: Screen) -> list[object]:
 def _shape(screen: Screen) -> tuple[object, ...]:
     """Equal for two screens unless something other than a counting number changed."""
     return ([(w.address, _still(w.title), w.active, w.workspace) for w in screen.windows], screen.blocked, set(_things(screen)),
-            [(e.x, e.y, _still(e.name), e.states, _still(e.value) if e.role in {"slider", "progress bar"} else e.value) for e in screen.elements if not e.offscreen],
+            [(e.x, e.y, _still(e.name), e.states, _still(e.value) if e.role in {"slider", "progress bar"} else e.value)
+             for e in screen.elements if not e.offscreen],
             [_still(w.text) for w in screen.words])
 
 
@@ -409,8 +414,13 @@ def changes(before: Screen, after: Screen, focus: bool = True) -> str:
     came = [e for k, e in new.items() if k not in old and e.node not in before.nodes]
     went = [e for k, e in old.items() if k not in new and e.node not in after.nodes]
     kept = [(old[k], e) for k, e in new.items() if k in old]
+    counted: list[str] = []
     for a, b in kept:
-        if a.name != b.name and not _ticked(a.name, b.name, passed):
+        if a.name != b.name and _still(a.name) == _still(b.name):
+            # A counter on the browser's own buttons (blocked ads) is not about what was done.
+            if not _ticked(a.name, b.name, passed) and (not after.pages or any(p.holds((b.x, b.y)) for p in after.pages)):
+                counted.append(f"“{a.name}” became “{b.name}”")
+        elif a.name != b.name:
             said.append(f"“{a.name}” became “{b.name}”")
         # "covered" is about other things, and the keyboard moving is told once, below.
         gained = [s for s in b.states if s not in {*a.states, "covered", "focused"}]
@@ -437,7 +447,7 @@ def changes(before: Screen, after: Screen, focus: bool = True) -> str:
         said.append("now reads: " + _some(fresh, 4))
     elif stale and not came and not went and len(texts[1]) < len(texts[0]):
         said.append("no longer reads: " + _some(stale, 3))
-    return "; ".join(said)[:600]
+    return "; ".join(said + counted)[:600]
 
 
 def _window_changes(before: Screen, after: Screen) -> list[str]:
@@ -537,6 +547,7 @@ class View:
     words: list[Words] = field(default_factory=list)
     truncated: bool = False
     nodes: frozenset[Node] = frozenset()
+    pages: tuple[Box, ...] = ()
 
 
 ACCESSIBLE, COMPONENT = "org.a11y.atspi.Accessible", "org.a11y.atspi.Component"
@@ -664,17 +675,31 @@ class Tree:
 
     def act(self, element: Element) -> bool:
         node = element.node
-        if not node or "disabled" in element.states or element.role in {"password text", "terminal", "slider", "progress bar"}:
+        if not node or "disabled" in element.states or element.role in NOT_PRESSED:
             return False
         with self._session(1.0):
             name, state = self._ask([_name(node), _state(node)])
             # It must still be the control that was seen and approved.
-            if not state or not state[0] & SENSITIVE or state[0] & GONE or clean(name or "") not in {"", element.name}:
+            if not state or not state[0] & SENSITIVE or state[0] & GONE or self._other(element, name):
                 return False
             if element.role in FIELDS:
                 return self._focus(node)
             from gi.repository import GLib
             return self._ask([Call(node, ACTION, "DoAction", GLib.Variant("(i)", (0,)))])[0] is True
+
+    def _other(self, element: Element, name: str | None) -> str:
+        """Why this is not the control that was seen, or "". Lists reuse one button for many rows."""
+        if not (now := clean(name or "")):
+            hint, parent = self._ask([_get(element.node, "Description"), _get(element.node, "Parent")])
+            now = clean(hint or parent and parent[1] != NO_NODE and self._ask([_name(Node(*parent))])[0] or "")
+            now = now or (element.name if element.role in NAMELESS_OK else "")
+        if now != element.name:
+            return f"it is now called “{now}”"
+        names = self._ask([_text(n) if self.roles.get(n) == PARAGRAPH else _name(n) for n, _ in element.beside])
+        for (_, old), new in zip(element.beside, names):
+            if _still(clean(new or "")) != _still(old[:80]):
+                return f"beside it is now “{clean(new or 'nothing')}”, not “{old}”"
+        return ""
 
     def verify(self, element: Element, window: Window) -> str:
         node = element.node
@@ -685,8 +710,10 @@ class Tree:
             name, role, state, box = self._ask([_name(node), Call(node, ACCESSIBLE, "GetRole"), _state(node), _box(node)])
             if not state or not role or state[0] & GONE:
                 return "it is gone"
-            if CLICKABLE.get(role) != element.role or clean(name or "") not in {"", element.name}:
+            if CLICKABLE.get(role) != element.role:
                 return f"it is now {CLICKABLE.get(role, 'something else')} “{clean(name or '')}”"
+            if other := self._other(element, name):
+                return other
             if not state[0] & SENSITIVE:
                 return "it is disabled now"
             if element.offscreen or not element.box:
@@ -798,7 +825,8 @@ class Tree:
         items = self._describe(nodes, unseen, window, _scale(size, window), brief)
         self.pages = [(i.node, i.box) for i in items if i.role == WEB_PAGE and i.box]
         view = _arrange(items, self._covered(items), window)
-        return replace(view, nodes=frozenset(nodes), truncated=view.truncated or cut or time.monotonic() > self.deadline)
+        return replace(view, nodes=frozenset(nodes), pages=tuple(b for _, b in self.pages),
+                       truncated=view.truncated or cut or time.monotonic() > self.deadline)
 
     def _search(self, root: Node, state: int, roles: tuple[int, ...]) -> list[Node] | None:
         """Let the app itself find these, in reading order. None if it cannot (GTK 4)."""
@@ -1099,6 +1127,11 @@ class _Part:
 class _Row:
     box: Box
     label: str = ""
+    read_from: tuple[tuple[Node, str], ...] = ()
+
+    def add(self, i: Item) -> None:
+        self.label = " ".join(filter(None, (self.label, i.name)))
+        self.read_from += ((i.node, i.name),)
 
 
 @dataclass
@@ -1151,19 +1184,20 @@ def _arrange(items: list[Item], covered: set[Node], window: Window) -> View:
                     enter(middle)
                 row = row if row and real and row.box.holds(middle) else None
                 parts[-1].heading = last_name = i.name
-                if row:
-                    row.label = row.label or i.name
+                if row and not row.label:
+                    row.add(i)
                 section()
             continue
         if i.role in WORDS:
             if i.name and not _repeats(i.name[:70], last_name):
                 section()
                 if row and len(row.label) < 40:
-                    row.label = " ".join(filter(None, (row.label, i.name)))
+                    row.add(i)
                 if out and isinstance(out[-1], Words) and not out[-1].heading:
-                    out[-1] = replace(out[-1], text=clean(f"{out[-1].text} · {i.name}", 160))
+                    out[-1] = replace(out[-1], text=clean(f"{out[-1].text} · {i.name}", 160),
+                                      read_from=(*out[-1].read_from, (i.node, i.name)))
                 else:
-                    out.append(Words(i.name, 0))
+                    out.append(Words(i.name, 0, read_from=((i.node, i.name),)))
             continue
         if not real:
             continue
@@ -1171,15 +1205,17 @@ def _arrange(items: list[Item], covered: set[Node], window: Window) -> View:
         if inside and i.seen:
             enter(middle)
         if (i.role in ROWS or i.role == TAB) and i.seen:
-            row = _Row(i.box, i.name)
+            row = _Row(i.box, i.name, ((i.node, i.name),) if i.name else ())
         elif row and not row.box.holds(middle):
             row = None
         x, y = round(middle[0]), round(middle[1])
+        if not i.name and i.kind in NAMELESS_OK - {"text"} and out and isinstance(out[-1], Words) and not out[-1].heading:
+            i = replace(i, name=out[-1].text.rpartition(" · ")[2])  # the label just before it
         if not i.kind or not (i.name or i.kind in NAMELESS_OK) or (i.name, x, y) in taken:
             continue
         taken.add((i.name, x, y))
         if row and not row.label:
-            row.label = i.name
+            row.add(i)
         last_name = i.name if i.seen else last_name
         if out and isinstance(out[-1], Words) and not out[-1].heading and i.seen:  # a label just before its field
             rest = [t for t in out[-1].text.split(" · ") if not _repeats(t, i.name)]
@@ -1199,30 +1235,33 @@ def _number(out: list[_Found | Words], titles: list[str]) -> View:
     alike = Counter((f.section, f.element.role, f.element.name) for f in found)
     elements: list[Element] = []
     words: list[Words] = []
-    previous: tuple[tuple[int, str], str] | None = None  # the last name that is there only once
+    previous: _Found | None = None  # the last name that is there only once
     texts = 0
-    said = ""  # plain text since the last control
+    said: Words | None = None  # plain text since the last control
     for at, f in enumerate(out):
         if isinstance(f, Words):
             texts += not f.heading
-            said = "" if f.heading else f.text
+            said = None if f.heading else f
             if f.heading or texts <= MAX_WORDS:
                 words.append(replace(f, after=len(elements)))
             continue
         e = f.element
-        context = f.row.label if f.row and f.row.label != e.name else ""
+        by_row = f.row if f.row and f.row.label != e.name else None
+        context, beside = (by_row.label, by_row.read_from) if by_row else ("", ())
         if alike[f.section, e.role, e.name] == 1:
-            context = context or f.section[1] or titles[f.section[0]]
+            context, beside = context or f.section[1] or titles[f.section[0]], ()
             if e.name:
-                previous = f.section, e.name
+                previous = f
         elif not context:
             following = out[at + 1] if at + 1 < len(out) else None
             if said:
-                context = said
-            elif previous and previous[0] == f.section:
-                context = f"after {previous[1]}"
+                context, beside = said.text, said.read_from
+            elif previous and previous.section == f.section:
+                context = f"after {previous.element.name}"
+                beside = ((previous.element.node, previous.element.name),)
             elif isinstance(following, Words) and not following.heading:
-                context = f"before {following.text}"
-        said = ""
-        elements.append(replace(e, id=len(elements) + 1, context=clean(context)))
+                context, beside = f"before {following.text}", following.read_from
+        said = None
+        elements.append(replace(e, id=len(elements) + 1, context=clean(context),
+                                beside=tuple(b for b in beside if b[0] != e.node)[:4]))
     return View(elements, words, cut or texts > MAX_WORDS)

@@ -337,3 +337,32 @@ def test_activate_refuses_what_it_should_not_press():
     assert not app.act(seen("b", "Open"))  # it has another name by now
     assert not app.act(seen("d", "Off")) and not app.act(seen("gone", "X")) and not app.act(seen("p", "Secret", "password text"))
     assert not app.act(Element(1, "button", "no node", 0, 0))
+
+
+def test_a_row_that_now_holds_something_else_is_noticed():
+    class Live(App):
+        def _session(self, seconds=1.0):
+            return __import__("contextlib").nullcontext()
+    nodes = {"frame": node(FRAME, parent=""), "t1": node(116, "Holiday plan"), "b1": node(BUTTON, "Open", (0, 20, 10, 10)),
+             "t2": node(116, "Invoice"), "b2": node(BUTTON, "Open", (0, 40, 10, 10)), "i": node(BUTTON, "", (0, 60, 10, 10), hint="Settings")}
+    app = Live(nodes, matches=["t1", "b1", "t2", "b2", "i"])
+    first, second, icon = read(app).elements
+    assert app.act(first) and app.act(second) and app.act(icon)
+    nodes["t1"].name, nodes["i"].hint = "Virus", "Delete all"
+    assert not app.act(first) and app.act(second) and not app.act(icon)
+    assert app._other(first, "Open") == "beside it is now “Virus”, not “Holiday plan”"
+
+
+def test_counters_on_the_browsers_own_buttons_are_no_result():
+    def at(blocked, cart):
+        s = shot(Element(1, "button", f"Blocker ({blocked})", 5, 5, node=Node("b", "1")),
+                 Element(2, "button", f"Cart ({cart})", 50, 500, node=Node("b", "2")))
+        s.pages = (Box(0, 100, 900, 900),)
+        return s
+    assert screen.changes(at(0, 1), at(30, 1)) == ""
+    assert screen.changes(at(0, 1), at(30, 2)) == "“Cart (1)” became “Cart (2)”"
+
+
+def test_a_slider_without_a_name_gets_the_label_before_it():
+    app = App({"frame": node(FRAME, parent=""), "l": node(29, "Brightness"), "s": node(51, "", (0, 20, 100, 10))}, matches=["l", "s"])
+    assert [(e.role, e.name) for e in read(app).elements] == [("slider", "Brightness")]
