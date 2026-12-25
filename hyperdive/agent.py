@@ -64,6 +64,9 @@ SEE = "\nsee                             use this if what you need is not in ELE
 # Doing one of these twice can send, buy or open twice. Scrolling and keys may need repeating.
 ONCE = CLICKS | {"type", "open", "web", "run", "close", "float", "fullscreen", "move"}
 
+# Several of these in turns can lead back to where they began.
+ROUND_TRIP = CLICKS | {"web", "tab", "open"}
+
 # These go to whatever window is in front, so it must still be the expected one.
 TO_FRONT = CLICKS | {"type", "key", "scroll"}
 
@@ -319,6 +322,7 @@ class Agent:
         self.checked: asyncio.Task[Review | None] | None = None  # was the request met by what the last step did?
         self.names: dict[Node, list[str]] = {}  # what a button was called each time it was pressed
         self.undo: dict[Node, str] = {}  # buttons that did their work and now offer the opposite
+        self.looks: dict[tuple[str, str], int] = {}  # screen and what was pressed on it, and how often
         self.turned_down: set[str] = set()
         self.warned = False              # that a press would undo the one before it
         self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
@@ -364,6 +368,8 @@ class Agent:
                 self.pictures += step.pictured and bool(step.screen.elements)
                 if not self.look_closely and self._route_fails(news[-1] if news else None):
                     await self._look_closely(step.screen)
+                if news and not step.pictured and self._in_circles(step.screen, news[-1]):
+                    return f"stopped: I am going in circles. {self._account()}"
                 if self.idle >= self.IDLE_LIMIT:
                     return f"stopped: I am stuck. {self._account()}"
             return f"stopped: step limit reached. {self._account()}"
@@ -372,6 +378,16 @@ class Agent:
                 self.checked.cancel()
             self.sight.close()
             self.hands.release()
+
+    def _in_circles(self, screen: Screen, last: Outcome) -> bool:
+        """The same press on exactly the same screen for the third time, with others in between.
+        One button pressed again and again is no circle: that is how a volume is turned up."""
+        between = len(self.outcomes) > 1 and self.outcomes[-2].label != last.label
+        if last.verb not in ROUND_TRIP or not screen.elements or not between:
+            return False
+        press = (screen.text(), last.label)
+        self.looks[press] = self.looks.get(press, 0) + 1
+        return self.looks[press] >= 3
 
     def _route_fails(self, last: Outcome | None) -> bool:
         """Whether the controls the app lists do not get us further, so a picture should."""
