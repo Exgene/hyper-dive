@@ -59,7 +59,7 @@ def install() -> None:
         "StartupWMClass=com.github.th_ch.youtube_music\nMimeType=x-scheme-handler/youtubemusic;\n")
     settings = Path(os.environ["XDG_CONFIG_HOME"]) / "YouTube Music"
     settings.mkdir(parents=True, exist_ok=True)
-    (settings / "config.json").write_text('{"url":"https://music.youtube.com","options":{"autoUpdates":false,"startingPage":""},'
+    (settings / "config.json").write_text('{"url":"https://music.youtube.com","options":{"appVisible":true,"autoUpdates":false,"startingPage":""},'
                                           '"__internal__":{"migrations":{"version":"3.11.0"}}}')
     for other in ("google-chrome", "com.google.Chrome"):  # one browser, so that nobody can pick the wrong one
         if other != ENTRY:

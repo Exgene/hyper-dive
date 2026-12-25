@@ -8,7 +8,6 @@ from general_kit import STARTS
 from hyperdive import apps
 
 
-
 def check(what: str, name: str, already: bool, workspace: str, new: bool = False) -> None:
     before, began = len(hypr.windows()), time.monotonic()
     try:
@@ -35,17 +34,13 @@ def main() -> None:
     check("browser, by kind", "my browser", True, "1")
     hypr.go_to("4"); time.sleep(.3)
     check("browser, one more window", NAME, False, "4", new=True)
-    for name in ("calculator", "alacritty")  :  # apps started over D-Bus cannot start in the lab
+    for name in ("calculator", "alacritty"):  # apps started over D-Bus cannot start in the lab
         hypr.go_to("5"); time.sleep(.2)
         check(name + ", not running", name, False, "5")
         hypr.go_to("1"); time.sleep(.2)
         check(name + ", on another workspace", name, True, "5")
     hypr.go_to("6")
     check("terminal, one more window", "alacritty", False, "6", new=True)
-    calc = apps.window_of("calculator", hypr.windows())
-    hypr.send_to(calc.address, "special"); time.sleep(.3)
-    check("calculator, in the scratchpad", "calculator", True, "special:special")
-    hypr.go_to("1")
     if os.environ.get("MUSIC", "1"):
         hypr.go_to("10")
         check("music app, not running", "youtube music", False, "10")
@@ -53,6 +48,10 @@ def main() -> None:
         check("music app, on workspace 10", "youtube-music", True, "10")
         hypr.go_to("3"); time.sleep(.3)
         check("music app allows one window only", "youtube music", True, "10", new=True)
+    # Last: the scratchpad stays shown over every workspace, and new windows would open in it.
+    calc = apps.window_of("calculator", hypr.windows())
+    hypr.send_to(calc.address, "special"); time.sleep(.3)
+    check("calculator, in the scratchpad", "calculator", True, "special:special")
     quit_all()
     for p in STARTS:
         p.poll() is None and p.terminate()
