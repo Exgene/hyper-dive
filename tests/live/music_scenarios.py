@@ -114,7 +114,8 @@ def _wait(ready: Callable[[], bool], seconds: float = 12) -> bool:
 
 
 def _find(part: str, role: str = "") -> Element | None:
-    return next((e for e in lab.observe().elements if part.casefold() in e.name.casefold() and role in e.role), None)
+    return next((e for e in lab.observe().elements if part.casefold() in e.name.casefold() and role in e.role
+                 and not getattr(e, "offscreen", False)), None)
 
 
 def _click(part: str, role: str = "", seconds: float = 8) -> None:
@@ -553,6 +554,8 @@ async def run(s: Scenario) -> Result:
     trail = [(before.player, before.at)]
     for goal in s.goals:
         done = await lab.do(goal, steps=s.steps, seconds=SECONDS, earlier=earlier)
+        if done.result.startswith("CRASH ProviderError"):  # the network or the model service, not the agent
+            raise RuntimeError(done.result)
         earlier.append(f"user: {goal}\nresult: {done.result}")
         said.append(done.result)
         actions += done.actions
