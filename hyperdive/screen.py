@@ -131,6 +131,12 @@ class Words:
     read_from: tuple[tuple[Node, str], ...] = field(default=(), compare=False, repr=False)
 
 
+class Text(NamedTuple):
+    """A piece of text as it stands on the screen."""
+    text: str
+    box: Box
+
+
 @dataclass
 class Screen:
     windows: list[Window]
@@ -143,6 +149,7 @@ class Screen:
     taken: float = field(default_factory=time.monotonic, compare=False)
     nodes: frozenset[Node] = field(default=frozenset(), compare=False)  # everything visible, even if not listed
     pages: tuple[Box, ...] = field(default=(), compare=False)  # where the web page is, in a browser
+    texts: list[Text] = field(default_factory=list, compare=False)  # only if asked for: every text, with its place
 
     @property
     def active(self) -> Window | None:
@@ -256,10 +263,11 @@ def apps() -> str:
     return "\n".join(f"{i} ({n})" for i, n in sorted(found.items()) if not _private(i))
 
 
-def observe(active: str | None = None, brief: bool = False) -> Screen:
+def observe(active: str | None = None, brief: bool = False, places: bool = False) -> Screen:
     """Read the screen. Pass the active window if our own popup currently has the keyboard.
 
     brief leaves out what is not visible, which is much faster on long pages.
+    places adds every text in full, with where it stands.
     """
     all_windows = hypr.windows(active)
     screen = Screen([w for w in all_windows if not is_blocked(w)], workspaces=hypr.workspaces())
@@ -267,9 +275,9 @@ def observe(active: str | None = None, brief: bool = False) -> Screen:
     if front and is_blocked(front):
         screen.blocked = True
     elif front:
-        view = _tree().read(front, alone=sum(w.pid == front.pid for w in all_windows) == 1, brief=brief)
+        view = _tree().read(front, alone=sum(w.pid == front.pid for w in all_windows) == 1, brief=brief, places=places)
         screen.elements, screen.words, screen.truncated = view.elements, view.words, view.truncated
-        screen.nodes, screen.pages = view.nodes, view.pages
+        screen.nodes, screen.pages, screen.texts = view.nodes, view.pages, view.texts
     return screen
 
 
@@ -543,6 +551,7 @@ class Item:
     range: Range | None = None
     value: str = ""
     seen: bool = True
+    raw: str = ""  # a text in full, with its spaces
 
     @property
     def kind(self) -> str:
@@ -556,6 +565,7 @@ class View:
     truncated: bool = False
     nodes: frozenset[Node] = frozenset()
     pages: tuple[Box, ...] = ()
+    texts: list[Text] = field(default_factory=list)
 
 
 ACCESSIBLE, COMPONENT = "org.a11y.atspi.Accessible", "org.a11y.atspi.Component"
@@ -605,7 +615,7 @@ class Tree:
             finally:
                 self.context.pop_thread_default()
 
-    def read(self, window: Window, alone: bool = True, brief: bool = False) -> View:
+    def read(self, window: Window, alone: bool = True, brief: bool = False, places: bool = False) -> View:
         try:
             from gi.repository import GLib
         except ImportError:
@@ -613,7 +623,7 @@ class Tree:
         try:
             with self._session():
                 frame = self._frame(window, alone)
-                return self._view(window, *frame, brief) if frame else View()
+                return self._view(window, *frame, brief, places) if frame else View()
         except GLib.Error:
             return View()
 
@@ -818,7 +828,7 @@ class Tree:
 
     # --- from the app's objects to what the planner reads ---
 
-    def _view(self, window: Window, frame: Node, size: Box, brief: bool = False) -> View:
+    def _view(self, window: Window, frame: Node, size: Box, brief: bool = False, places: bool = False) -> View:
         self.front = window.address, frame
         began = time.monotonic()
         nodes = self._search(frame, SHOWING, ROLES)
@@ -834,18 +844,18 @@ class Tree:
         else:
             unseen = self._unseen(nodes, self._search(frame, VISIBLE, tuple(CLICKABLE)) or [])
         cut = len(nodes) > MAX_ASKED or long and not brief
-        if len(nodes) > MAX_ASKED:  # what is open on top usually comes last
+        if len(nodes) > MAX_ASKED and not places:  # what is open on top usually comes last
             nodes = nodes[:MAX_ASKED * 2 // 3] + nodes[-MAX_ASKED // 3:]
-        items = self._describe(nodes, unseen, window, _scale(size, window), brief)
+        items = self._describe(nodes[:2500], unseen, window, _scale(size, window), brief, places)
         self.pages = [(i.node, i.box) for i in items if i.role == WEB_PAGE and i.box]
         if window.active and self._woke(items):
-            return self._view(window, frame, size, brief)
+            return self._view(window, frame, size, brief, places)
         covered = self._covered(items)
         menus = [] if self.asks_value or not window.active else self._menus(frame, window)
         if menus:
             items += self._describe(menus, {}, replace(window, x=ELSEWHERE, y=ELSEWHERE), 1.0, brief)
         view = _arrange(items, covered, window)
-        return replace(view, nodes=frozenset([*nodes, *menus]), pages=tuple(b for _, b in self.pages),
+        return replace(view, nodes=frozenset([*nodes, *menus]), texts=_joined(items) if places else [], pages=tuple(b for _, b in self.pages),
                        truncated=view.truncated or cut or time.monotonic() > self.deadline)
 
     def _woke(self, items: list[Item]) -> bool:
@@ -899,19 +909,19 @@ class Tree:
         return {n: last for _, _, n, last in keep}
 
     def _describe(self, nodes: list[Node], unseen: dict[Node, Node], window: Window, scale: float,
-                  brief: bool = False) -> list[Item]:
+                  brief: bool = False, places: bool = False) -> list[Item]:
         self._learn([*nodes, *unseen])
         if not brief:
             unseen = {**self._choices(nodes), **unseen}
         nodes = _weave(nodes, unseen, {n for n in nodes if self.roles.get(n) in WORDS})
         # Chromium has every word as static text too; other apps only have paragraphs.
         skip = {PARAGRAPH} if any(self.roles.get(n) == STATIC for n in nodes) else set()
-        nodes = [n for n in nodes if self.roles.get(n, PARAGRAPH) not in skip and n not in self.labels]
+        nodes = [n for n in nodes if self.roles.get(n, PARAGRAPH) not in skip and (places or n not in self.labels)]
         questions: list[Call] = []
         for n in nodes:
             role = self.roles.get(n, 0)
             questions.append(_text(n) if role == PARAGRAPH else _name(n))
-            if role not in WORDS:
+            if places or role not in WORDS:
                 questions.append(_box(n))
             if n not in unseen and role in HAS_STATE:
                 questions.append(_state(n))
@@ -923,8 +933,9 @@ class Tree:
         items: list[Item] = []
         for n in nodes:
             role = self.roles.get(n, 0)
-            item = Item(n, role, clean(next(answers) or "", 100 if role in WORDS else 80), seen=n not in unseen)
-            if role not in WORDS:
+            said = next(answers) or ""
+            item = Item(n, role, clean(said, 100 if role in WORDS else 80), seen=n not in unseen, raw=said if places and role in WORDS else "")
+            if places or role not in WORDS:
                 box = next(answers)
                 item = replace(item, box=Box(*box) if box else None)
             if item.seen and role in HAS_STATE:
@@ -1179,6 +1190,22 @@ class _Found:
     element: Element
     section: tuple[int, str]  # which part, and the heading above it
     row: _Row | None
+
+
+def _joined(items: list[Item]) -> list[Text]:
+    """The texts with their places. Letters that a page gave a piece each are words again."""
+    found: list[Text] = []
+    for i in items:
+        if not i.raw or not i.box or not i.seen or i.box.width <= 0:
+            continue
+        text = "".join(c if c.isprintable() else " " for c in i.raw)[:3000]
+        last = found[-1] if found else None
+        if last and abs(last.box.y - i.box.y) < i.box.height / 2 and abs(last.box.x + last.box.width - i.box.x) <= 2 + i.box.height / 10 \
+                and len(last.text) + len(text) < 3000:
+            found[-1] = Text(last.text + text, Box(last.box.x, last.box.y, i.box.x + i.box.width - last.box.x, max(last.box.height, i.box.height)))
+        elif text.strip():
+            found.append(Text(text, i.box))
+    return found
 
 
 def _arrange(items: list[Item], covered: set[Node], window: Window) -> View:
