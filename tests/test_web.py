@@ -236,3 +236,44 @@ def test_reader_reads_tabs_and_pages(monkeypatch):
     page, = reader.pages([window], [window])
     assert (page.title, page.address, page.loading) == ("One", "https://one.in/", True)
     assert reader.press(tabs[1]) and reader.press(tabs[1], close=True) and pressed == ["/t2", "/close"]
+
+
+def test_pieces_of_a_paragraph_are_joined():
+    assert web._join(["Mysore", "The city ", "Mysore", " (", "Mysuru", "), in ", "Karnataka", ".", "History", " "]) == [
+        "Mysore", "The city Mysore (Mysuru), in Karnataka.", "History"]
+
+
+@pytest.fixture
+def text(monkeypatch):
+    def use(blocks):
+        monkeypatch.setattr(web, "_reader", lambda: type("R", (), {"blocks": lambda self, w, alone: blocks})())
+        monkeypatch.setattr(web.hypr, "windows", lambda: [])
+        return client("0x1", "helium")
+    return use
+
+
+FILL = [f"Part {i} of the walk along the garden lake" for i in range(300)]
+
+
+def test_finds_the_passage_that_answers(text):
+    window = text([*FILL, "Opening hours", "On Sundays the garden opens at 9:45.", "Bring water.", *FILL])
+    found = web.read(window, "when does the garden open on Sundays")
+    assert "9:45" in found and len(found) < 5000
+    assert web.read(window, "zebra") == ""
+
+
+def test_reads_in_any_script(text):
+    window = text([*FILL, "ಭಾನುವಾರ ಉದ್ಯಾನ ತೆರೆಯುವ ಸಮಯ 9:45", *FILL])
+    assert "9:45" in web.read(window, "ಭಾನುವಾರ")
+
+
+def test_long_text_is_cut_and_says_so(text):
+    assert web.read(text(["one", "two"])) == "one\ntwo"
+    whole = web.read(text(FILL * 5))
+    assert len(whole) < web.WHOLE + 100 and "characters in all" in whole
+    assert len(web.read(text(["x " * 5000 + "zebra " + "y " * 5000]), "zebra")) < 700
+
+
+def test_a_private_window_is_never_read():
+    with pytest.raises(RuntimeError, match="private"):
+        web.read(client("0x1", "1Password"))
