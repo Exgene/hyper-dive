@@ -30,8 +30,10 @@ BAND = 32          # and high
 KEYS = 4           # pictures kept because something short-lived may be on them
 BUFFERS = KEYS + 5  # plus the newest, the one being filled, and a few in the hands of callers
 CALM = 0.25        # nothing new for this long: the window has come to rest
-STEADY = 2.0       # a tile that has kept changing for this long is a video, a caret or a spinner
-GAP = 1.2          # with never more than this between two changes
+STEADY = 2.0       # a tile that has kept changing for this long does so by itself:
+FLOW = 0.4         # a video or a spinner, with never more than this between two changes
+TICK = 1.2         # or a caret or a clock, with never more than this
+SMALL = 100        # pixels: less than this, such as a caret, is not worth a second picture
 PULSE = 0.3        # while things keep moving, keep a picture this often
 REMEMBER = 15.0    # seconds that kept pictures are of any use
 STRIP = 320        # pixels to both sides of a target that must also look the same: the rest of its row
@@ -100,7 +102,7 @@ class Frame:
     height: int
     changed: Box | None  # what differs from the picture before; None if there was none
     _lease: _Lease = field(repr=False)
-    news: int = 0  # tiles that changed, other than those that always do
+    news: int = 0  # tiles that changed, other than those that never stop
 
     @property
     def pixels(self) -> memoryview:
@@ -148,15 +150,18 @@ def _tiles(old: _Buffer, new: _Buffer) -> set[tuple[int, int]]:
     step, stride = TILE * 4, new.stride
     for top, rows in _bands(old, new):
         band = top // BAND
-        before = len(found)
+        differ: set[int] = set()
         # Every fourth row shows nearly every change. Only if none does, look at all of them.
         for every in (4, 1):
             for y in range(top, top + rows, every):
                 a, b = old.memory[y * stride:(y + 1) * stride], new.memory[y * stride:(y + 1) * stride]
                 if a != b:
-                    found.update((x // step, band) for x in range(0, stride, step) if a[x:x + step] != b[x:x + step])
-            if len(found) > before:
+                    differ.update(x for x in range(0, stride, step) if x not in differ and a[x:x + step] != b[x:x + step])
+                    if len(differ) * step >= stride:
+                        break
+            if differ:
                 break
+        found.update((x // step, band) for x in differ)
     return found
 
 
@@ -198,7 +203,7 @@ def jpeg(frame: Frame) -> bytes:
     from gi.repository import GdkPixbuf, GLib
 
     def image(data: bytearray, alpha: bool, width: int, height: int, stride: int) -> GdkPixbuf.Pixbuf:
-        return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB, alpha, 8, width, height, stride)
+        return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(data)), GdkPixbuf.Colorspace.RGB, alpha, 8, width, height, stride)
 
     data = bytearray(frame.pixels)
     data[3::4] = b"\xff" * (len(data) // 4)
@@ -388,8 +393,21 @@ class _Session:
 
 @dataclass
 class _Pulse:
-    since: float
+    """Of one tile: since when it has been changing without a longer pause."""
+    ticking: float
+    flowing: float
     last: float
+
+    def beat(self, now: float) -> None:
+        self.ticking = now if now - self.last > TICK else self.ticking
+        self.flowing = now if now - self.last > FLOW else self.flowing
+        self.last = now
+
+    def ticks(self, now: float) -> bool:
+        return self.last - self.ticking >= STEADY and now - self.last <= TICK
+
+    def flows(self, now: float) -> bool:
+        return self.last - self.flowing >= STEADY and now - self.last <= FLOW
 
 
 @dataclass(frozen=True)
@@ -413,7 +431,8 @@ class Watcher:
         self._latest: Frame | None = None
         self._keys: list[_Key] = []
         self._gathered = 0      # tiles changed since the last kept picture
-        self._last_news = 0.0
+        self._last_news = 0.0   # when something changed that does not tick or flow
+        self._last_moved = 0.0  # the same, or something ticked
         self._last_key = 0.0
         self._pulses: dict[tuple[int, int], _Pulse] = {}
         self._buffers: list[_Buffer] = []
@@ -456,7 +475,7 @@ class Watcher:
         with self._news:
             while not self.problem:
                 now = time.monotonic()
-                until = self._last_news + CALM if self._last_news >= since else began + react
+                until = self._last_moved + CALM if self._last_moved >= since else began + react
                 until = min(until, began + timeout)
                 if now >= until:
                     break
@@ -474,7 +493,7 @@ class Watcher:
             seen = [self._latest] if self._latest else []
             kept: list[Frame] = []
             for key in reversed(self._keys):
-                if key.frame.at >= since and not any(_equal(key.frame, other) for other in seen):
+                if key.frame.at >= since and not any(_alike(key.frame, other) for other in seen):
                     seen.append(key.frame)
                     kept.append(key.frame)
             return kept[:limit][::-1]
@@ -483,7 +502,7 @@ class Watcher:
         """Just before a tap: is what was there in the old picture still there, and if not, where?"""
         with self._news:
             new, now = self._latest, time.monotonic()
-            steady = {tile for tile, p in self._pulses.items() if self._steady(p, now)}
+            steady = {tile for tile, p in self._pulses.items() if p.ticks(now)}
         box = box.within(old.width, old.height)
         if not new or (old.width, old.height) != (new.width, new.height):
             return Match("changed", box)
@@ -498,10 +517,6 @@ class Watcher:
         return Match("restless" if _covers(box) & steady else "changed", box)
 
     # In the thread
-
-    @staticmethod
-    def _steady(pulse: _Pulse, now: float) -> bool:
-        return pulse.last - pulse.since >= STEADY and now - pulse.last <= GAP
 
     def _forget(self, problem: str) -> None:
         self.problem = self.problem or problem
@@ -573,20 +588,19 @@ class Watcher:
         with self._news:
             if self._closed:
                 return
-            fresh = 0
+            fresh, real = 0, False
             for tile in tiles:
-                pulse = self._pulses.get(tile)
-                if not pulse or drawn - pulse.last > GAP:
-                    pulse = self._pulses[tile] = _Pulse(drawn, drawn)
-                pulse.last = drawn
-                fresh += not self._steady(pulse, drawn)
+                pulse = self._pulses.setdefault(tile, _Pulse(drawn, drawn, drawn))
+                pulse.beat(drawn)
+                fresh += not pulse.flows(drawn)
+                real = real or not pulse.ticks(drawn)
             frame = Frame(drawn, *buffer.size, _around(tiles, buffer.size), lease, fresh)
             if not fits:
                 self._pulses.clear()
                 self._keys.clear()
-                self._last_news = drawn if old else 0.0
+                self._last_news = self._last_moved = drawn if old else 0.0
             elif fresh:
-                if drawn - self._last_news >= CALM / 2:  # it was at rest until now
+                if drawn - self._last_moved >= CALM / 2:  # it was at rest until now
                     self._keep(old)
                     self._gathered = fresh
                     self._keep(frame)
@@ -594,7 +608,8 @@ class Watcher:
                     self._gathered += fresh
                     if drawn - self._last_key >= PULSE:
                         self._keep(frame)
-                self._last_news = drawn
+                self._last_moved = drawn
+                self._last_news = drawn if real else self._last_news
             self._latest = frame
             self._news.notify_all()
 
@@ -606,8 +621,18 @@ class Watcher:
             self._keys.remove(min(self._keys[:-1], key=lambda k: k.weight))
 
 
-def _equal(a: Frame, b: Frame) -> bool:
-    return (a.width, a.height) == (b.width, b.height) and not any(_bands(a._lease.buffer, b._lease.buffer))
+def _alike(a: Frame, b: Frame) -> bool:
+    if (a.width, a.height) != (b.width, b.height):
+        return False
+    different = 0
+    for top, rows in _bands(a._lease.buffer, b._lease.buffer):
+        for y in range(top, top + rows):
+            one, two = a.row(0, y, a.width), b.row(0, y, b.width)
+            if one != two:
+                different += sum(p != q for p, q in zip(memoryview(one).cast("I"), memoryview(two).cast("I")))
+                if different >= SMALL:
+                    return False
+    return True
 
 
 def _covers(box: Box) -> set[tuple[int, int]]:
