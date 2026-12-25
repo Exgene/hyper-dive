@@ -8,12 +8,7 @@ import sys
 from collections.abc import Mapping
 
 from .client import toggle
-
-
-def without_keys(env: Mapping[str, str]) -> dict[str, str]:
-    """The environment for the popup, which never needs a provider key."""
-    named = {v for k, v in env.items() if k.startswith("HYPERDIVE_") and k.endswith("_KEY_ENV")}
-    return {k: v for k, v in env.items() if k not in named and not k.endswith("_API_KEY")}
+from .config import without_keys
 
 
 async def _spawn(*args: str, env: Mapping[str, str]) -> asyncio.subprocess.Process:

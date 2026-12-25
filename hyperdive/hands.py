@@ -1,13 +1,19 @@
 """Mouse and keyboard. DryHands only reports; RealHands uses uinput."""
 from __future__ import annotations
 
+import os
+import re
+import shlex
+import shutil
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from typing import Literal
+from pathlib import Path
 
 from . import hypr
+from .config import without_keys
 
 Button = Literal["left", "right"]
 
@@ -119,6 +125,21 @@ def _run(args: list[str], check: bool = True) -> subprocess.CompletedProcess[byt
         raise RuntimeError(f"clipboard could not be saved, so nothing was typed ({args[0]})") from e
 
 
+def readable(app: str) -> list[str] | None:
+    """How to start a Chromium or Electron app so that it lists its controls. They do so only when
+    given this flag along with ACCESSIBILITY_ENABLED. None for every other app."""
+    from gi.repository import GioUnix
+    try:
+        info = GioUnix.DesktopAppInfo.new(app.removesuffix(".desktop") + ".desktop")
+        args = [a for a in shlex.split(info.get_commandline() or "") if not re.fullmatch(r"%[a-zA-Z]", a)]
+    except (TypeError, ValueError, AttributeError):
+        return None
+    program = shutil.which(args[0]) if args else None
+    if not program or not (Path(program).resolve().parent / "v8_context_snapshot.bin").exists():
+        return None
+    return [*args, "--force-renderer-accessibility"]
+
+
 class DryHands:
     dry = True
 
@@ -128,6 +149,10 @@ class DryHands:
     def type(self, text: str, terminal: bool = False) -> None: pass
     def focus(self, address: str) -> None: pass
     def open(self, app: str) -> None: pass
+    def run(self, command: str, terminal: str) -> None: pass
+    def workspace(self, target: str) -> None: pass
+    def media(self, action: str) -> None: pass
+    def arrange(self, verb: str, address: str, where: str = "") -> None: pass
     def release(self) -> None: pass
     def close(self) -> None: pass
 
@@ -207,8 +232,43 @@ class RealHands(DryHands):
         hypr.focus(address)
 
     def open(self, app: str) -> None:
-        subprocess.Popen(["gtk-launch", app], stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+        self._start(readable(app) or ["gtk-launch", app], ACCESSIBILITY_ENABLED="1")
+
+    def run(self, command: str, terminal: str) -> None:
+        """Run it in a new terminal window that stays open, so the user sees what happened."""
+        shell = os.environ.get("SHELL", "/bin/sh")
+        # The command is one argument to the shell and is never pasted into another command line.
+        self._start([terminal, "-e", shell, "-ic", 'eval "$1"; exec "$0" -i', shell, command])
+
+    def _start(self, args: list[str], **extra: str) -> None:
+        subprocess.Popen(args, env=without_keys(os.environ) | extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, cwd=os.path.expanduser("~"))
+
+    def media(self, action: str) -> None:
+        """Control whatever is playing, without needing its window."""
+        try:
+            listed = subprocess.run(["playerctl", "-a", "status", "-f", "{{playerInstance}} {{status}}"],
+                                    capture_output=True, text=True, timeout=2).stdout
+            players = dict(line.split()[:2] for line in listed.splitlines() if len(line.split()) == 2)
+            wanted = "Paused" if action == "play" else "Playing"
+            if not players:
+                raise RuntimeError("nothing is playing")
+            player = next((p for p, status in players.items() if status == wanted), next(iter(players)))
+            subprocess.run(["playerctl", "-p", player, action], check=True, capture_output=True, timeout=2)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise RuntimeError(f"could not control playback: {type(e).__name__}") from e
+
+    def workspace(self, target: str) -> None:
+        hypr.go_to(target)
+
+    def arrange(self, verb: str, address: str, where: str = "") -> None:
+        match verb:
+            case "move": hypr.send_to(address, where)
+            case "place": hypr.shift(address, where)
+            case "float": hypr.toggle_floating(address)
+            case "fullscreen": hypr.toggle_fullscreen(address)
+            case "close": hypr.close(address)
+            case _: raise ValueError(f"unknown window action {verb}")
 
     def close(self) -> None:
         self.release()

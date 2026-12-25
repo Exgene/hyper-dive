@@ -11,7 +11,7 @@ import os
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -32,6 +32,10 @@ class Config(BaseModel):
     result_seconds: float = Field(6, ge=1, le=60, description="how long a last message stays visible")
     stop_on_mouse: int = Field(300, ge=0, description="mouse travel that stops the agent; 0 turns it off")
 
+    vision_coordinates: Literal["thousand", "pixels"] = Field(
+        "thousand", description="how the vision model counts positions")
+    terminal: str = Field("ghostty", pattern=r"^[A-Za-z0-9._-]+$", description="terminal for running commands")
+
     @property
     def answers_in(self) -> str:
         return self.reply_language or NAMES.get(self.language[:2], "the language of GOAL")
@@ -49,6 +53,12 @@ class Config(BaseModel):
         except ValidationError as e:
             problems = "; ".join(f"{p['loc'][0]}: {p['msg']}" for p in e.errors())
             raise ProviderError(f"bad settings: {problems}") from None
+
+
+def without_keys(env: Mapping[str, str]) -> dict[str, str]:
+    """The environment for other programs, which must never see a provider key."""
+    named = {v for k, v in env.items() if k.startswith("HYPERDIVE_") and k.endswith("_KEY_ENV")}
+    return {k: v for k, v in env.items() if k not in named and not k.endswith("_API_KEY")}
 
 
 def config_path(env: Mapping[str, str] = os.environ) -> Path:

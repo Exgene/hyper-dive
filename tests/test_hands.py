@@ -117,3 +117,16 @@ def test_type_pastes_and_returns_the_clipboard(real):
     pressed = [code for code, value in real.log if value]
     assert pressed == [real.e.KEY_LEFTCTRL, real.e.KEY_LEFTSHIFT, real.e.KEY_V] and not real.held
     assert real.clipboard._read() == PICTURE
+
+
+def test_started_programs_never_see_a_key(monkeypatch):
+    from hyperdive import hands
+    seen = []
+    monkeypatch.setattr(hands.subprocess, "Popen", lambda args, **kw: seen.append((args, kw["env"])))
+    monkeypatch.setenv("SARVAM_API_KEY", "secret")
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    real = hands.RealHands.__new__(hands.RealHands)
+    real.open("code")
+    real.run('echo "a b"; rm x', "ghostty")
+    assert seen[1][0][-1] == 'echo "a b"; rm x' and seen[1][0][:2] == ["ghostty", "-e"]
+    assert all("SARVAM_API_KEY" not in env for _, env in seen)
