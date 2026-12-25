@@ -36,6 +36,9 @@ class Config(BaseModel):
         "ask", description="ask before what is risky, or only before what deletes, pays or cannot be judged")
     stop_on_mouse: int = Field(300, ge=0, description="mouse travel that stops the agent; 0 turns it off")
 
+    long_tasks: bool = Field(True, description="look things up, plan and try again for what takes many minutes")
+    long_minutes: float = Field(20, ge=1, le=240, description="the most time a long task may take")
+
     vision_coordinates: Literal["thousand", "pixels"] = Field(
         "thousand", description="how the vision model counts positions")
     vision_fps: int = Field(30, ge=1, le=60, description="how often a window is watched while pictures are used")

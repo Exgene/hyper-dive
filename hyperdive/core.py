@@ -15,7 +15,9 @@ from .audio import play
 from .config import Config
 from .ears import Microphone, Voice, interruption, only_stops
 from .hands import DryHands
+from .longtask import LongTask, Part, Try, goes_on, is_long
 from .media import describe
+from .player import Player
 from .providers import speakable, speech
 from .screen import apps, observe
 from .stop import StopWatch, watch
@@ -42,6 +44,9 @@ class Core:
         self.last_said = ""
         self.mic: Microphone | None = None
         self.draft: Draft | None = None
+        self.long: LongTask | None = None    # interrupted, and can be gone on with
+        self.player: Player | None = None    # remembers its programs from one try to the next
+        self.heading: str | None = None      # of the long task that is being done
         self.front = ""
 
     def _speak(self, text: str) -> asyncio.Task | None:
@@ -225,13 +230,11 @@ class Core:
     async def _carry_out(self, goal: str) -> tuple[str, int | None]:
         """The result, or where in the sound the user interrupted."""
         self.ui(UiState.THINKING, text=goal)
-        await self._focus_back()
-        agent = Agent(self.ai.planner, self.ai.judge, self.hands, self._emit, self._confirm, self._reply,
-                      see=observe, active=hypr.active_address, talk=self._talk(),
-                      terminal=self.config.terminal, eyes=self._eyes(), auto=self.config.approve == "auto")
+        # Asked while the plan for an ordinary request is already being made, so that one does not wait.
+        long, _ = await asyncio.gather(self._long_task(goal), self._focus_back())
         self.goal = goal
         self._arm()
-        work = asyncio.create_task(agent.run(goal, self.draft))
+        work = asyncio.create_task(self._work_long(long) if long else self._agent().run(goal, self.draft))
         heard = self._watch_for_words(self._occupied) if self.config.interrupt != "off" else None
         try:
             await asyncio.wait({work, heard} if heard else {work}, return_when=asyncio.FIRST_COMPLETED)
@@ -247,6 +250,54 @@ class Core:
             await asyncio.gather(*(t for t in (work, heard) if t), return_exceptions=True)
             self.hands.release()
             self._disarm()
+
+    def _agent(self, notes: str = "", steps: int = 15) -> Agent:
+        return Agent(self.ai.planner, self.ai.judge, self.hands, self._emit, self._confirm, self._reply,
+                     see=observe, active=hypr.active_address, talk=self._talk(), max_steps=steps,
+                     terminal=self.config.terminal, eyes=self._eyes(), auto=self.config.approve == "auto", notes=notes)
+
+    async def _long_task(self, goal: str) -> LongTask | None:
+        if not self.config.long_tasks or not self.ai.thinker:
+            return None
+        if self.long and await goes_on(self.ai.judge, goal, self.long.goal):
+            return self.long
+        if not await is_long(self.ai.judge, goal):
+            return None
+        self.long = LongTask(goal, self.ai.thinker, self.ai.judge, self.ai.searcher, self._go, self._head,
+                             self.config.answers_in, self.config.long_minutes)
+        return self.long
+
+    async def _work_long(self, task: LongTask) -> str:
+        self._draft_from("")  # that one was for a request of a few steps
+        try:
+            result = await task.run()
+            self.long = None
+            return result
+        finally:  # stopped or interrupted: "go on" finds it in self.long
+            self.heading = None
+
+    def _head(self, heading: str, about: str) -> None:
+        self.heading = heading
+        self.ui(UiState.ACTING, label=heading, text=about)
+
+    async def _go(self, part: Part, goal: str, notes: str, seconds: float) -> Try:
+        """One try at one part of a long task."""
+        if part.fast and self.ai.thinker:
+            if part.address:
+                await self._agent(steps=6).run(f"open {part.address}, unless it is already in front")
+            player = self.player = self.player if self.player and self.player.part == part.title else Player(
+                self.ai.thinker, self.ai.judge, self.hands, self._confirm, lambda label: self._emit("act", label), part.title)
+            result = await player.play(goal, notes, seconds)
+            now = await asyncio.to_thread(observe)
+            return Try(result, [line for r in player.rounds[-2:] for line in (*r.log[-15:], f"program ended {r.ended}")],
+                       "" if now.blocked else now.text(), player.shown)
+        agent = self._agent(notes or "(nothing is known yet)", steps=80)
+        try:
+            result = await asyncio.wait_for(agent.run(goal), seconds)
+        except TimeoutError:
+            result = "stopped: this took too long"
+        now = await asyncio.to_thread(observe)
+        return Try(result, list(agent.history), "" if now.blocked else now.text(), set(agent.shown))
 
     def _eyes(self) -> Eyes | None:
         if not self.ai.vision:
@@ -349,12 +400,12 @@ class Core:
 
     def _emit(self, kind: str, text: str) -> None:
         if kind == "act":
-            self.ui(UiState.ACTING, text=self.goal, sub=text)
+            self.ui(UiState.ACTING, label=self.heading, text=self.goal, sub=text)
         elif kind == "target":
             x, y = text.split(",")
             self.ui(ring=Point(x=int(x), y=int(y)))
         elif kind == "say":
-            self.ui(UiState.ACTING, text=text)
+            self.ui(UiState.ACTING, label=self.heading, text=text)
             self._speak(text)
         elif kind == "time":
             print(text, flush=True)

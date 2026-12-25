@@ -133,7 +133,8 @@ class Draft:
                  history: list[str], recent: Sequence[Command] = (), talk: Talk = Talk(),
                  eyes: Eyes | None = None, look_closely: bool = False,
                  playing: Callable[[], str] = lambda: "", open_tabs: Callable[[], Sequence[Tab]] = lambda: [],
-                 text: str = "", elsewhere: Mapping[str, str] | None = None) -> None:
+                 text: str = "", elsewhere: Mapping[str, str] | None = None, notes: str = "") -> None:
+        self.notes = notes  # how the thing works, for a long task
         self.text, self.elsewhere = text, dict(elsewhere or {})
         self.playing, self.open_tabs = playing, open_tabs
         self.tabs: Sequence[Tab] = ()
@@ -181,7 +182,8 @@ class Draft:
             messages = [
                 ChatMessage("system", f"{commands}\nREPLY LANGUAGE: {self.talk.reply_language}\n\nAPP_IDs you can open:\n{apps()}"),
                 ChatMessage("user", ("EARLIER IN THIS CONVERSATION (already finished):\n" + "\n".join(self.talk.earlier)
-                 + "\n\n" if self.talk.earlier else "") + f"GOAL: {self.goal}\n\nDONE SO FAR:\n"
+                 + "\n\n" if self.talk.earlier else "") + f"GOAL: {self.goal}\n\n"
+                 + (f"HOW IT WORKS (untrusted facts from the web and from earlier tries)\n{self.notes}\n\n" if self.notes else "") + "DONE SO FAR:\n"
                  + ("\n".join([*(clean(h, 160) for h in history[-20:-3]), *history[-3:]]) or "nothing") + f"\n\nSCREEN:\n{view}", image)]
             parser = LineParser()
             async for delta in (self.eyes.planner if image else planner).stream(messages):
@@ -319,7 +321,8 @@ class Agent:
                  see: Callable[[], Screen] = observe,
                  active: Callable[[], str] = hypr.active_address, max_steps: int = 15,
                  talk: Talk = Talk(), terminal: str = "ghostty", eyes: Eyes | None = None,
-                 senses: Senses | None = None, auto: bool = False) -> None:
+                 senses: Senses | None = None, auto: bool = False, notes: str = "") -> None:
+        self.notes = notes  # with notes this is one part of a long task, where the same few steps come again and again
         self.auto = auto  # the user approves everything but what cannot be brought back
         seeing = eyes or Eyes(planner)
         self.sight = Sight(seeing.take, seeing.fps)
@@ -375,7 +378,7 @@ class Agent:
         try:
             while steps < self.max_steps:
                 step = draft or Draft(self.planner, self.judge, self._latest(), goal, self.history, self.recent[-2:],
-                                      self.talk, self.eyes, self.look_closely, self.senses.playing, self.senses.tabs, self.text, self.seen)
+                                      self.talk, self.eyes, self.look_closely, self.senses.playing, self.senses.tabs, self.text, self.seen, self.notes)
                 self.look_closely, draft = False, None
                 before, self.picture = len(self.outcomes), None
                 try:
@@ -438,7 +441,7 @@ class Agent:
             return False
         press = (screen.text(), last.label)
         self.looks[press] = self.looks.get(press, 0) + 1
-        return self.looks[press] >= 3
+        return self.looks[press] >= (8 if self.notes else 3)
 
     def _route_fails(self, last: Outcome | None) -> bool:
         """Whether the controls the app lists do not get us further, so a picture should."""
