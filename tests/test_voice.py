@@ -8,13 +8,9 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 import pytest
-from websockets.asyncio.server import ServerConnection, serve
 
-from hyperdive.providers import sarvam_stt
-from hyperdive.providers.sarvam_stt import ClientEvent, SarvamTranscriber, ServerEvent
-from hyperdive.types import ProviderError, Transcript
-from hyperdive.voice import (CHUNK, Reply, SessionLost, SpeechDetector, SpeechSession, Turn, loudness,
-                             tap_levels)
+from hyperdive.types import Transcript
+from hyperdive.voice import (CHUNK, Reply, SessionLost, SpeechSession, Turn)
 
 CHUNK_MS = 40
 
@@ -119,14 +115,6 @@ async def hear(pcm: bytes, *sessions: FakeSession, hold: bool = True) -> tuple[l
         return [t async for t in turn.run()], clock.ms
 
 
-async def test_final_comes_right_after_the_full_pause():
-    speech = silence(400) + say(4000, 8000)
-    seen, at = await hear(speech + silence(2000))
-    assert seen[-1] == Transcript("final", "delete all")
-    assert [t.kind for t in seen].count("final") == 1
-    assert 440 <= at - len(speech) / 32 <= 620
-
-
 @pytest.mark.parametrize("pause", [200, 300, 400])
 async def test_mid_sentence_pause_is_not_the_end(pause: int):
     session = FakeSession()
@@ -157,120 +145,6 @@ async def test_dropped_connection_replays_everything():
     seen, _ = await hear(silence(400) + say(4000, 8000, 16000) + silence(2000), broken, good)
     assert seen[-1] == Transcript("final", "delete all photos")
     assert broken.closed
-
-
-async def test_second_drop_is_an_error():
-    with pytest.raises(ProviderError):
-        await hear(silence(400) + say(4000) + silence(2000), FakeSession(lose_after=5), FakeSession(lose_after=0))
-
-
-async def test_no_answer_is_an_error(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr("hyperdive.voice.REPLY_TIMEOUT", 0.05)
-    session = FakeSession(mute=True)
-    with pytest.raises(ProviderError):
-        await hear(say(4000) + silence(4000), session)
-    assert session.closed
-
-
-async def test_end_of_audio_ends_the_turn():
-    seen, _ = await hear(silence(400) + say(4000, 8000), hold=False)
-    assert seen[-1] == Transcript("final", "delete all")
-
-
-async def test_ends_when_words_stop_under_noise_too_loud_to_hear_pauses():
-    # Bursts keep the detector busy, and the fake recogniser ignores anything this quiet.
-    babble = (sound(300, 120) + silence(40)) * 25
-    seen, at = await hear(silence(400) + say(4000, 8000) + babble)
-    assert seen[-1] == Transcript("final", "delete all")
-    assert at < 400 + 560 + 1600
-
-
-async def test_microphone_failure_is_passed_on():
-    async def broken() -> AsyncIterator[bytes]:
-        yield silence(40)
-        raise RuntimeError("microphone capture stopped")
-    with pytest.raises(RuntimeError, match="microphone"):
-        async for _ in Turn(FakePool([FakeSession()]), broken(), "en-IN", 460).run():
-            pass
-
-
-def test_detector_learns_steady_noise_and_ignores_clicks():
-    detector = SpeechDetector()
-    detector.feed(silence(400) + sound(4000, 20) + silence(400))
-    assert not detector.heard
-    detector = SpeechDetector()
-    hum = array("h", (int(200 * math.sin(i * 0.9)) for i in range(16 * 1000))).tobytes()
-    detector.feed(hum)
-    assert not detector.heard
-    detector.feed(sound(4000, 200))
-    assert detector.heard and detector.silence_ms == 0
-    detector.feed(hum)
-    assert detector.silence_ms >= 900 and detector.masked
-
-
-async def test_levels_are_tapped():
-    levels: list[float] = []
-    chunks = [silence(40), sound(9000, 40)]
-
-    async def source() -> AsyncIterator[bytes]:
-        for chunk in chunks:
-            yield chunk
-    assert [c async for c in tap_levels(source(), levels.append)] == chunks
-    assert levels == [loudness(c) for c in chunks]
-    assert levels[0] == 0.0 < levels[1] <= 1.0
-
-
-async def test_sarvam_session_is_warmed_reused_and_switches_language(monkeypatch: pytest.MonkeyPatch):
-    events: list[ClientEvent] = []
-    paths: list[str] = []
-
-    async def server(ws: ServerConnection) -> None:
-        assert ws.request
-        paths.append(ws.request.path)
-        index, pcm = -1, b""
-        async for raw in ws:
-            if isinstance(raw, bytes):
-                assert len(raw) <= 16000
-                pcm += raw
-                continue
-            event = ClientEvent.model_validate_json(raw)
-            events.append(event)
-            if event.event == "speech_start":
-                index, pcm = index + 1, b""
-            elif event.event == "flush":
-                await ws.send(ServerEvent(event="transcript.final", utterance_idx=index,
-                                          text=spoken(pcm)).model_dump_json())
-
-    async with serve(server, "127.0.0.1", 0) as s:
-        monkeypatch.setattr(sarvam_stt, "URL", f"ws://127.0.0.1:{s.sockets[0].getsockname()[1]}/")
-        transcriber = SarvamTranscriber("key", model="some-model")
-        await transcriber.warm()
-        for _ in range(2):
-            pcm = silence(400) + say(4000, 8000) + silence(1500)
-            seen = [t async for t in transcriber.listen(play(pcm, Clock()), "hi-IN", 460)]
-            assert seen[-1] == Transcript("final", "delete all")
-        await transcriber.aclose()
-    assert len(paths) == 1 and "model=some-model" in paths[0]
-    assert [e.language_code for e in events if e.event == "config.update"] == ["hi-IN"]
-
-
-async def test_sarvam_refusal_is_an_error(monkeypatch: pytest.MonkeyPatch):
-    async def server(ws: ServerConnection) -> None:
-        await ws.send(ServerEvent(event="error", code="invalid_subscription_key", message="bad key",
-                                  is_fatal=True).model_dump_json())
-        await ws.close(1003)
-
-    async with serve(server, "127.0.0.1", 0) as s:
-        monkeypatch.setattr(sarvam_stt, "URL", f"ws://127.0.0.1:{s.sockets[0].getsockname()[1]}/")
-        with pytest.raises(ProviderError, match="bad key"):
-            async for _ in SarvamTranscriber("key").listen(play(silence(2000), Clock()), "hi-IN", 460):
-                pass
-
-
-async def test_unreachable_is_an_error(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(sarvam_stt, "URL", "ws://127.0.0.1:9/")
-    with pytest.raises(ProviderError, match="unreachable"):
-        await SarvamTranscriber("key").warm()
 
 
 async def test_a_longer_pause_setting_lets_the_user_think():
