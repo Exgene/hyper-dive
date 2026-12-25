@@ -43,7 +43,9 @@ NOT_PRESSED = {"password text", "terminal", "slider", "progress bar"}
 FIELDS = {"entry", "text", "combo box"}
 WEB_PAGE, HEADING, STATIC, PARAGRAPH = 95, 83, 116, 73
 WORDS = {STATIC, 29, PARAGRAPH}  # 29 is a label
-DIALOG, POPUPS = 16, {33, 41, 16}  # menu, popup menu, dialog: these lie on top of the rest
+MENUS = {33, 41}  # menu, popup menu
+DIALOG = 16
+POPUPS = {*MENUS, DIALOG}  # these lie on top of the rest
 LIST_BOX, TAB = 98, 37
 PARTS = {WEB_PAGE: "page", 110: "part", 63: "tool bar", DIALOG: "dialog", 41: "menu", 33: "menu", LIST_BOX: "list"}
 HAS_VALUE, HAS_TEXT = {42, 51, 52}, {11, 52, 61, 79}  # 11 is a combo box, 52 a spin button
@@ -54,9 +56,10 @@ HAS_STATE = {*CLICKABLE, DIALOG} - {88}
 ACTIVE, SHOWING, VISIBLE = 1 << 1, 1 << 25, 1 << 30
 CHECKED, EXPANDABLE, EXPANDED, FOCUSED, MODAL = 1 << 4, 1 << 9, 1 << 10, 1 << 12, 1 << 16
 PRESSED, SELECTED, SENSITIVE, GONE = 1 << 20, 1 << 23, 1 << 24, 1 << 6
-MIXED, INVALID = 1 << 0, 1 << 4  # in the second half of the state
+MIXED, INVALID, HAS_MENU = 1 << 0, 1 << 4, 1 << 10  # in the second half of the state
 TWO_STATES = {"check box", "check menu item", "radio button", "radio menu item", "toggle button", "switch"}
 MAX_ELEMENTS, MAX_NODES, MAX_SECONDS = 160, 3000, 1.0
+ELSEWHERE = -100_000  # where things go whose place on the desktop is unknown
 LONG_PAGE = 0.1  # seconds to search it once; twice would take too long
 MAX_UNSEEN, MAX_WORDS, MAX_ASKED = 45, 60, 500
 
@@ -200,7 +203,7 @@ class Screen:
                 break
             if "covered" in e.states:
                 covered += 1
-            elif e.offscreen:
+            elif e.offscreen and e.box:
                 unseen.append(f"[{e.id}] {e.role}: {_flat(e.name)}{_facts(e)}")
             else:
                 flush()
@@ -584,6 +587,7 @@ class Tree:
         self.asks_value = False
         self.front: tuple[str, Node] | None = None  # the window read last
         self.pages: list[tuple[Node, Box]] = []     # the web pages in it
+        self.tops: dict[Node, int] = {}             # the apps, each with its process
         self.labels: set[Node] = set()     # text that only repeats the control it is in
 
     @contextlib.contextmanager
@@ -657,7 +661,8 @@ class Tree:
                                                  GLib.Variant("(s)", (b,))) for b in new])):
             if pid:
                 self.pids[bus] = pid
-        mine = [n for n in found if self.pids.get(n.bus) == window.pid]
+        self.tops = {n: self.pids.get(n.bus, 0) for n in found}
+        mine = [n for n in found if self.tops[n] == window.pid]
         frames = [Node(*n) for kids in self._ask([Call(n, ACCESSIBLE, "GetChildren") for n in mine])
                   for n in kids or [] if n[1] != NO_NODE]
         facts = self._ask([q for f in frames for q in (_name(f), _state(f), _box(f))])
@@ -689,6 +694,9 @@ class Tree:
                 return False
             if element.role in FIELDS:
                 return self._focus(node)
+            if not self.asks_value and state[1] & HAS_MENU and element.box \
+                    and not any(area.holds((element.x, element.y)) for _, area in self.pages):
+                return False  # the menus of Chromium's own bars say yes and stay shut
             from gi.repository import GLib
             return self._ask([Call(node, ACTION, "DoAction", GLib.Variant("(i)", (0,)))])[0] is True
 
@@ -829,9 +837,23 @@ class Tree:
             nodes = nodes[:MAX_ASKED * 2 // 3] + nodes[-MAX_ASKED // 3:]
         items = self._describe(nodes, unseen, window, _scale(size, window), brief)
         self.pages = [(i.node, i.box) for i in items if i.role == WEB_PAGE and i.box]
-        view = _arrange(items, self._covered(items), window)
-        return replace(view, nodes=frozenset(nodes), pages=tuple(b for _, b in self.pages),
+        covered = self._covered(items)
+        menus = [] if self.asks_value or not window.active else self._menus(frame, window)
+        if menus:
+            items += self._describe(menus, {}, replace(window, x=ELSEWHERE, y=ELSEWHERE), 1.0, brief)
+        view = _arrange(items, covered, window)
+        return replace(view, nodes=frozenset([*nodes, *menus]), pages=tuple(b for _, b in self.pages),
                        truncated=view.truncated or cut or time.monotonic() > self.deadline)
+
+    def _menus(self, frame: Node, window: Window) -> list[Node]:
+        """What an open menu of the app itself offers. Chromium shows each in a nameless window of its own."""
+        apps = [n for n, pid in self.tops.items() if pid == window.pid and n.bus == frame.bus]
+        frames = [Node(*k) for kids in self._ask([Call(n, ACCESSIBLE, "GetChildren") for n in apps]) for k in kids or []]
+        others = [n for n in frames if n != frame and n.path != NO_NODE]
+        nameless = [n for n, name in zip(others, self._ask([_name(n) for n in others])) if name == ""]
+        found = [self._search(n, SHOWING, ROLES) or [] for n in nameless]
+        self._learn([n for part in found for n in part])
+        return [n for part in found if any(self.roles.get(n) in MENUS for n in part) for n in part]
 
     def _search(self, root: Node, state: int, roles: tuple[int, ...]) -> list[Node] | None:
         """Let the app itself find these, in reading order. None if it cannot (GTK 4)."""
@@ -1226,7 +1248,10 @@ def _arrange(items: list[Item], covered: set[Node], window: Window) -> View:
             rest = [t for t in out[-1].text.split(" · ") if not _repeats(t, i.name)]
             out[-1:] = [replace(out[-1], text=" · ".join(rest))] if rest else []
         states = _states(i) + (("covered",) if i.node in covered else ())
-        element = Element(0, i.kind, i.name, x, y, states, _value(i), "", not (inside and i.seen), i.range, i.box, i.node)
+        box = i.box
+        if i.box.x < ELSEWHERE // 2:  # in a menu whose place is unknown: it can only be activated
+            (x, y), box = (round(v) for v in everywhere.middle), None
+        element = Element(0, i.kind, i.name, x, y, states, _value(i), "", not (inside and i.seen), i.range, box, i.node)
         out.append(_Found(element, section(), row))
     return _number(out, titles)
 
