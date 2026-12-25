@@ -47,7 +47,8 @@ SKIP = 5.0       # leave a player that did not answer alone for this long
 ANSWER = 2.0     # longest wait for a player to accept a request
 CONFIRM = 2.0    # and to then show the effect
 LOADING = 8.0    # a track that is on its way may take the network's time
-HOLD = 0.1       # a new position or track must last this long to count
+HOLD = 0.1       # a new position must last this long to count
+SETTLE = 0.03    # and a new title this long, because the artist follows a moment later
 GAP = 1.5        # players come and go between two tracks
 ON_SCREEN = "use the controls in its window instead"
 
@@ -378,7 +379,7 @@ class Media:
                 since = None
             if self.now() >= end and since is None:
                 return None
-            bus.wait(0.05)
+            bus.wait(0.05 if since is None else max(0.005, min(0.05, since + hold - self.now())))
 
     def _say(self, r: Reading, note: str = "") -> str:
         p = self._playing(r)
@@ -449,9 +450,10 @@ class Media:
         """The track that is on afterwards, which can be the same one from its start. None if nothing happened."""
         bus.call(before.name, method)
         moved = False
+        back: float | None = None  # when the same track was first seen at its start
 
         def arrived(r: Reading) -> bool:
-            nonlocal moved
+            nonlocal moved, back
             if not r.title and before.title or not r.track and before.track or r.loading:
                 moved = True  # the old track is gone and the new one is not there yet
                 return False
@@ -459,14 +461,18 @@ class Media:
                 moved = True
                 return True
             start = bus.seeked(before.name)
-            return (before.position or 0) > 2 and (
-                r.position is not None and r.position < min(2.0, (before.position or 0) - 1)
-                or start is not None and start < 1)
+            if (before.position or 0) > 2 and (
+                    r.position is not None and r.position < min(2.0, (before.position or 0) - 1)
+                    or start is not None and start < 1):
+                back = self.now() if back is None else back
+                return self.now() - back >= HOLD - SETTLE
+            back = None
+            return False
 
-        now = self._until(bus, before.name, arrived, patience, HOLD)
+        now = self._until(bus, before.name, arrived, patience, SETTLE)
         here = before.name in bus.names()
         if now is None and (moved or not here):
-            now = self._until(bus, before.name, arrived, LOADING if here else GAP, HOLD)
+            now = self._until(bus, before.name, arrived, LOADING if here else GAP, SETTLE)
             if now is None and before.name not in bus.names():
                 raise RuntimeError(f"{before.app} closed instead of going to another track")
             if now is None:
