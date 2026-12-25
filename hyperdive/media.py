@@ -5,7 +5,8 @@ use asyncio.to_thread. describe() takes a few ms, control() waits until the play
 
 What players say cannot be trusted blindly. Chromium and Electron accept volume, shuffle and repeat
 without doing anything, move by their own step when asked to seek "by 10 seconds", and use one track
-id for every track. So each action is judged by what the player reports afterwards.
+id for every track. So each action is judged by what the player reports afterwards. Volume that a
+player only pretends to change is changed on the app's own audio stream instead.
 """
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ try:  # first use from two threads at once would load GLib twice, and its types 
     from gi.repository import Gio as _gio, GLib as _glib  # noqa: F401
 except ImportError:
     pass
+
+from .sound import Sound, Stream
 
 if TYPE_CHECKING:
     from gi.repository import Gio, GLib
@@ -59,7 +62,7 @@ class Playing:
     album: str
     position: float | None  # seconds
     length: float | None
-    volume: float | None    # 0 to 1, None if the player does not really offer it
+    volume: float | None    # 0 to 1, None if unknown
     shuffle: bool | None
     repeat: Repeat | None
     can_seek: bool
@@ -106,6 +109,13 @@ class Reading:
 
     def same_track(self, other: Reading) -> bool:
         return (self.title, self.artist, self.track) == (other.title, other.artist, other.track)
+
+
+class Mixer(Protocol):
+    """The sound server, see sound.py. Everything raises RuntimeError if it cannot be done."""
+    def streams(self, process: int, patience: float = ...) -> list[Stream]: ...
+    def set_volume(self, stream: Stream, volume: float) -> None: ...
+    def set_mute(self, stream: Stream, muted: bool) -> None: ...
 
 
 class Link(Protocol):
@@ -205,8 +215,10 @@ class Anchor:
 
 class Media:
     def __init__(self, connect: Callable[[], AbstractContextManager[Link]],
-                 now: Callable[[], float] = time.monotonic) -> None:
+                 now: Callable[[], float] = time.monotonic, sound: Mixer | None = None) -> None:
         self.connect = connect
+        self.sound = sound or Sound()
+        self.sound_from = 0.0            # when to ask the sound server again after it was too slow
         self.now = now
         self.lock = threading.Lock()     # guards what is remembered below
         self.turn = threading.Lock()     # one action at a time
@@ -220,7 +232,9 @@ class Media:
 
     def players(self) -> list[Playing]:
         with self.connect() as bus:
-            return [self._playing(r) for r in self._look(bus)]
+            found = self._look(bus)
+        return [self._playing(r) if self._own_volume(r) else replace(self._playing(r), volume=self._heard(r))
+                for r in found]
 
     def describe(self) -> str:
         found = [p for p in self.players() if p.title or p.status != "stopped"]
@@ -250,17 +264,16 @@ class Media:
                     said = self._seek(bus, before, 0.0, False)
                     now = self._read(bus, before.name) or before
                     return said if now.status == "playing" else self._play(bus, now)
+                case "volume" | "mute" | "unmute" if not self._try_volume(bus, before):
+                    return self._stream(bus, before, action)
                 case "volume":
-                    self._need_volume(bus, before)
                     base = (before.volume or 0.0) if action.relative else 0.0
                     return self._volume(bus, before, min(1.0, max(0.0, base + action.amount)))
                 case "mute":
-                    self._need_volume(bus, before)
                     if before.volume:
                         self.loud[before.owner] = before.volume
                     return self._volume(bus, before, 0.0)
                 case "unmute":
-                    self._need_volume(bus, before)
                     # Muted by someone else: half is safe for the ears.
                     return self._volume(bus, before, before.volume or self.loud.get(before.owner, 0.5))
                 case "shuffle":
@@ -326,7 +339,7 @@ class Media:
         return replace(r, position=min(here, r.length) if r.length else here)
 
     def _playing(self, r: Reading) -> Playing:
-        volume = r.volume if self.real_volume.get(r.owner, True) else None
+        volume = r.volume if self._own_volume(r) else None
         return Playing(r.name, r.app, r.status, r.title, r.artist, r.album, r.position, r.length, volume,
                        r.shuffle, r.repeat, r.can_seek)
 
@@ -512,17 +525,57 @@ class Media:
                 self.anchors[now.name] = Anchor(now, target, self.now())
         return self._say(now)
 
-    def _need_volume(self, bus: Link, r: Reading) -> None:
+    def _own_volume(self, r: Reading) -> bool:
+        return r.volume is not None and self.real_volume.get(r.owner, True)
+
+    def _try_volume(self, bus: Link, r: Reading) -> bool:
         """Chromium reports 100% and accepts any change without doing it. A small step tells."""
         if r.volume is not None and r.owner not in self.real_volume:
             probe = r.volume - 0.05 if r.volume >= 0.5 else r.volume + 0.05
             bus.set(r.name, "Volume", probe)
             self.real_volume[r.owner] = self._until(
-                bus, r.name, lambda now: now.volume is not None and now.volume != r.volume, 0.4) is not None
+                bus, r.name, lambda now: now.volume is not None and now.volume != r.volume, 0.25) is not None
             if self.real_volume[r.owner]:
                 bus.set(r.name, "Volume", r.volume)
-        if r.volume is None or not self.real_volume[r.owner]:
-            raise RuntimeError(f"{r.app} does not let others change its volume: {ON_SCREEN}")
+        return self._own_volume(r)
+
+    def _heard(self, r: Reading) -> float | None:
+        """How loud the app's own sound is, for a player that does not say."""
+        if self.now() < self.sound_from:
+            return None
+        try:
+            streams = self.sound.streams(r.process, LOOK)
+        except RuntimeError:
+            self.sound_from = self.now() + SKIP
+            return None
+        return max((0.0 if s.muted else s.volume for s in streams), default=None)
+
+    def _stream(self, bus: Link, before: Reading, action: MediaAction) -> str:
+        """Volume and mute of the app's own audio streams."""
+        streams = self.sound.streams(before.process)
+        if not streams:
+            raise RuntimeError(f"{before.app} is not sending any sound right now, so its volume cannot be changed: "
+                               + ("start playing first" if before.status != "playing" else ON_SCREEN))
+        now = max(s.volume for s in streams)
+        muted = action.verb == "mute"
+        target: float | None = None  # leave it
+        if action.verb == "volume":
+            target = min(1.0, max(0.0, (now if action.relative else 0.0) + action.amount))
+        elif action.verb == "unmute" and now == 0:
+            target = 0.5  # silenced by someone else: half is safe for the ears
+        for s in streams:
+            if target is not None:
+                self.sound.set_volume(s, target)
+            self.sound.set_mute(s, muted)
+        end = self.now() + CONFIRM
+        while True:
+            streams = self.sound.streams(before.process)
+            if streams and all(s.muted == muted and (target is None or abs(s.volume - target) < 0.02) for s in streams):
+                level = f"{round(100 * max(s.volume for s in streams))}%"
+                return f"{before.app} is now muted" if muted else f"volume of {before.app} is now {level}"
+            if self.now() >= end:
+                raise RuntimeError(f"the sound of {before.app} did not change: {ON_SCREEN}")
+            bus.wait(0.05)
 
     def _volume(self, bus: Link, before: Reading, target: float) -> str:
         bus.set(before.name, "Volume", target)

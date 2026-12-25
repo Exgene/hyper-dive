@@ -3,8 +3,9 @@ from dataclasses import dataclass, field, replace
 
 import pytest
 
-from hyperdive import media
+from hyperdive import media, sound
 from hyperdive.media import Media, MediaAction, Reading, app_name, clean, parse, reading
+from hyperdive.sound import Stream
 
 
 @dataclass
@@ -23,6 +24,26 @@ class Player:
     seeked: float | None = None
 
 
+class Mixer:
+    """A pretend sound server."""
+    def __init__(self, *streams: Stream) -> None:
+        self.found = {s.index: s for s in streams}
+        self.deaf = False
+        self.looks = 0
+
+    def streams(self, process, patience=1.0):
+        self.looks += 1
+        if self.deaf:
+            raise RuntimeError("the sound server does not answer")
+        return [s for s in self.found.values() if s.process == process]
+
+    def set_volume(self, stream, volume):
+        self.found[stream.index] = replace(self.found[stream.index], levels=(round(volume * sound.FULL),))
+
+    def set_mute(self, stream, muted):
+        self.found[stream.index] = replace(self.found[stream.index], muted=muted)
+
+
 class Bus:
     def __init__(self, **players: Player) -> None:
         self.players = players
@@ -31,11 +52,12 @@ class Bus:
         self.calls: list[str] = []
         self.dead: set[str] = set()
         self.reads: list[str] = []
+        self.sound = Mixer()
         for p in players.values():
             p.real = p.now.position or 0.0
 
     def media(self) -> Media:
-        return Media(lambda: nullcontext(self), lambda: self.time)
+        return Media(lambda: nullcontext(self), lambda: self.time, self.sound)
 
     def tick(self, seconds: float) -> None:
         self.time += seconds
@@ -343,12 +365,73 @@ def test_volume_and_mute():
     assert volume() == 1
 
 
+def pretender(*streams: Stream, **kw) -> tuple[Bus, Media]:
+    """A player that says 100% and ignores every change."""
+    bus, m = one(volume=1.0, process=7, ignores=("Volume",), **kw)
+    bus.sound = m.sound = Mixer(*streams)
+    return bus, m
+
+
+FULL = (sound.FULL,)
+
+
+def test_pretended_volume_is_changed_on_the_apps_own_streams():
+    bus, m = pretender(Stream(1, 7, FULL, False), Stream(2, 8, FULL, False), Stream(3, 7, FULL, False))
+    heard = lambda: [(round(s.volume, 2), s.muted) for s in bus.sound.found.values()]
+    assert m.control(parse("volume 40")) == "volume of A is now 40%"
+    assert heard() == [(0.4, False), (1, False), (0.4, False)]
+    assert m.control(parse("volume +10")) == "volume of A is now 50%"
+    assert m.control(parse("mute")) == "A is now muted"
+    assert heard() == [(0.5, True), (1, False), (0.5, True)]
+    assert m.players()[0].volume == 0
+    assert m.control(parse("unmute")) == "volume of A is now 50%"
+    assert "volume 50%" in m.describe()
+
+
+def test_a_player_without_volume_uses_its_streams_too():
+    bus, m = one(volume=None, process=7)
+    bus.sound = m.sound = Mixer(Stream(1, 7, FULL, False))
+    m.control(parse("mute"))
+    assert bus.sound.found[1].muted and bus.calls == []
+
+
 @pytest.mark.parametrize("text", ["volume 40", "volume 100", "mute", "unmute"])
-def test_pretended_volume_is_noticed(text):
-    bus, m = one(volume=1.0, ignores=("Volume",))
-    with pytest.raises(RuntimeError, match="volume"):
+def test_no_sound_to_change(text):
+    bus, m = pretender(Stream(2, 8, FULL, False))
+    with pytest.raises(RuntimeError, match="not sending any sound"):
         m.control(parse(text))
     assert m.players()[0].volume is None
+
+
+def test_sound_that_does_not_change_is_noticed(monkeypatch):
+    bus, m = pretender(Stream(1, 7, FULL, False))
+    monkeypatch.setattr(bus.sound, "set_volume", lambda stream, volume: None)
+    with pytest.raises(RuntimeError, match="did not change"):
+        m.control(parse("volume 40"))
+
+
+def test_looking_asks_the_sound_server_only_when_needed():
+    bus, m = one()
+    m.describe()
+    assert bus.sound.looks == 0
+    bus, m = pretender()
+    with pytest.raises(RuntimeError):
+        m.control(parse("mute"))
+    bus.sound.deaf, bus.sound.looks = True, 0
+    m.describe(), m.describe()
+    assert bus.sound.looks == 1
+    bus.tick(media.SKIP + 1)
+    m.describe()
+    assert bus.sound.looks == 2
+
+
+def test_helpers_belong_to_the_app_and_programs_it_started_do_not(monkeypatch):
+    parents = {30: 20, 20: 10, 40: 10, 50: 1, 10: 1}
+    names = {10: "browser", 20: "browser", 30: "browser", 40: "mpv", 50: "browser"}
+    monkeypatch.setattr(sound, "_parent", lambda p: parents.get(p, 0))
+    monkeypatch.setattr(sound, "_same_program", lambda a, b: names[a] == names[b])
+    assert [p for p in names if sound._same_app(p, 10)] == [10, 20, 30]
+    assert not sound._same_app(0, 10) and not sound._same_app(10, 0)
 
 
 def test_shuffle_and_repeat():
