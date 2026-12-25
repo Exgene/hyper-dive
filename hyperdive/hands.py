@@ -1,0 +1,216 @@
+"""Mouse and keyboard. DryHands only reports; RealHands uses uinput."""
+from __future__ import annotations
+
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from typing import Literal
+
+from . import hypr
+
+Button = Literal["left", "right"]
+
+KEYS = {"ctrl": "LEFTCTRL", "control": "LEFTCTRL", "shift": "LEFTSHIFT", "alt": "LEFTALT",
+        "super": "LEFTMETA", "enter": "ENTER", "return": "ENTER", "esc": "ESC", "escape": "ESC",
+        "tab": "TAB", "space": "SPACE", "backspace": "BACKSPACE", "delete": "DELETE",
+        "up": "UP", "down": "DOWN", "left": "LEFT", "right": "RIGHT", "home": "HOME",
+        "end": "END", "pageup": "PAGEUP", "pagedown": "PAGEDOWN", "-": "MINUS", "=": "EQUAL",
+        ",": "COMMA", ".": "DOT", "/": "SLASH", ";": "SEMICOLON", "'": "APOSTROPHE",
+        "[": "LEFTBRACE", "]": "RIGHTBRACE", "\\": "BACKSLASH", "`": "GRAVE"}
+KEYS |= {c: c.upper() for c in "abcdefghijklmnopqrstuvwxyz0123456789"}
+KEYS |= {f"f{i}": f"F{i}" for i in range(1, 13)}
+
+
+def key_names(combo: str) -> list[str]:
+    names = [KEYS.get(k.strip().lower()) for k in combo.split("+")]
+    if not names or None in names:
+        raise ValueError(f"unknown key: {combo}")
+    return ["KEY_" + n for n in names]
+
+
+@dataclass(frozen=True)
+class Clip:
+    kind: str  # MIME type
+    data: bytes
+    sensitive: bool = False  # copied from a password manager: keep it out of clipboard history
+
+
+# One clipboard entry often comes in several formats, but wl-copy can put back only one.
+# Text wins only when nothing more specific (copied files, a picture) is on offer.
+BEST = ("x-special/gnome-copied-files", "text/uri-list", "image/png", "image/", "text/plain", "text/")
+
+
+def best_kind(kinds: list[str]) -> str | None:
+    kinds = [k for k in kinds if "/" in k]  # skip X11 aliases such as UTF8_STRING
+    return next((k for want in BEST for k in kinds if k.startswith(want)), next(iter(kinds), None))
+
+
+class Clipboard:
+    """Lends the clipboard to a paste, then puts the user's own content back.
+
+    Apps fetch the text only after the keypress, so giving it back waits a moment in the
+    background. A second paste in that time keeps the first saved content.
+    """
+    RESTORE_AFTER = 0.25
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.lent = False
+        self.saved: Clip | None = None
+        self.timer: threading.Timer | None = None
+
+    def lend(self, text: str) -> None:
+        with self.lock:
+            if self.timer:
+                self.timer.cancel()
+                self.timer = None
+            if not self.lent:
+                self.saved = self._read()  # raises before anything of the user's is replaced
+                self.lent = True
+            self._write(Clip("text/plain;charset=utf-8", text.encode()))
+
+    def give_back_soon(self) -> None:
+        with self.lock:
+            if self.lent:
+                self.timer = threading.Timer(self.RESTORE_AFTER, lambda: self._restore(timer))
+                timer = self.timer
+                timer.start()
+
+    def _restore(self, timer: threading.Timer) -> None:
+        with self.lock:
+            if self.timer is not timer:  # another paste took over while this one waited
+                return
+            self.timer, self.lent = None, False
+            if self.saved:
+                self._write(self.saved)
+            else:
+                _run(["wl-copy", "--clear"])
+
+    def close(self) -> None:
+        if timer := self.timer:
+            timer.join()
+
+    @staticmethod
+    def _read() -> Clip | None:
+        listed = _run(["wl-paste", "--list-types"], check=False)
+        if listed.returncode:
+            if b"Nothing is copied" in listed.stderr:
+                return None
+            raise RuntimeError("clipboard could not be saved, so nothing was typed")
+        kinds = listed.stdout.decode(errors="replace").splitlines()
+        if not (kind := best_kind(kinds)):
+            return None
+        data = _run(["wl-paste", "--no-newline", "--type", kind]).stdout
+        return Clip(kind, data, sensitive="x-kde-passwordManagerHint" in kinds)
+
+    @staticmethod
+    def _write(clip: Clip) -> None:
+        # wl-copy stays behind to serve the data, so it must not hold a pipe we wait on.
+        hint = ["--sensitive"] if clip.sensitive else []
+        subprocess.run(["wl-copy", *hint, "--type", clip.kind], input=clip.data, check=True,
+                       timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _run(args: list[str], check: bool = True) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(args, capture_output=True, check=check, timeout=5)
+    except (subprocess.SubprocessError, OSError) as e:
+        raise RuntimeError(f"clipboard could not be saved, so nothing was typed ({args[0]})") from e
+
+
+class DryHands:
+    dry = True
+
+    def click(self, x: int, y: int, button: Button = "left", count: int = 1) -> None: pass
+    def scroll(self, direction: str, amount: int = 3) -> None: pass
+    def key(self, combo: str) -> None: key_names(combo)
+    def type(self, text: str, terminal: bool = False) -> None: pass
+    def focus(self, address: str) -> None: pass
+    def open(self, app: str) -> None: pass
+    def release(self) -> None: pass
+    def close(self) -> None: pass
+
+
+class RealHands(DryHands):
+    dry = False
+    NAME = "hyper-dive virtual input"
+    ADOPT = 0.4    # the compositor needs a moment to adopt a new device
+    SETTLE = 0.01  # let the app see the pointer arrive before the button goes down
+    HOLD = 0.008
+    BETWEEN_CLICKS = 0.04
+    AFTER_PASTE = 0.05  # apps fetch pasted text asynchronously: a following Enter must not overtake it
+
+    def __init__(self) -> None:
+        from evdev import UInput, ecodes as e
+        self.e = e
+        keys = [getattr(e, "KEY_" + n) for n in set(KEYS.values())]
+        self.ui = UInput({e.EV_KEY: keys + [e.BTN_LEFT, e.BTN_RIGHT],
+                          e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL]}, name=self.NAME)
+        self.ready_at = time.monotonic() + self.ADOPT
+        self.held: list[int] = []
+        self.clipboard = Clipboard()
+
+    def _wait_ready(self) -> None:
+        time.sleep(max(0.0, self.ready_at - time.monotonic()))
+
+    def _set(self, code: int, down: bool) -> None:
+        self.ui.write(self.e.EV_KEY, code, int(down))
+        self.ui.syn()
+        if down:
+            self.held.append(code)
+        elif code in self.held:
+            self.held.remove(code)
+
+    def _tap(self, codes: list[int]) -> None:
+        self._wait_ready()
+        try:
+            for c in codes:
+                self._set(c, True)
+            time.sleep(self.HOLD)
+        finally:
+            self.release()
+
+    def release(self) -> None:
+        for c in self.held[::-1]:
+            self._set(c, False)
+
+    def click(self, x: int, y: int, button: Button = "left", count: int = 1) -> None:
+        self._wait_ready()
+        hypr.move_cursor(x, y)
+        time.sleep(self.SETTLE)
+        for i in range(count):
+            if i:
+                time.sleep(self.BETWEEN_CLICKS)
+            self._tap([self.e.BTN_LEFT if button == "left" else self.e.BTN_RIGHT])
+
+    def scroll(self, direction: str, amount: int = 3) -> None:
+        self._wait_ready()
+        for _ in range(max(1, min(amount, 20))):
+            self.ui.write(self.e.EV_REL, self.e.REL_WHEEL, 1 if direction == "up" else -1)
+            self.ui.syn()
+            time.sleep(0.005)
+
+    def key(self, combo: str) -> None:
+        self._tap([getattr(self.e, n) for n in key_names(combo)])
+
+    def type(self, text: str, terminal: bool = False) -> None:
+        # Paste, so Devanagari, Kannada, Tamil etc. work under any keyboard layout.
+        try:
+            self.clipboard.lend(text)
+            self.key("ctrl+shift+v" if terminal else "ctrl+v")
+            time.sleep(self.AFTER_PASTE)
+        finally:
+            self.clipboard.give_back_soon()
+
+    def focus(self, address: str) -> None:
+        hypr.focus(address)
+
+    def open(self, app: str) -> None:
+        subprocess.Popen(["gtk-launch", app], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def close(self) -> None:
+        self.release()
+        self.clipboard.close()
+        self.ui.close()
