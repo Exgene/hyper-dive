@@ -1,0 +1,66 @@
+"""Programs written by a model: useful ones work, and none gets out."""
+import threading
+import time
+
+import pytest
+
+from hyperdive.script import Finished, Item, Script, ScriptError, Stopped
+
+
+class Spot(Item):
+    fields = frozenset({"x"})
+    x, secret = 5, "hidden"
+
+
+def run(source: str, seconds: float = 2.0, stop: threading.Event | None = None) -> str:
+    def result(text: object) -> None:
+        raise Finished(str(text))
+    return Script(source, {"result": result, "spot": Spot()}, seconds, stop).run()
+
+
+def test_a_program_like_the_ones_models_write():
+    assert run("""
+seen = set()
+best = {"level": 0}
+def grow(n, by=1):
+    global total
+    total += by
+    return [i * i for i in range(n) if i % 2]
+total = 0
+n = 1 if isinstance(best, dict) and not isinstance(best, (list, str)) else 0
+for word in "b a b c a".split():
+    if word in seen:
+        best["level"] += 1
+        continue
+    seen.add(word)
+while True:
+    a, b = grow(6), sorted(["10", "9"], key=lambda t: int(t))
+    if total >= 3: break
+try:
+    [][1]
+except IndexError:
+    total += 9 + n
+result(f"{best['level']} {a} {b[0]} {total} {spot.x} {1.236:.2f} {'yes' if 'a' in seen and not b == [] else 'no'}")
+""") == "2 [1, 9, 25] 9 13 5 1.24 yes"
+
+
+@pytest.mark.parametrize("source", [
+    "import os", "from os import system", "__import__('os')", "open('/etc/passwd')", "eval('1')", "().__class__", "spot.secret", "spot.__class__",
+    "result.__globals__", "(lambda: 0).__code__", "'{0.__class__}'.format(1)", "'%s' % 1", "f'{1:>999999}'", "[].__init__", "len.__self__",
+    "x = 'a' * 10**9", "2 ** 999999", "a = [0] * 90000\nwhile True: a.extend(a)", "a = 'x' * 90000\na = a.replace('x', 'y' * 5000)", "range(10**9)",
+    "def f(): return f()\nf()", "class A: pass", "x = 3\nwhile True: x = x * x", "raise ValueError", "with spot: pass", "del spot", "str.mro()", "getattr(spot, 'secret')", "getattr(result, '__globals__')", "spot.x = 4"])
+def test_nothing_gets_out(source: str):
+    with pytest.raises(ScriptError):
+        run(source)
+
+
+def test_it_can_always_be_stopped():
+    for endless in ("while True: pass", "while True:\n  try:\n    while True: pass\n  except: pass", "[0 for a in range(99999) for b in range(99999) if 0]"):
+        began = time.monotonic()
+        with pytest.raises(Stopped):
+            run(endless, 0.2)
+        assert time.monotonic() - began < 1
+    stop = threading.Event()
+    threading.Timer(0.1, stop.set).start()
+    with pytest.raises(Stopped):
+        run("while True: pass", 30, stop)
