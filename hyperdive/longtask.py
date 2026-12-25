@@ -130,7 +130,7 @@ class LongTask:
                 self.show(f"Part {number} of {len(self.parts)}{again}", part.part.title)
                 tried = await self.go(part.part, self._goal(part.part), part.notes(), min(self.PART_SECONDS, left))
                 part.tries += 1
-                self._learn(part, tried, await self._proven(tried, await self._review(part, tried)))
+                self._learn(part, tried, await self._judged(part, tried))
         return self.report()
 
     def _goal(self, part: Part) -> str:
@@ -220,8 +220,15 @@ class LongTask:
             return plan.steps
         return [p for p, odd in zip(plan.steps, foreign) if odd < FOREIGN] or plan.steps[:1]
 
-    async def _review(self, part: Progress, tried: Try) -> Lesson:
-        log = "\n".join(clean(line, 220) for line in tried.log[-40:])
+    async def _judged(self, part: Progress, tried: Try) -> Lesson:
+        found = await self._proven(tried, first := await self._review(part, tried))
+        if first.result and not found.result:  # it said more than was seen, so once more, with less
+            again = await self._review(part, tried, f"\nThis result claims more than LOG and SCREEN show: “{first.result}”. Give only the one score or level that the page showed.")
+            found = found.model_copy(update={"result": (await self._proven(tried, again)).result})
+        return found
+
+    async def _review(self, part: Progress, tried: Try, more: str = "") -> Lesson:
+        log = "\n".join(clean(line, 340) for line in tried.log[-40:])
         try:
             return await self._ask(Lesson, 'An assistant tried one part of a task on a desktop. Judge how it went, from the log and the screen only. '
                                    '{"finished": true if this part reached its end, "result": "the best score, level or result that the page itself showed, in LOG or SCREEN, with what it counts, a few words, or empty. A program can misread the page, so trust what the page said over what a program ended with", '
@@ -229,7 +236,7 @@ class LongTask:
                                    'which control, which command, what order; empty if nothing"}. '
                                    f'Write result in {self.language}.',
                                    f"REQUEST: {self.goal}\nPART: {part.part.title}: {part.part.goal}\nHOW IT WORKS\n{part.notes()}\n\nLOG\n{log}\n"
-                                   f"ENDED WITH: {clean(tried.result, 400)}\n\nSCREEN\n{tried.screen[:3500]}")
+                                   f"ENDED WITH: {clean(tried.result, 400)}\n\nSCREEN\n{tried.screen[:3500]}{more}")
         except (ProviderError, TimeoutError):
             return Lesson(finished=not tried.result.startswith(("stopped", "I ")))
 
@@ -237,7 +244,7 @@ class LongTask:
         """What the user is told must follow from what was seen. Being cut off is not the same as losing, for example."""
         if not found.result:
             return found
-        log = "\n".join(clean(line, 220) for line in tried.log[-30:])
+        log = "\n".join(clean(line, 340) for line in tried.log[-30:])
         try:
             sure = (await self.judge.judge(f"LOG\n{log}\nENDED WITH: {clean(tried.result, 400)}\nSCREEN AT THE END\n{tried.screen[:1800]}\n\nSTATEMENT: {found.result}",
                                            ["Do the log and the screen show that every part of the statement is true?"]))[0]
@@ -245,8 +252,7 @@ class LongTask:
             sure = 0.0
         if sure >= PROVEN:
             return found
-        plain = "" if tried.result.startswith(("stopped", "I ")) else clean(tried.result, 160)
-        return found.model_copy(update={"result": plain})
+        return found.model_copy(update={"result": ""})
 
     def _learn(self, part: Progress, tried: Try, found: Lesson) -> None:
         """A result with a number that was never on the screen is made up, so it is not told."""

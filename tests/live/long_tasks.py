@@ -54,11 +54,12 @@ async def play(goal: str, page: str = "", tries: int = 1) -> None:
         say("PART", f"{part} fast={what.fast} {what.address}")
         say("NOTES", notes.replace("\n", " | "))
         if what.fast:
-            if what.address and what.address.split("//")[-1].strip("/") not in page.split("//")[-1]:
-                await asyncio.to_thread(hands().web, what.address)
-                await asyncio.sleep(2)
             player = players.setdefault(what.title, Player(ai.thinker, ai.judge, hands(), confirm, lambda t: None, what.title,
                 find=lambda goal: Agent(ai.planner, ai.judge, hands(), say, confirm, reply, see=observe, max_steps=12, talk=Talk("English")).run(goal)))
+            address = player.address or what.address
+            if address and address.split("//")[-1].strip("/") not in page.split("//")[-1]:
+                await asyncio.to_thread(hands().web, address)
+                await asyncio.sleep(2)
             before = len(player.rounds)
             told = before
 
