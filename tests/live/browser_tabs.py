@@ -73,7 +73,7 @@ async def search() -> None:
 async def search_here() -> None:
     quit_all(); started(site, "shop")
     run = await live("google best biryani in hyderabad")
-    ok = until(lambda: "biryani" in front(), 6)
+    ok = until(lambda: "biryani" in front().lower(), 6)
     report("web search, browser in front", run, ok, seen())
 
 

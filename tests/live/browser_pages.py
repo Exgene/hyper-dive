@@ -24,7 +24,7 @@ say('form',[f.n.value,f.news.checked,f.city.value,(new FormData(f)).get('time'),
 site = Site({
     "long": f"<title>Lake Garden</title><h1>Lake Garden</h1>{LONG}<h2>Opening hours</h2><p>On Sundays the garden opens at 9:45 and closes at 17:20."
             f"</p>{LONG}<h2>Contact</h2><p>zebra crossing at the gate</p>"
-            "<script>let m=0;onscroll=()=>{m=Math.max(m,scrollY);clearTimeout(window.t);window.t=setTimeout(()=>say('scroll',Math.round(m)),150)}</script>",
+            "<script>let m=0;onscroll=()=>{m=Math.max(m,scrollY);clearTimeout(window.t);window.t=setTimeout(()=>say('scroll',innerHeight+scrollY>=document.documentElement.scrollHeight-5?'end':Math.round(m)),100)}</script>",
     "links": "<title>Library</title><h1>Library</h1>" + "".join(
         f"<p><a href='/{p}'>{t}</a> {WORDS}</p>" for p, t in (("one", "Rivers of Karnataka"), ("two", "Forests of Kerala"), ("three", "Temples of Hampi"))),
     "one": "<title>Rivers</title>rivers", "two": "<title>Forests</title>forests", "three": "<title>Temples</title>temples",
@@ -54,13 +54,11 @@ async def reading() -> None:
     report("answer from a long page", run, bool(re.search(r"9[:.]45", run.result + " ".join(run.actions))), seen())
     quit_all(); started(site, "long"); site.events.clear()
     run = await live("scroll to the bottom of the page")
-    await asyncio.sleep(.5)
-    far = int(site.last("scroll") or 0)
-    report("scroll to the bottom", run, far > 9000, f"scrolled to {far}")
+    report("scroll to the bottom", run, until(lambda: site.last("scroll") == "end", 1.5), f"scrolled to {site.last('scroll')}")
     quit_all(); started(site, "long"); site.events.clear()
     run = await live("find the word zebra on this page")
     await asyncio.sleep(.5)
-    report("find in page", run, int(site.last("scroll") or 0) > 9000 or "zebra crossing" in run.result, f"scrolled to {site.last('scroll')}")
+    report("find in page", run, site.last("scroll") == "end" or "zebra crossing" in run.result, f"scrolled to {site.last('scroll')}")
 
 
 async def link() -> None:
@@ -78,7 +76,7 @@ async def form() -> None:
 async def cookie() -> None:
     quit_all(); started(site, "cookie")
     run = await live("reject the cookies and show the recipe")
-    report("cookie banner", run, site.last("cookies") == "none" and site.got("recipe") == 1, str([e.name + e.value for e in site.events]))
+    report("cookie banner", run, until(lambda: site.got("recipe"), 1) and site.last("cookies") == "none" and site.got("recipe") == 1, str([e.name + e.value for e in site.events]))
 
 
 async def late() -> None:
@@ -129,7 +127,7 @@ async def zoom() -> None:
     quit_all(); started(site, "zoom")
     run = await live("make the page bigger")
     await asyncio.sleep(.5)
-    report("zoom", run, float(site.last("zoom") or 1) > 1, f"zoom {site.last('zoom')}")
+    report("zoom", run, 1 < float(site.last("zoom") or 1) <= 2, f"zoom {site.last('zoom')}")
 
 
 async def inside() -> None:
