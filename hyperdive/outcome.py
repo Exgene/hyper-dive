@@ -193,6 +193,7 @@ async def review(judge: Judge, goal: str, reply: str, outcomes: Sequence[Outcome
         f"Window in front: “{guard.clean(window.title)}” ({guard.clean(window.app)})" if window else "No window in front",
         *(f"{e.role} “{guard.clean(e.name)}” is {', '.join(e.states)}" for e in marked),
         *(f"field “{guard.clean(e.name)}” holds “{guard.clean(e.value)}”" for e in filled),
+        *([f"Text on the screen: “{guard.clean(' / '.join(w.text for w in screen.words), 900)}”"] if screen.words else []),
         *([f"Text that was read in the window: “{guard.clean(text, 1500)}”"] if text else []),
         f"Reply to the user: “{guard.clean(reply, 300)}”"])
     try:

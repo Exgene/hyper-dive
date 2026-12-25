@@ -356,7 +356,7 @@ class Live:
     """A stand-in for watch.Watcher."""
     made: list["Live"] = []
 
-    def __init__(self, window):
+    def __init__(self, window, fps=30):
         self.window, self.problem, self.closed, self.moved = window, "", False, True
         Live.made.append(self)
 

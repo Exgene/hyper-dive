@@ -16,8 +16,8 @@ BESIDE = 28  # pixels around a point that have to look the same
 
 
 class Sight:
-    def __init__(self, take: Callable[[Window], bytes | None]) -> None:
-        self.single = take
+    def __init__(self, take: Callable[[Window], bytes | None], fps: int = 30) -> None:
+        self.single, self.fps = take, fps
         self.lock = threading.RLock()        # a cancelled step may still be taking a picture while we close
         self.live = False                    # wanted, which does not mean that it works
         self.watcher: Watcher | None = None
@@ -49,7 +49,7 @@ class Sight:
                 self._stop()
             if not self.watcher and self.live and window.address not in self.refused:
                 try:
-                    self.watcher = Watcher(window).__enter__()
+                    self.watcher = Watcher(window, self.fps).__enter__()
                 except (WatchError, OSError):
                     self.refused.add(window.address)
             return self.watcher

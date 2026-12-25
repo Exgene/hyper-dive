@@ -161,6 +161,7 @@ class DryHands:
     def activate(self, element: screen.Element) -> bool: return False
     def set_value(self, element: screen.Element, value: float) -> bool: return False
     def scroll_to(self, element: screen.Element) -> bool: return False
+    def keyboard_to(self, element: screen.Element) -> bool: return False
     def arrange(self, verb: str, address: str, where: str = "") -> None: pass
     def release(self) -> None: pass
     def close(self) -> None: pass
@@ -281,6 +282,9 @@ class RealHands(DryHands):
 
     def scroll_to(self, element: screen.Element) -> bool:
         return screen.scroll_to(element)
+
+    def keyboard_to(self, element: screen.Element) -> bool:
+        return screen.focus(element)
 
     def workspace(self, target: str) -> None:
         hypr.go_to(target)

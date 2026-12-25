@@ -101,6 +101,7 @@ class Eyes:
     planner: Planner
     take: Callable[[Window], bytes | None] = picture.take
     show: Callable[[Window], bytes | None] | None = None  # the same, for a picture the model gets to see
+    fps: int = 30         # of the live view, while pictures are used
     pixels: bool = False  # the model counts in pixels of the picture, not 0 to 1000
 
 
@@ -244,6 +245,16 @@ def _label(cmd: Command, screen: Screen, target: Element | None, tabs: Sequence[
     return str(cmd)
 
 
+def page_entry(screen: Screen) -> Element | None:
+    """What to give the keyboard, so that the page gets a key and not the address bar. None if there is no need."""
+    def inside(e: Element) -> bool:
+        return any(p.holds((e.x, e.y)) for p in screen.pages)
+    if any("focused" in e.states and inside(e) for e in screen.elements):
+        return None
+    return next((e for e in screen.elements if e.node and inside(e) and e.role not in WRITABLE and not e.offscreen
+                 and "disabled" not in e.states), None)
+
+
 def same_words(a: str, b: str) -> bool:
     def words(s: str) -> list[str]:
         return "".join(" " if unicodedata.category(c)[0] in "PZ" else c for c in s.casefold()).split()
@@ -266,7 +277,8 @@ class Agent:
                  active: Callable[[], str] = hypr.active_address, max_steps: int = 15,
                  talk: Talk = Talk(), terminal: str = "ghostty", eyes: Eyes | None = None,
                  senses: Senses | None = None) -> None:
-        self.sight = Sight((eyes or Eyes(planner)).take)
+        seeing = eyes or Eyes(planner)
+        self.sight = Sight(seeing.take, seeing.fps)
         self.eyes, self.look_closely = replace(eyes, take=self.sight.take, show=self.sight.show) if eyes else None, False
         self.talk, self.terminal = talk, terminal
         self.planner, self.judge, self.hands, self.emit = planner, judge, hands, emit
@@ -296,6 +308,7 @@ class Agent:
         self.warned = False              # that a press would undo the one before it
         self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
         self.text = ""                   # what was read last
+        self.said: list[str] = []
         self.look_closely = False
         self.native = False              # the last click was the app's own action, without the pointer
 
@@ -478,6 +491,7 @@ class Agent:
             return "look"
         if cmd.verb == "say":
             self.emit("say", cmd.arg)
+            self.said.append(cmd.arg)
             self._note(str(cmd))
             return "next"
         if cmd.verb == "ask":
@@ -654,6 +668,8 @@ class Agent:
             case "set":
                 return await self._slide(label, screen, target, float(cmd.arg.split()[1]))
             case "scroll" if cmd.arg in {"top", "bottom"}:
+                if way := page_entry(before):
+                    await asyncio.to_thread(h.keyboard_to, way)
                 await asyncio.to_thread(h.key, "ctrl+home" if cmd.arg == "top" else "ctrl+end")
             case "scroll":
                 height = screen.active.height if screen.active else 0
@@ -710,7 +726,20 @@ class Agent:
         if cmd.verb == "click" and self.photo and (old := await self.photo) and (new := await self._snap(self.now)) \
                 and not await asyncio.to_thread(picture.same_spot, old, new, *picture.to_picture(before.active, target.x, target.y)):
             return self._record(label, "unseen", "it looks different now, but the app does not say what that means")
+        if cmd.verb in CLICKS | {"key"} and tabs and (told := await self._tab_news(tabs)):
+            return self._record(label, "changed", told)
         return self._record(label, "unchanged", "nothing changed")
+
+    async def _tab_news(self, before: Sequence[Tab]) -> str:
+        """A browser may show a tab long before the page in it."""
+        was = [(t.window.address, t.title) for t in before]
+        for _ in range(4):
+            now = [(t.window.address, t.title) for t in await _soon(self.senses.tabs, [])]
+            if now and len(now) != len(was):
+                fresh = [title for address, title in now if (address, title) not in was]
+                return f"{len(now)} browser tabs now, not {len(was)}" + (f"; new: “{guard.clean(fresh[0])}”" if fresh else "")
+            await asyncio.sleep(self.LOOK_AGAIN)
+        return ""
 
     def _no_field(self, screen: Screen) -> bool:
         """There are fields, but none has the keyboard, so text would go nowhere. After a click on a field, or
@@ -835,7 +864,7 @@ class Agent:
         except (RuntimeError, OSError):
             player = ""
         screen = self.now or await asyncio.to_thread(self.senses.see)
-        return await review(self.judge, goal, claim, self.outcomes, player, screen,
+        return await review(self.judge, goal, " ".join([*self.said[-3:], claim]), self.outcomes, player, screen,
                             self.history[0] if self.situated else "", self.text)
 
     async def _doubt(self, claim: str, goal: str) -> tuple[str, bool]:
