@@ -1,0 +1,120 @@
+"""Shared typed contract between the parts of hyper-dive. No logic lives here."""
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict
+
+
+class ProviderError(RuntimeError):
+    """Any failure from an AI provider, with a message fit to show the user."""
+
+
+@dataclass(frozen=True)
+class ChatMessage:
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
+@dataclass(frozen=True)
+class Transcript:
+    kind: Literal["partial", "final"]
+    text: str
+
+
+class Planner(Protocol):
+    def stream(self, messages: list[ChatMessage]) -> AsyncIterator[str]: ...
+    async def warm(self) -> None: ...
+    async def aclose(self) -> None: ...
+
+
+class Judge(Protocol):
+    async def judge(self, state: str, questions: list[str]) -> list[float]:
+        """Probability of "yes" for each question, in order."""
+        ...
+    async def warm(self) -> None: ...
+    async def aclose(self) -> None: ...
+
+
+class Transcriber(Protocol):
+    def listen(self, audio: AsyncIterator[bytes], language: str) -> AsyncIterator[Transcript]:
+        """One utterance of 16 kHz mono PCM16. Ends after the first final transcript."""
+        ...
+    async def warm(self) -> None: ...
+    async def aclose(self) -> None: ...
+
+
+class Speaker(Protocol):
+    def stream(self, text: str) -> AsyncIterator[bytes]:
+        """24 kHz mono PCM16."""
+        ...
+    async def warm(self) -> None: ...
+    async def aclose(self) -> None: ...
+
+
+class Vision(Protocol):
+    async def locate(self, image: bytes, target: str) -> Point | None:
+        """Centre of the named control in a PNG or JPEG, in image pixels. None if not found."""
+        ...
+    async def warm(self) -> None: ...
+    async def aclose(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class Providers:
+    """Every AI model hyper-dive uses. Nothing else may call a model directly."""
+    planner: Planner
+    judge: Judge
+    transcriber: Transcriber
+    speaker: Speaker | None
+    vision: Vision | None = None
+
+
+@dataclass(frozen=True)
+class Window:
+    address: str
+    app: str        # Hyprland "class"
+    title: str
+    pid: int
+    x: int
+    y: int
+    width: int
+    height: int
+    active: bool = False
+
+
+class UiState(StrEnum):
+    LISTENING = "listening"
+    THINKING = "thinking"
+    ACTING = "acting"
+    CONFIRM = "confirm"
+    DONE = "done"
+    ERROR = "error"
+    HIDDEN = "hidden"
+
+
+class Point(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    x: int
+    y: int
+
+
+class UiUpdate(BaseModel):
+    """App to popup, one JSON object per line. Fields left as None do not change."""
+    model_config = ConfigDict(extra="forbid")
+    state: UiState | None = None
+    text: str | None = None
+    sub: str | None = None
+    label: str | None = None
+    level: float | None = None
+    ring: Point | None = None
+
+
+class UiEvent(BaseModel):
+    """Popup to app, one JSON object per line."""
+    model_config = ConfigDict(extra="forbid")
+    event: Literal["submit", "typing", "allow", "refuse", "dismiss"]
+    text: str = ""
