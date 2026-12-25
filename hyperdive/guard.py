@@ -5,7 +5,7 @@ import asyncio
 import re
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -27,6 +27,7 @@ ROWS = {"list item", "tree item", "table cell"}
 class Verdict:
     action: Literal["allow", "ask", "deny"]
     why: str
+    off_goal: bool = False  # needs approval, but clearly has nothing to do with the request
 
 
 # --- Reading untrusted names ---------------------------------------------------------------------
@@ -96,6 +97,8 @@ HARMLESS = {fold(n) for n in (
     "cancel|back|go back|next page|previous page|new tab|reload|refresh|search|menu|home|scroll to bottom|"
     "खोजें|वापस|पीछे|नया टैब|रद्द करें|शोधा|मागे|रद्द करा|ಹುಡುಕಿ|ಹಿಂದೆ|ಹೊಸ ಟ್ಯಾಬ್|ರದ್ದುಮಾಡಿ|தேடு|பின்செல்|ரத்து செய்|"
     "వెతుకు|వెనుకకు|రద్దు చేయి|খুঁজুন|পিছনে|বাতিল করুন").split("|")}
+# "Buy now" for "add it to my wishlist" scored 0.91; what people did ask for, in any words, at most 0.58.
+FOREIGN = 0.8
 # Pressing these again takes them back.
 TOGGLES = re.compile(r"(mute|unmute|shuffle|repeat)( (on|off|all|one))?")
 MOVES = re.compile(r"(go to|open) (the )?(artist|album|song|playlist|queue|library|channel|home|top|(previous|next|first|last) page)$|close (the )?(mini ?)?(player|menu|sidebar|panel|search)( page)?$")
@@ -340,7 +343,8 @@ class Checker:
         self.before = list(before)
         self.place, self.with_goal = places(screen, goal)
         clicks = [Command("click", str(e.id)) for e in screen.elements[:MAX_PRESCREEN]]
-        clicks = [c for c in clicks if rules(c, screen) is None]
+        ruled = {c: rules(c, screen) for c in clicks}
+        clicks = [c for c in clicks if not ruled[c] or ruled[c].action == "ask"]
         self.slot = {c.arg: n for n, c in enumerate(clicks)}
         self.ready: asyncio.Task[list[Risk]] | None = None
         if clicks:
@@ -372,12 +376,14 @@ class Checker:
         before = self.before[-2:]
         if cmd.mutates:
             self.before.append(cmd)
-        if verdict := rules(cmd, self.screen, self.tabs, self.goal):
-            return verdict
+        ruled = rules(cmd, self.screen, self.tabs, self.goal)
+        if ruled and (ruled.action != "ask" or cmd.verb not in CLICKS):
+            return ruled
         try:
-            return (await self.risk(cmd, before if cmd.verb == "key" else ())).verdict()
+            risk = await self.risk(cmd, before if cmd.verb == "key" else ())
+            return replace(ruled, off_goal=risk.off_goal >= FOREIGN) if ruled else risk.verdict()
         except Exception as e:  # whatever went wrong, the user decides
-            return Verdict("ask", f"safety check unavailable ({type(e).__name__})")
+            return ruled or Verdict("ask", f"safety check unavailable ({type(e).__name__})")
 
     def cancel(self) -> None:
         if self.ready:

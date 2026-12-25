@@ -11,7 +11,7 @@ from . import guard, hypr, picture
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands
 from .media import Playing
-from .outcome import MET, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, find_again, flipped, holds, new_playback, only_focus, only_selected, pictured, review, same_control, typed, window_done
+from .outcome import MET, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, find_again, flipped, holds, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
 from .screen import Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -319,6 +319,7 @@ class Agent:
         self.checked: asyncio.Task[Review | None] | None = None  # was the request met by what the last step did?
         self.names: dict[Node, list[str]] = {}  # what a button was called each time it was pressed
         self.undo: dict[Node, str] = {}  # buttons that did their work and now offer the opposite
+        self.turned_down: set[str] = set()
         self.warned = False              # that a press would undo the one before it
         self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
         self.text = ""                   # what was read last
@@ -542,6 +543,10 @@ class Agent:
                 return "look"
         if target and verdict.action == "allow" and cmd.verb in CLICKS and self.spent.get(target.name):
             verdict = guard.Verdict("ask", "it needed your approval before, and this presses it once more")
+        if verdict.off_goal and label not in self.turned_down:
+            self.turned_down.add(label)  # if the planner insists, the user decides
+            self._record(label, "skipped", "not pressed: it does not serve the request. Is there another way?")
+            return "look"
         if verdict.action == "ask" and not await self.confirm(label, verdict.why):
             verdict = guard.Verdict("deny", "you said no")
             self.emit("deny", f"{label}: {verdict.why}")
@@ -861,6 +866,9 @@ class Agent:
 
     async def _finish(self, claim: str, goal: str, draft: Draft) -> str:
         """`done` is a claim. It reaches the user as a success only if the facts agree."""
+        if invented := await self._invented(claim, goal):
+            self.said.clear()
+            return await self._not_finished(f"“{invented}” is not shown anywhere, so it is not a result of what was done", draft, look=True)
         if self.checked and (found := await self.checked) and found.met >= MET:
             return claim
         last = self.outcomes[-1] if self.outcomes else None
@@ -887,13 +895,33 @@ class Agent:
             doubt = doubt or f"the last action did not work as far as anyone can tell: {last}"
         if not doubt:
             return claim
+        return await self._not_finished(doubt, draft, look=again and (bad or self.challenges + 1 == self.CHALLENGES))
+
+    async def _not_finished(self, doubt: str, draft: Draft, look: bool) -> str:
         self.challenges += 1
         if self.challenges <= self.CHALLENGES:
             self._note(f"(not finished: {doubt})")
-            if again and (bad or self.challenges == self.CHALLENGES):
+            if look:
                 await self._look_closely(draft.screen)
             return "look"
         return f"stopped: I could not confirm that it is done. {self._account()}"
+
+    async def _invented(self, claim: str, goal: str) -> str:
+        """A number in the answer that nothing here shows. Models work out what an app should say, also after
+        pressing the wrong keys, and give that as its result."""
+        claimed = numbers(" ".join([*self.said, claim]))
+        if not self.outcomes or not claimed:
+            return ""
+        screen = self.now = self.now or await asyncio.to_thread(self.senses.see)
+        told = [h for h in self.history if not h.startswith("say ")]
+        missing = claimed - numbers("\n".join([goal, *told, *map(str, self.outcomes), screen.text(), self.text]))
+        if missing:
+            missing -= numbers(await _soon(self.senses.playing, ""))
+        image = await self._snap(screen) if missing else None
+        for number in sorted(missing)[:3]:
+            if not image or not await written(self.eyes.planner, number, image):
+                return number
+        return ""
 
     async def _review(self, claim: str, goal: str) -> Review | None:
         try:
