@@ -1,27 +1,20 @@
 """Planner, judge and voice for any service that speaks the OpenAI protocol."""
 from __future__ import annotations
 
+import base64
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
-from typing import Annotated
+from typing import Annotated, Literal
 
 import httpx
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from ..types import ChatMessage, Judge, Planner, ProviderError, Speaker, Vision
+from ..types import ChatMessage, Judge, Planner, ProviderError, Speaker
 from .http import JSON, Connections, ErrorReply
 from .registry import REGISTRY, Choice, Effort, Env, Provider, api_key, register
 from .text import speakable
 
 MAX_TOKENS = 300
-
-
-def chat_vision(url: str, key: str, choice: Choice, env: Env, effort: Effort | None = None) -> Vision:
-    from ..vision import ChatVision, Coordinates
-    wanted = env.get("HYPERDIVE_VISION_COORDINATES", "").strip().lower() or Coordinates.THOUSAND
-    if wanted not in list(Coordinates):
-        raise ProviderError("HYPERDIVE_VISION_COORDINATES must be pixels or thousand")
-    return ChatVision(url, key, choice.required_model(), Coordinates(wanted), choice.effort or effort)
 
 
 @dataclass(frozen=True)
@@ -39,7 +32,7 @@ class Endpoint:
                            size, read_timeout=10, transport=transport)
 
     def request(self, messages: list[ChatMessage], stream: bool, limit: int, temperature: float) -> str:
-        body = ChatRequest(model=self.model, messages=messages, stream=stream, reasoning_effort=self.effort)
+        body = ChatRequest(model=self.model, messages=[_wire(m) for m in messages], stream=stream, reasoning_effort=self.effort)
         if self.modern_limits:
             body.max_completion_tokens = limit
         else:
@@ -47,9 +40,35 @@ class Endpoint:
         return body.model_dump_json(exclude_none=True)
 
 
+class ImageUrl(BaseModel):
+    url: str
+
+
+class ImagePart(BaseModel):
+    type: Literal["image_url"] = "image_url"
+    image_url: ImageUrl
+
+
+class TextPart(BaseModel):
+    type: Literal["text"] = "text"
+    text: str
+
+
+class WireMessage(BaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: str | list[ImagePart | TextPart]
+
+
+def _wire(m: ChatMessage) -> WireMessage:
+    if m.image is None:
+        return WireMessage(role=m.role, content=m.content)
+    picture = ImageUrl(url=f"data:image/jpeg;base64,{base64.b64encode(m.image).decode()}")
+    return WireMessage(role=m.role, content=[ImagePart(image_url=picture), TextPart(text=m.content)])
+
+
 class ChatRequest(BaseModel):
     model: str
-    messages: list[ChatMessage]
+    messages: list[WireMessage]
     stream: bool
     temperature: float | None = None
     max_tokens: int | None = None
@@ -213,12 +232,9 @@ class Service:
     def speaker(self, choice: Choice, env: Env) -> Speaker:
         return OpenAISpeaker(self.endpoint(choice, env), self._setting("VOICE", env, "alloy"))
 
-    def vision(self, choice: Choice, env: Env) -> Vision:
-        return chat_vision(self._setting("URL", env, self.url), self._key(env), choice, env)
-
     def provider(self) -> Provider:
         return Provider(self.name, planner=self.planner, judge=self.judge, speaker=self.speaker,
-                        vision=self.vision)
+                        vision=self.planner)
 
 
 for service in (Service("openai", "https://api.openai.com/v1", "OPENAI_API_KEY", modern_limits=True),

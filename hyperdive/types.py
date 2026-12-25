@@ -17,6 +17,7 @@ class ProviderError(RuntimeError):
 class ChatMessage:
     role: Literal["system", "user", "assistant"]
     content: str
+    image: bytes | None = None  # JPEG
 
 
 @dataclass(frozen=True)
@@ -56,14 +57,6 @@ class Speaker(Protocol):
     async def aclose(self) -> None: ...
 
 
-class Vision(Protocol):
-    async def locate(self, image: bytes, target: str) -> Point | None:
-        """Centre of the named control in a PNG or JPEG, in image pixels. None if not found."""
-        ...
-    async def warm(self) -> None: ...
-    async def aclose(self) -> None: ...
-
-
 @dataclass(frozen=True)
 class Providers:
     """Every AI model hyper-dive uses. Nothing else may call a model directly."""
@@ -71,7 +64,7 @@ class Providers:
     judge: Judge
     transcriber: Transcriber
     speaker: Speaker | None
-    vision: Vision | None = None
+    vision: Planner | None = None  # a planner that also understands ChatMessage.image
 
 
 @dataclass(frozen=True)
@@ -85,6 +78,18 @@ class Window:
     width: int
     height: int
     active: bool = False
+    workspace: str = ""
+    floating: bool = False
+    fullscreen: bool = False
+
+
+@dataclass(frozen=True)
+class Workspace:
+    name: str
+    monitor: str
+    windows: int
+    visible: bool  # shown on its monitor right now
+    current: bool  # and that monitor has focus
 
 
 class UiState(StrEnum):

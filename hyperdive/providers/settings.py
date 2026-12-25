@@ -10,8 +10,8 @@ HYPERDIVE_TRANSCRIBER  speech to text. Default sarvam
 HYPERDIVE_SPEAKER      spoken replies. Default sarvam
 HYPERDIVE_SPEAK        0 turns spoken replies off
 HYPERDIVE_TTS_MODEL    voice model used when HYPERDIVE_SPEAKER names none
-HYPERDIVE_VISION       finds controls in a picture of the screen. Off unless set.
-HYPERDIVE_VISION_COORDINATES  how that model counts positions: thousand (default) or pixels.
+HYPERDIVE_VISION       planner used when an app does not list its controls. It gets a picture of
+                       that window, so the model must accept images. Off unless set.
 
 Providers and their keys (a key is only needed if a role uses that provider):
   sarvam      SARVAM_API_KEY      every role

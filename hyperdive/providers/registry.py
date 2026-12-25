@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, Self, TypeVar, get_args
 
-from ..types import Judge, Planner, ProviderError, Speaker, Transcriber, Vision
+from ..types import Judge, Planner, ProviderError, Speaker, Transcriber
 
 T = TypeVar("T")
 Env = Mapping[str, str]
@@ -47,7 +47,7 @@ class Provider:
     judge: Callable[[Choice, Env], Judge] | None = None
     transcriber: Callable[[Choice, Env], Transcriber] | None = None
     speaker: Callable[[Choice, Env], Speaker] | None = None
-    vision: Callable[[Choice, Env], Vision] | None = None
+    vision: Callable[[Choice, Env], Planner] | None = None
 
 
 REGISTRY: dict[str, Provider] = {}

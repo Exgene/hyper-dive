@@ -18,7 +18,6 @@ from hyperdive.providers.registry import REGISTRY
 from hyperdive.providers.sarvam import PUBLIC_VOICE_MODEL, SarvamJudge, SarvamSpeaker, chat, script_of
 from hyperdive.providers.text import MAX_CHARS
 from hyperdive.types import ChatMessage, ProviderError
-from hyperdive.vision import ChatVision, Coordinates
 
 ASK = [ChatMessage("user", "open a tab")]
 ENV = {"SARVAM_API_KEY": "k"}
@@ -360,7 +359,7 @@ async def test_default_providers(fake_modules):
                                "HYPERDIVE_TRANSCRIBER": "sarvam:other"})
     assert ai.transcriber == ("k", "other")
     assert isinstance(ai.judge, ChatJudge)
-    assert isinstance(ai.vision, ChatVision) and ai.vision.effort == "none"
+    assert isinstance(ai.vision, OpenAIPlanner)
     assert str(ai.vision.net.http.base_url) == "https://api.sarvam.ai/v2/"
     with pytest.raises(ProviderError, match="https://indus.sarvam.ai/key-management"):
         load_providers({})
@@ -403,12 +402,7 @@ async def test_compatible_services_come_from_settings_alone(fake_modules):
         "HYPERDIVE_JUDGE": "my-box:j", "HYPERDIVE_SPEAKER": "my-box:s", "HYPERDIVE_MY_BOX_VOICE": "v",
         "HYPERDIVE_VISION": "my-box:see"})
     assert isinstance(ai.judge, ChatJudge) and isinstance(ai.speaker, OpenAISpeaker)
-    assert ai.speaker.voice == "v" and ai.vision.model == "see"
-    assert ai.vision.coordinates is Coordinates.THOUSAND and ai.vision.effort is None
-    pixels = load_providers(ENV | {"HYPERDIVE_VISION": "sarvam:x", "HYPERDIVE_VISION_COORDINATES": "pixels"})
-    assert pixels.vision.coordinates is Coordinates.PIXELS
-    with pytest.raises(ProviderError, match="COORDINATES"):
-        load_providers(ENV | {"HYPERDIVE_VISION": "sarvam:x", "HYPERDIVE_VISION_COORDINATES": "inches"})
+    assert ai.speaker.voice == "v" and ai.vision.endpoint.model == "see"
 
 
 @pytest.mark.parametrize("env,message", [
@@ -427,7 +421,7 @@ def test_nothing_outside_the_package_names_a_model_or_address():
     root = Path(__file__).parent.parent / "hyperdive"
     found = []
     for path in root.glob("*.py"):
-        if path.name in {"vision.py"}:
+        if path.name in set():
             continue
         tree = ast.parse(path.read_text())
         docs = {id(n.body[0].value) for n in ast.walk(tree)
@@ -437,3 +431,17 @@ def test_nothing_outside_the_package_names_a_model_or_address():
                   if isinstance(n, ast.Constant) and isinstance(n.value, str)
                   and id(n) not in docs and pattern.search(n.value)]
     assert not found
+
+
+async def test_pictures_are_sent_in_the_common_format():
+    seen = []
+
+    def handler(req):
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"look"}}]}\n\ndata: [DONE]\n\n')
+    p = OpenAIPlanner(Endpoint("x", "http://x/v1", "m"), httpx.MockTransport(handler))
+    assert [t async for t in p.stream([ChatMessage("system", "s"), ChatMessage("user", "u", b"jpg")])] == ["look"]
+    plain, rich = seen[0]["messages"]
+    assert plain == {"role": "system", "content": "s"}
+    assert rich["content"][0]["image_url"]["url"] == "data:image/jpeg;base64,anBn" and rich["content"][1]["text"] == "u"
+    await p.aclose()
