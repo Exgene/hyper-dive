@@ -77,7 +77,10 @@ class Sight:
             if watcher.find(old, around).kind != "same" or not (now := watcher.latest()):
                 return False
             changed = picture.changed_tiles(seen, jpeg(now), *place)  # one more letter is too little for find()
-            return changed is not None and not changed & NEAR
+            if changed is None or changed & NEAR:
+                return False
+        # Always one picture made just now. The newest one of a live view can be old if the stream is late,
+        # and then a button that was swapped meanwhile looked the same in 2 of 67 tries.
         new = self.single(window)
         if new == seen:
             return True
