@@ -58,20 +58,30 @@ def to_picture(window: Window, x: int, y: int) -> tuple[float, float]:
 
 
 SPOT, DIFFERENT = 28, 14  # pixels around a point; mean difference of brightness, of 255. JPEG alone makes about 2
+BESIDE, TILE = 160, 40    # a label can be much wider than the spot; it is compared in tiles, so a word is not lost in them
+FAINT, FEW = 40, 10       # an unchanged picture has no pixel that differs by more; one more letter changes about 40
+CARET = 3                 # a text cursor is not wider
+
+
+def _open(data: bytes) -> GdkPixbuf.Pixbuf:
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+    loader = GdkPixbuf.PixbufLoader()
+    loader.write(data)
+    loader.close()
+    return loader.get_pixbuf()
 
 
 def same_spot(old: bytes, new: bytes, across: float, down: float) -> bool:
-    """Whether two pictures of a window look alike around one point, given in parts of its side."""
+    """After a click: whether it looks about the same there. Forgives the highlight of a button under the pointer."""
     import gi
     gi.require_version("GdkPixbuf", "2.0")
     from gi.repository import GdkPixbuf, GLib
     spots: list[bytes] = []
     try:
         for data in (old, new):
-            loader = GdkPixbuf.PixbufLoader()
-            loader.write(data)
-            loader.close()
-            image = loader.get_pixbuf()
+            image = _open(data)
             wide, high = image.get_width(), image.get_height()
             x, y = int(across * wide), int(down * high)
             left, top = max(0, x - SPOT), max(0, y - SPOT)
@@ -81,3 +91,36 @@ def same_spot(old: bytes, new: bytes, across: float, down: float) -> bool:
     except (GLib.Error, TypeError, AttributeError):
         return False
     return len(spots[0]) == len(spots[1]) and sum(abs(a - b) for a, b in zip(*spots)) / len(spots[0]) < DIFFERENT
+
+
+def changed_tiles(old: bytes, new: bytes, across: float, down: float) -> set[int] | None:
+    """Before a click: which parts of the strip around the point are not what they were, counted from the
+    point: 0 is the spot itself, -1 and 1 are beside it. Strict: another word on the same button counts.
+    None if the pictures cannot be compared."""
+    from gi.repository import GLib
+    try:
+        a, b = _open(old), _open(new)
+    except (GLib.Error, TypeError, AttributeError):
+        return None
+    if (a.get_width(), a.get_height()) != (b.get_width(), b.get_height()):
+        return None
+    wide, high, n, row = a.get_width(), a.get_height(), a.get_n_channels(), a.get_rowstride()
+    if (b.get_n_channels(), b.get_rowstride()) != (n, row):
+        return None
+    before, after = a.get_pixels(), b.get_pixels()
+    x, y = int(across * wide), int(down * high)
+    top, bottom = max(0, y - SPOT), min(high, y + SPOT)
+    edges = {0: (x - SPOT, x + SPOT)}
+    for i in range((BESIDE - SPOT) // TILE):
+        edges[i + 1] = x + SPOT + i * TILE, x + SPOT + (i + 1) * TILE
+        edges[-i - 1] = x - SPOT - (i + 1) * TILE, x - SPOT - i * TILE
+    found: set[int] = set()
+    for tile, (left, right) in edges.items():
+        left, right = max(0, left), min(wide, right)
+        if left >= right:
+            continue
+        differ = [c for r in range(top, bottom) for c in range(left, right)
+                  if any(abs(before[r * row + c * n + k] - after[r * row + c * n + k]) > FAINT for k in range(3))]
+        if len(differ) > FEW and len(set(differ)) > CARET:
+            found.add(tile)
+    return found

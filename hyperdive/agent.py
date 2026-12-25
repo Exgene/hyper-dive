@@ -294,7 +294,7 @@ class Agent:
         self.names: dict[Node, list[str]] = {}  # what a button was called each time it was pressed
         self.undo: dict[Node, str] = {}  # buttons that did their work and now offer the opposite
         self.warned = False              # that a press would undo the one before it
-        self.spent: list[str] = []       # risky controls that were pressed, maybe with success
+        self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
         self.text = ""                   # what was read last
         self.look_closely = False
         self.native = False              # the last click was the app's own action, without the pointer
@@ -511,6 +511,8 @@ class Agent:
                 self.now = self.now or screen
                 await self._watch(1.0 if draft.pictured else 0.3)  # it may still be loading
                 return "look"
+        if target and verdict.action == "allow" and cmd.verb in CLICKS and self.spent.get(target.name):
+            verdict = guard.Verdict("ask", "it needed your approval before, and this presses it once more")
         if verdict.action == "ask" and not await self.confirm(label, verdict.why):
             verdict = guard.Verdict("deny", "you said no")
             self.emit("deny", f"{label}: {verdict.why}")
@@ -540,7 +542,7 @@ class Agent:
         self.native = False
         self.risky = verdict.action == "ask"
         if self.risky and target and cmd.verb in CLICKS:
-            self.spent.append(target.name)
+            self.spent[target.name] = False
         if self.photo and cmd.verb in CLICKS and not (await asyncio.wait({self.photo}, timeout=0.3))[0]:
             self.photo = None  # it would show the window after the click, as if nothing had changed
         self.acted = time.monotonic()
@@ -550,6 +552,8 @@ class Agent:
             self._record(label, "failed", f"failed ({e})")
             self.emit("error", str(e))
             return "look"
+        if self.risky and target and cmd.verb in CLICKS and outcome.worked:
+            self.spent[target.name] = True  # it did something, so pressing it again is a new action
         if cmd.verb in {"type", "key"}:
             self.recent.append(cmd)
         elif cmd.verb not in TO_FRONT:
@@ -570,7 +574,7 @@ class Agent:
     def _pressed_already(self, cmd: Command, target: Element | None, screen: Screen) -> bool:
         """A risky control is pressed once, whichever way: Enter and space press what has the keyboard."""
         if target and cmd.verb in CLICKS:
-            return any(same_control(target.name, name) for name in self.spent)
+            return any(same_control(target.name, name) and not worked for name, worked in self.spent.items())
         if not self.spent or cmd.verb != "key" or cmd.arg.lower() not in {"enter", "return", "space"}:
             return False
         focus = next((e for e in (self.now or screen).elements if "focused" in e.states), None)
@@ -603,9 +607,11 @@ class Agent:
 
     async def _looks_the_same(self, draft: Draft, target: Element) -> bool:
         """A control known only from a picture is still there if that spot has not changed."""
-        window = draft.screen.active
-        return bool(window and draft.image) and await asyncio.to_thread(
-            self.sight.same_spot, window, draft.image, target.x, target.y)
+        window, now = draft.screen.active, self.now.active if self.now else None
+        if not window or not now or not draft.image or (
+                (window.title, window.x, window.y, window.width, window.height) != (now.title, now.x, now.y, now.width, now.height)):
+            return False
+        return await asyncio.to_thread(self.sight.same_spot, window, draft.image, target.x, target.y)
 
     def _in_front(self, screen: Screen) -> bool:
         return self.active() == (screen.active.address if screen.active else "")
