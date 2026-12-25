@@ -181,7 +181,9 @@ class Core:
             self._disarm()
 
     def _eyes(self) -> Eyes | None:
-        return Eyes(self.ai.vision, pixels=self.config.vision_coordinates == "pixels") if self.ai.vision else None
+        if not self.ai.vision:
+            return None
+        return Eyes(self.ai.vision, fps=self.config.vision_fps, pixels=self.config.vision_coordinates == "pixels")
 
     def _talk(self) -> Talk:
         return Talk(self.config.answers_in, tuple(self.earlier[-4:]))
