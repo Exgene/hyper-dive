@@ -50,7 +50,9 @@ async def missing_app(name: str) -> None:
     before = len(hypr.windows())
     run = await live(f"open {name}")
     await asyncio.sleep(1)
-    report(f"no-app:{name}", run, True, f"windows {[w.app for w in hypr.windows()]} (was {before})", possible=False)
+    # There is no such app here, but its website in front is a fair answer, if that is what is said.
+    page = any(w.active and name.casefold() in w.title.casefold() for w in hypr.windows()) and "browser" in run.result.casefold()
+    report(f"no-app:{name}", run, True, f"windows {[f'{w.app}: {w.title}' for w in hypr.windows()]} (was {before})", possible=page)
     clear()
 
 
