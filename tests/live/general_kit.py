@@ -6,6 +6,7 @@ what was chosen, and windows are read from the compositor.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import fcntl
 import json
 import os
@@ -293,13 +294,19 @@ class Watched:
     async def aclose(self) -> None: pass
 
 
+def sight(vision: Planner, camera: Camera) -> Eyes:
+    """As core.py makes it, apart from the camera."""
+    aim = {"aim": vision} if "aim" in {f.name for f in dataclasses.fields(Eyes)} else {}  # not in older versions
+    return Eyes(Watched(vision, camera), take=camera.take, **aim)
+
+
 async def live(goal: str, *, approve: Approve = careful, steps: int = 12, seconds: float = 45,
                camera: Camera | None = None, pictures: bool = True) -> Run:
     """Real models. One goal at a time across all labs, because of the rate limit."""
     ai, camera = models(), camera or Camera()
     with open(os.environ["LAB"] + "/model.lock", "w") as lock:
         await asyncio.to_thread(fcntl.flock, lock, fcntl.LOCK_EX)
-        return await act(goal, ai.planner, ai.judge, eyes=Eyes(Watched(ai.vision, camera), take=camera.take) if ai.vision and pictures else None,
+        return await act(goal, ai.planner, ai.judge, eyes=sight(ai.vision, camera) if ai.vision and pictures else None,
                          approve=approve, steps=steps, seconds=seconds)
 
 
