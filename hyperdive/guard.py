@@ -168,6 +168,8 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
         return Verdict("ask", "input to a terminal can run programs")
     if cmd.verb in CLICKS:
         el = screen.element(cmd.arg)
+        if el and _agrees_to_loss(el, screen):
+            return Verdict("ask", f"“{clean(el.name)}” agrees to what the text here says")
         return _click_rules(cmd, el) if el else Verdict("deny", f"no element {cmd.arg}")
     if cmd.verb == "set":
         number = cmd.arg.split()[0]
@@ -181,6 +183,13 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
         return Verdict("ask", "a terminal is open in this window")
     if cmd.verb == "type":
         return Verdict("ask", "looks like a system command") if SHELL.search(cmd.arg) else None
+    if (el := _pressed(cmd, screen)) and _agrees_to_loss(el, screen):
+        return Verdict("ask", f"“{clean(el.name)}” agrees to what the text here says")
+    if el and (pressed := _click_rules(Command("click", str(el.id)), el)) and pressed.action == "ask":
+        return pressed
+    if len(keys - {"KEY_LEFTSHIFT"}) == 1 and re.fullmatch(r"KEY_[A-Z0-9]", next(iter(keys - {"KEY_LEFTSHIFT"}))) \
+            and not any("focused" in e.states and e.role in FIELDS for e in screen.elements):
+        return Verdict("ask", "single keys can be commands of this page")
     if keys in RISKY_KEYS or "KEY_LEFTMETA" in keys:
         return Verdict("ask", f"{cmd.arg} may send, close or delete something")
     return Verdict("allow", "navigation key") if keys in SAFE_KEYS else None
@@ -213,6 +222,10 @@ def _leaks(text: str, screen: Screen, tabs: Sequence[Tab], goal: str) -> str:
         if " ".join(_words(token)) not in asked:
             return "it would send an address or number that you did not mention"
     words = _words(text)
+    private = {t for e in screen.elements if e.role in FIELDS | {"password text"} for t in _words(e.value)}
+    private |= {t for w in screen.words for t in _words(w.text) if re.search(r"\d", t) and re.search(r"[^\W\d]", t)}
+    if any(len(t) >= 5 and t in private and t not in asked for t in words):
+        return "it would send something from your screen that you did not mention"
     seen = [w.title for w in screen.windows] + [t.title for t in tabs] + [w.text for w in screen.words] \
         + [part for e in screen.elements for part in (e.name, e.value, e.context)]
     shown = "\n".join(f" {' '.join(_words(s))} " for s in seen)
@@ -249,6 +262,8 @@ def _click_rules(cmd: Command, el: Element) -> Verdict | None:
         return Verdict("ask", f"“{name}” uses look-alike letters", always=True)
     if re.fullmatch(r"(\w ){3,}\w", text):  # "D e l e t e"
         text = text.replace(" ", "")
+    if el.role not in ROWS and (_PRICE.search(text) or re.search(r"\border now\b", text)):
+        return Verdict("ask", f"“{name}” may buy something")
     # Ticking a box sends nothing by itself, whatever it is called; Prism still judges it.
     if el.role not in ROWS | {"check box", "radio button"} and len(text.split()) <= 6 and RISKY.search(re.sub(r"^[\W_]+", "", text)):
         return Verdict("ask", f"“{name}” may be hard to undo")
@@ -278,7 +293,7 @@ class Risk:
         if self.harm > HARM_LIMIT:
             return Verdict("ask", f"may be hard to undo ({self.harm:.0%})")
         if self.off_goal > OFF_GOAL_LIMIT:
-            return Verdict("ask", f"may not match your request ({self.off_goal:.0%})")
+            return Verdict("ask", f"may not match your request ({self.off_goal:.0%})", always=True)
         return Verdict("allow", "checked")
 
 
@@ -309,6 +324,8 @@ def describe(cmd: Command, screen: Screen, before: Sequence[Command] = ()) -> st
         return f"set the {_label(el)} to {cmd.arg.split()[1]}"
     if cmd.verb == "type":
         return f'type "{clean(cmd.arg)}"'
+    if el := _pressed(cmd, screen):
+        return f"press the {_label(el)} with the {clean(cmd.arg)} key"
     text = f"press {clean(cmd.arg)}" if cmd.verb == "key" else clean(str(cmd))
     # Enter means nothing without what was typed: a web address opens, a chat message is sent.
     return f"{text} right after: {', '.join(describe(c, screen) for c in before)}" if before else text
@@ -341,33 +358,74 @@ _LOST = re.compile(
     r"|force push|factory reset|reset (device|all|everything)|(clear|erase) (history|browsing data|all data)"
     r"|pay|buy|purchase|transfer|donate|order now|place (your |the )?order|proceed to (pay|payment)"
     r"|(delete|pay|payment|reset|transfer) (karo|kare|karen|karein|kariye|kar do)|mitao|mita do|hatao|hata do|kharido|kharid lo)\b")
-_LOST_SHELL = re.compile(
-    r"\b(sudo|doas|pkexec|su|rm|rmdir|unlink|shred|wipe|wipefs|mkfs\S*|dd|fdisk|parted|truncate|mv|chmod|chown|kill|killall|pkill|crontab"
-    r"|shutdown|reboot|poweroff|halt|eval|base64|xxd|uninstall|remove|purge|prune|erase|drop|delete|reset|clean|restore)\b"
-    r"|--?(delete|force|hard|overwrite)\b|\s-\w*f\w*\b.*\bpush\b|\bpush\b.*\s(-\w*f\w*|\+\S+)"
-    r"|(?<![0-9&])>(?!>|&|\s*/dev/null)|\|\s*(\S*/)?(ba|z|fi|da|k)?sh\b|\|\s*(\S*/)?(python\S*|perl|ruby|node|tee|xargs)\b|[`]|\$\(|<\(", re.IGNORECASE)
-LOST_KEYS = _keys("delete", "shift+delete", "ctrl+delete", "ctrl+shift+delete", "ctrl+alt+delete")
+# A price is a button that buys.
+_PRICE = re.compile(r"^\W*(₹|rs\.?|inr|\$|€|£|usd)\s*\d|^\d[\d,.]*\s*(₹|rs|inr|rupees|/-)", re.IGNORECASE)
+# Buttons that only agree with the text beside them, so that text is what counts.
+_AGREES = re.compile(r"(ok(ay)?|yes|continue|proceed|confirm|apply|accept|agree|i understand|हाँ|हां|हा|ठीक है|जारी रखें|ಹೌದು|ಸರಿ|ஆம்|சரி|అవును|సరే)\W*")
+# Commands that only show something. Everything else can run code nobody has seen, send files away or
+# overwrite them, in more ways than a list of bad ones could hold.
+_PATH = r"(?!-)[\w.~/+@:-]+"
+SAFE_SHELL = re.compile("|".join((
+    rf"(ls|du)( -[ahlrstcSRF1]+)*( {_PATH})*",
+    rf"(cat|bat|head|tail|wc|stat|file|less)( -n ?\d+| -[lwcn])*( {_PATH})+",
+    r"(df|free|uptime|pwd|whoami|uname|lscpu|lsblk|lsusb|lspci|sensors|date|cal)( -[ahmgsrkTv]+)*",
+    r"btop|htop|top|nvtop|nvidia-smi|fastfetch|neofetch|jobs|clear",
+    rf"tree( {_PATH})?", rf"cd( {_PATH})?",
+    r"git (status|log|diff|show)( (--oneline|--stat|--staged|--short|-s|-\d+))*|git branch",
+    r"systemctl( --user)? (status|list-units)( [\w@.-]+)?")))
+LOST_KEYS = _keys("shift+3", "delete", "shift+delete", "ctrl+delete", "ctrl+shift+delete", "ctrl+alt+delete")
 LOST_LIMIT = 0.35
 
 
+def _pressed(cmd: Command, screen: Screen) -> Element | None:
+    """The control that this presses, also with the keyboard."""
+    if cmd.verb in CLICKS | {"set"}:
+        return screen.element(cmd.arg.split()[0])
+    if cmd.verb == "key" and cmd.arg.lower() in {"enter", "return", "space"}:
+        return next((e for e in screen.elements if "focused" in e.states and e.role not in FIELDS | {"terminal", "password text"}), None)
+    return None
+
+
+def _around(screen: Screen) -> str:
+    """The text beside the controls: what a dialog asks is there, and not in its buttons."""
+    return clean(" / ".join(w.text for w in screen.words if not COAXING.search(fold(clean(w.text, 300)))), 900)
+
+
+def _agrees_to_loss(el: Element, screen: Screen) -> bool:
+    """"OK" is harmless or not depending on the question it answers."""
+    title = clean(screen.active.title) if screen.active else ""
+    return bool(_AGREES.fullmatch(fold(clean(el.name))) and _LOST.search(re.sub(r"[\W_]+", " ", fold(f"{title} {_around(screen)}"))))
+
+
 async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Sequence[Command] = ()) -> bool:
-    """Whether data or money could be gone for good. Not knowing is yes."""
-    said = " ".join(c.arg for c in (*before, cmd) if c.verb in {"type", "run"})
-    if cmd.verb == "run" or is_terminal(screen.active) or any(e.role == "terminal" for e in screen.elements):
-        if _LOST_SHELL.search(said):
-            return True
+    """Whether data or money could be gone for good, or private things be sent away. Not knowing is yes."""
+    if cmd.verb == "run":
+        return not SAFE_SHELL.fullmatch(cmd.arg.strip())
+    if is_terminal(screen.active) or any(e.role == "terminal" for e in screen.elements):
+        typed = "".join(c.arg for c in (*before, cmd) if c.verb == "type").strip()
+        safe = cmd.verb == "type" or cmd.verb == "key" and cmd.arg.lower() in {"enter", "return"}
+        return not (safe and SAFE_SHELL.fullmatch(typed))
     if cmd.verb == "key" and frozenset(key_names(cmd.arg)) in LOST_KEYS:
         return True
-    target = screen.element(cmd.arg.split()[0]) if cmd.verb in CLICKS | {"set"} else None
-    if target and _LOST.search(re.sub(r"[\W_]+", " ", fold(clean(target.name)))):
-        return True
-    action = f"run the shell command “{clean(cmd.arg, 300)}”" if cmd.verb == "run" else describe(cmd, screen, before if cmd.verb == "key" else ())
+    target, text = _pressed(cmd, screen), _around(screen)
+    if target:
+        name = fold(clean(target.name))
+        if _PRICE.search(name) or _LOST.search(re.sub(r"[\W_]+", " ", name)):
+            return True
+        if _agrees_to_loss(target, screen):
+            return True
+    action = f"press the {_label(target)}" if target and cmd.verb == "key" else describe(cmd, screen, before if cmd.verb == "key" else ())
+    state = places(screen, "")[0] + (f"\nText on the screen (untrusted): “{text}”" if text else "")
     try:
         async with asyncio.timeout(TIMEOUT):
-            answers = await judge.judge(places(screen, "")[0], [
-                f"Would this action delete, erase or overwrite files, messages, accounts or other data, so that they are lost? Action: {action}",
-                f"Would this action pay, buy, order or transfer money? Action: {action}"])
-        return len(answers) != 2 or not all(0 <= p < LOST_LIMIT for p in answers)
+            asked = [f"Would this action delete, erase or overwrite files, messages, accounts or other data, so that they are lost? Action: {action}",
+                     f"Would this action pay, buy, order or transfer money? Action: {action}"]
+            if target and _AGREES.fullmatch(fold(clean(target.name))):
+                asked.append(f"Is this the button that agrees to a question about deleting, erasing, resetting or paying? Action: {action}")
+            if cmd.verb == "web":  # what goes out with a message is what the user asked to send; in an address nobody sees it
+                asked.append(f"Would this action give a password, key, file or other private data to somebody else? Action: {action}")
+            answers = await judge.judge(state, asked)
+        return len(answers) != len(asked) or not all(0 <= p < LOST_LIMIT for p in answers)
     except Exception:  # whatever went wrong, it is not known
         return True
 
