@@ -9,10 +9,10 @@ from .openai import find
 from .race import RacingPlanner
 from .registry import Choice, Env, Provider, register, require
 from .settings import Settings
-from .text import RATE, speakable
+from .text import RATE, speakable, speech
 
 __all__ = ["RATE", "Choice", "Env", "Provider", "RacingPlanner", "Settings", "load_planner",
-           "load_providers", "register", "speakable"]
+           "load_providers", "register", "speakable", "speech"]
 
 
 def load_planner(choices: tuple[Choice, ...], env: Env) -> Planner:

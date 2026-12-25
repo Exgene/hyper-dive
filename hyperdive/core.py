@@ -16,7 +16,7 @@ from .config import Config
 from .ears import Microphone, Voice, interruption, only_stops
 from .hands import DryHands
 from .media import describe
-from .providers import speakable
+from .providers import speakable, speech
 from .screen import apps, observe
 from .stop import StopWatch, watch
 from .types import Point, ProviderError, Providers, UiEvent, UiState, UiUpdate
@@ -39,21 +39,24 @@ class Core:
         self.watcher: asyncio.Task | None = None
         self.voice: asyncio.Task | None = None
         self.saying = Voice()
+        self.last_said = ""
         self.mic: Microphone | None = None
         self.draft: Draft | None = None
         self.front = ""
 
     def _speak(self, text: str) -> asyncio.Task | None:
-        """Say it in the background. A voice failure never fails the task."""
-        self._hush()
-        if self.ai.speaker is None or not (text := speakable(text)):
-            return None
-
-        self.saying.say(text)
+        """Say it in the background, after what is still being said. A voice failure never fails the task."""
+        before = self.voice if self.voice and not self.voice.done() else None
+        if self.ai.speaker is None or not (text := speakable(text)) or before and same_words(text, self.last_said):
+            return before
+        self.last_said = text
 
         async def run() -> None:
+            if before:
+                await before
+            self.saying.say(text)
             try:
-                await play(self.ai.speaker.stream(text), level=lambda v: self.ui(level=v),
+                await play(speech(self.ai.speaker, text), level=lambda v: self.ui(level=v),
                            gain=self.saying.level)
             except (ProviderError, OSError, RuntimeError) as e:
                 print(f"voice: {e}", flush=True)
@@ -154,7 +157,7 @@ class Core:
                 final = UiState.ERROR if result.startswith("stopped") else UiState.DONE
                 self.ui(final, text=result)
                 self.earlier.append(f"user: {goal}\nresult: {result}")
-                voice = self._speak(result) if final is UiState.DONE and result != "done" else None
+                voice = self._speak(result) if final is UiState.DONE and result != "done" else self.voice
                 if not self.config.follow_up_seconds:
                     why = "finished"
                     break

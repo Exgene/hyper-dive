@@ -521,9 +521,10 @@ class Popup(Gtk.Application):
         self.status.set_visible(label != now.text)
         self._set_words(now)
         # Never hide part of an action that needs approval.
-        self.words.set_lines(8 if now.state is UiState.CONFIRM else 3)
+        self.words.set_lines(8 if now.state in {UiState.CONFIRM, UiState.DONE, UiState.ERROR} else 3)
         self.words.set_visible(bool(now.text) and not composing)
         self.entry.set_visible(composing)
+        self.sub.set_lines(8 if now.state is UiState.LISTENING and not now.text else 3)  # the answer, until you speak
         self.sub.set_text(now.sub)
         self.sub.set_visible(bool(now.sub))
         self.buttons.set_visible(now.state is UiState.CONFIRM)

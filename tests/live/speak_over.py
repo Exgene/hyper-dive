@@ -25,6 +25,13 @@ assert os.environ["XDG_RUNTIME_DIR"].startswith("/tmp/"), "only for a private de
 USER = "lab-user"
 REPLY = ("Kesariya is playing now. After this I will play three more songs by the same singer, and then we can look "
          "for something new together, maybe some older songs from the nineties that you liked last week.")
+LONG = " ".join(["The first result is a guide to the history of the railway, with many old photographs. It tells how the "
+                 "first train ran from Bombay to Thane, and which bridges had to be built for it.\n",
+                 "The second part is about the mountain lines, which are still in use and popular with visitors.\n",
+                 "After that it describes how the network was joined together, and what changed for the people who worked "
+                 "there, with many letters and reports from that time.\n",
+                 "Then come the electric trains, the new stations in the large cities, and the lines under the ground.\n",
+                 "The last part looks at the fast corridor that is being built now, what it will cost, and when it opens."])
 SONG = ("Tum hi ho, ab tum hi ho, zindagi ab tum hi ho, chain bhi, mera dard bhi, meri aashiqui ab tum hi ho. "
         "Hum tere bin ab reh nahi sakte, tere bina kya wajood mera.")
 
@@ -33,6 +40,7 @@ SONG = ("Tum hi ho, ab tum hi ho, zindagi ab tum hi ho, chain bhi, mera dard bhi
 class Script:
     """A planner that answers at once, or works for a while first, and notes what it was asked."""
     works: float = 0.0
+    reply: str = REPLY
     goals: list[str] = field(default_factory=list)
 
     async def stream(self, messages: list[ChatMessage]):
@@ -40,7 +48,7 @@ class Script:
         self.goals.append(goal)
         if len(self.goals) == 1 and self.works:
             await asyncio.sleep(self.works)
-        yield f"done {REPLY}" if not self.works else "done ok"
+        yield f"done {self.reply}" if not self.works else "done ok"
 
     async def judge(self, state, questions):
         return [0.0, 1.0, 0.0, 1.0] if len(questions) == 4 else [0.0] * len(questions)
@@ -67,9 +75,9 @@ async def sound(path: Path, target: str = "", volume: float = 1.0) -> None:
 
 
 async def case(name: str, ai, voices: dict[str, Path], say: str, after: float, works: float = 0.0,
-               music: bool = False, expect: str = "") -> None:
+               music: bool = False, expect: str = "", reply: str = REPLY) -> None:
     """`say` is what the user says `after` seconds into our reply or our work; `expect` a word to be understood."""
-    script, seen = Script(works), Seen()
+    script, seen = Script(works, reply), Seen()
 
     def show(u: UiUpdate) -> None:
         if u.state == "listening":
@@ -94,7 +102,7 @@ async def case(name: str, ai, voices: dict[str, Path], say: str, after: float, w
     talk = asyncio.create_task(sound(voices[say], USER, loud)) if say else None
     began = time.monotonic()
     ducked = stopped = None
-    while time.monotonic() - began < (works or 16):
+    while time.monotonic() - began < (works or max(16, len(reply) / 11)):
         now = 1000 * (time.monotonic() - began)
         ducked = ducked or (now if core.saying.gain < 1 else None)
         if voice and voice.done() or works and len(seen.listening) > 1:
@@ -110,7 +118,8 @@ async def case(name: str, ai, voices: dict[str, Path], say: str, after: float, w
     ok = cut and understood if say not in ("", "clap") else not cut and not second
     quiet = round(stopped) if cut and stopped else "-"
     print(f"{'PASS' if ok else 'FAIL'} {name:26} quieter {ducked and round(ducked)} ms, silent {quiet} ms, "
-          f"echo removed {core.mic and core.mic.clean}, understood {second!r}", flush=True)
+          f"echo removed {core.mic and core.mic.clean}, understood {second!r}, "
+          f"spoke {len(reply)} characters and was watched for {time.monotonic() - began + 0.8:.0f} s", flush=True)
     core.cancel()
     await asyncio.wait({busy}, timeout=4)
     for t in (talk, noise):
@@ -136,6 +145,8 @@ async def main() -> None:
     voices["clap"].write_bytes(clap.tobytes())
     cases = {
         "nobody speaks": lambda n: case(n, ai, voices, "", 0),
+        "a long answer": lambda n: case(n, ai, voices, "", 0, reply=LONG),
+        "over a long answer": lambda n: case(n, ai, voices, "next", 40, reply=LONG, expect="next"),
         "a clap": lambda n: case(n, ai, voices, "clap", 1.5),
         "over our voice": lambda n: case(n, ai, voices, "next", 1.5, expect="next"),
         "at the start": lambda n: case(n, ai, voices, "weather", 0.0, expect="weather"),
@@ -147,7 +158,7 @@ async def main() -> None:
     }
     for name in sys.argv[1:] or cases:
         try:
-            async with asyncio.timeout(40):
+            async with asyncio.timeout(80):
                 await cases[name](name)
         except Exception as e:
             print(f"FAIL {name:26} {type(e).__name__}: {e}", flush=True)

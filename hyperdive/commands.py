@@ -137,13 +137,30 @@ class LineParser:
 
     def __init__(self) -> None:
         self._buf = ""
+        self._spoken: Command | None = None
 
     def feed(self, text: str) -> list[Command]:
         self._buf += text
         *lines, self._buf = self._buf.split("\n")
-        return [c for c in map(parse_line, lines) if c]
+        return [c for line in lines for c in self._line(line)]
 
     def close(self) -> list[Command]:
         rest, self._buf = self._buf, ""
-        command = parse_line(rest)
-        return [command] if command else []
+        found = self._line(rest)
+        spoken, self._spoken = self._spoken, None
+        return [*found, spoken] if spoken else found
+
+    def _line(self, line: str) -> list[Command]:
+        """What is told to the user may take several lines. It is whole once another command follows, or nothing."""
+        words, spoken = line.split(), self._spoken
+        if spoken and words and (words[0] not in ARITY or spoken.verb == "done"):
+            if not line.strip().startswith("```"):
+                self._spoken = Command(spoken.verb, f"{spoken.arg}\n{line.strip()}".strip())
+            return []
+        if spoken and not words:
+            return []
+        self._spoken = None
+        command = parse_line(line)
+        if command and command.verb in {"say", "ask", "done"}:
+            self._spoken, command = command, None
+        return [c for c in (spoken, command) if c]

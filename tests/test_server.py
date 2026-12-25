@@ -222,3 +222,32 @@ async def test_bad_setting_is_shown_not_fatal(start, tmp_path):
     ui = await Ui().attach()
     ui.send("toggle")
     assert "pause_ms" in (await ui.until("error"))["sub"]
+
+
+async def test_long_answers_are_said_to_the_end_and_never_over_each_other(start, monkeypatch):
+    said, sounding = [], 0
+
+    class Mouth(Planner):
+        async def stream(self, text):
+            assert len(text) <= 500  # what a voice takes at once
+            said.append(text)
+            yield b"\0\0"
+
+    async def play(audio, **_):
+        nonlocal sounding
+        sounding += 1
+        assert sounding == 1
+        async for _ in audio:
+            await asyncio.sleep(0.02)
+        sounding -= 1
+    monkeypatch.setattr(core, "play", play)
+    lines = [f"Part {n} of the answer has several words in it, as answers do" for n in "abcdefghijklmnopqrstuvwxyz"]
+    s, _ = await start(plan="click 1\nsay One moment.\ndone " + "\n".join(lines))
+    s.core.ai = replace(s.core.ai, speaker=Mouth(""))
+    ui = await Ui().attach()
+    ui.send("toggle")
+    assert (await ui.until("done"))["text"] == "\n".join(lines)
+    async with asyncio.timeout(3):
+        while not said or "Part z" not in said[-1]:
+            await asyncio.sleep(0.01)
+    assert said[0] == "One moment." and " ".join(said[1:]) == ". ".join(lines)

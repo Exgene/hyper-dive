@@ -28,12 +28,12 @@ async def ask(prompt: str) -> str:
 
 async def speak(text: str, volume: float) -> float:
     from .audio import play
-    from .providers import speakable
+    from .providers import speech
     speaker = load_providers().speaker
     if speaker is None:
         raise ProviderError("speech is turned off (HYPERDIVE_SPEAK=0)")
     try:
-        return await play(speaker.stream(speakable(text)), volume=volume)
+        return await play(speech(speaker, text), volume=volume)
     finally:
         await speaker.aclose()
 
