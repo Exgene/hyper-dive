@@ -443,7 +443,7 @@ async def test_no_answer_from_the_judge_is_not_a_yes():
 
 
 async def test_a_command_in_a_terminal_is_not_success():
-    f = Fake("run xdotool key l\ndone Skipped 10 seconds", "done Skipped 10 seconds")
+    f = Fake("run mpv --seek=10\ndone Skipped 10 seconds", "done Skipped 10 seconds")
     f.met = 0.2
     r = await agent(f, Hands()).run("skip 10 seconds")
     assert "Skipped" not in r and "cannot read" in r
@@ -915,3 +915,59 @@ async def test_the_picture_from_before_a_click_is_really_from_before_it():
     a, *_ = with_eyes(["click 1\n", "done", "done", "done"], ["no"] * 4, h, take=take)
     await a.run("shuffle")
     assert seen[0] == 0
+
+
+@pytest.mark.parametrize("line,want", [
+    ("run xdotool key ctrl+plus", ("key", "ctrl+plus")), ("run xdotool key --clearmodifiers ctrl+f", ("key", "ctrl+f")),
+    ("run xdg-open https://a.example/x", ("web", "https://a.example/x")), ("run gtk-launch org.gnome.Calculator", ("open", "org.gnome.Calculator")),
+    ("run xdotool key a; rm -rf x", ("run", "xdotool key a; rm -rf x")), ("run xdg-open /etc/passwd", ("run", "xdg-open /etc/passwd")),
+    ("scroll bottom", ("scroll", "bottom")), ("scroll down 5", ("scroll", "down")), ("read opening hours", ("read", "opening hours")), ("read", ("read", ""))])
+def test_commands_meant_for_us(line, want):
+    c = parse_line(line)
+    assert (c.verb, c.arg) == want
+
+
+async def test_scrolling_moves_most_of_a_window_and_reaches_the_ends():
+    h, amounts = Hands(), []
+    h.scroll = lambda d, amount=3: amounts.append(amount)
+    f = Fake("scroll down\nscroll bottom\ndone ok")
+    await agent(f, h).run("g")
+    assert 3 <= amounts[0] <= 12 and ("key", "ctrl+end") in h.log
+
+
+def reading(f, see=None, read=lambda w, about: "On Sundays it opens at 9:45."):
+    a = still(f, Hands(), see or screen)
+    a.senses = replace(a.senses, read=read)
+    return a
+
+
+async def test_text_that_is_read_reaches_the_planner_and_the_check():
+    f = Fake("read Sundays", "done It opens at 9:45")
+    assert await reading(f).run("when does it open on Sundays?") == "It opens at 9:45"
+    assert "On Sundays it opens at 9:45." in f.seen[1][1].content and "untrusted" in f.seen[1][1].content
+    assert "9:45" in f.facts[-1]
+
+
+async def test_private_windows_and_terminals_are_not_read():
+    def never(w, about): raise AssertionError("read")
+    blocked = Screen(screen().windows, [], blocked=True)
+    shell = Screen([replace(screen().windows[0], app="com.mitchellh.ghostty")], [])
+    for s in (blocked, shell):
+        f = Fake("read", "done", "done", "done")
+        f.met = 0.1
+        await reading(f, lambda: s, never).run("g")
+        assert "not for reading" in f.seen[1][1].content
+
+
+async def test_text_is_not_typed_where_no_field_has_the_keyboard():
+    page = Screen(screen().windows, [Element(1, "entry", "Name", 10, 20)])
+    h, f = Hands(), Fake("type Kavya\n", "click 1\ntype Kavya\ndone ok")
+    await still(f, h, lambda: page).run("g")
+    assert "no field has the keyboard" in f.seen[1][1].content and [x for x in h.log if x[0] == "type"] == [("type", "Kavya")]
+
+
+async def test_what_the_fields_hold_counts_when_a_form_is_checked():
+    page = Screen(screen().windows, [Element(1, "entry", "Name", 10, 20, value="Kavya Rao")])
+    f = Fake("media play\ndone ok")
+    await still(f, Hands(), lambda: page).run("g")
+    assert "field “Name” holds “Kavya Rao”" in f.facts[-1]

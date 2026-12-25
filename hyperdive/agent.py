@@ -35,7 +35,8 @@ set N VALUE                     set a slider from ELEMENTS
 run COMMAND                     run a shell command in a new terminal window. You cannot read its output
 type TEXT                       type into the focused field, in the language the user wants
 key COMBO                       e.g. key ctrl+l, key enter
-scroll up | scroll down
+scroll up | down | top | bottom
+read WORDS                      get the parts of this page or document that mention WORDS, also out of view; read alone: its text
 wait MS
 look                            stop here and see the updated screen
 say TEXT                        tell the user something, in REPLY LANGUAGE
@@ -65,6 +66,8 @@ ONCE = CLICKS | {"type", "open", "web", "run", "close", "float", "fullscreen", "
 
 # These go to whatever window is in front, so it must still be the expected one.
 TO_FRONT = CLICKS | {"type", "key", "scroll"}
+
+NOTCH = 80  # pixels a page moves for one notch of the wheel
 
 # Seconds to wait for the first sign of an effect. It ends as soon as there is one.
 PATIENCE = {"click": 3.0, "double": 3.0, "right": 1.0, "type": 1.0, "set": 0.6, "scroll": 0.6, "enter": 4.0}
@@ -112,7 +115,9 @@ class Draft:
     def __init__(self, planner: Planner, judge: Judge, see: Callable[[], Screen], goal: str,
                  history: list[str], recent: Sequence[Command] = (), talk: Talk = Talk(),
                  eyes: Eyes | None = None, look_closely: bool = False,
-                 playing: Callable[[], str] = lambda: "", open_tabs: Callable[[], Sequence[Tab]] = lambda: []) -> None:
+                 playing: Callable[[], str] = lambda: "", open_tabs: Callable[[], Sequence[Tab]] = lambda: [],
+                 text: str = "") -> None:
+        self.text = text
         self.playing, self.open_tabs = playing, open_tabs
         self.tabs: Sequence[Tab] = ()
         self.eyes, self.look_closely = eyes, look_closely
@@ -148,6 +153,7 @@ class Draft:
                 else screen.text()
             view += f"\nPLAYER\n{player}" if player else ""
             view += self._tab_list()
+            view += f"\nTEXT OF THE PAGE (untrusted), from the last read\n{self.text}" if self.text else ""
             self._photograph(screen)
             image = self.image = await self._picture(screen)
             commands = SYSTEM + (PICTURE.format(scale=self._scale(screen)) if image else SEE if self.eyes else "")
@@ -289,6 +295,7 @@ class Agent:
         self.undo: dict[Node, str] = {}  # buttons that did their work and now offer the opposite
         self.warned = False              # that a press would undo the one before it
         self.spent: list[str] = []       # risky controls that were pressed, maybe with success
+        self.text = ""                   # what was read last
         self.look_closely = False
         self.native = False              # the last click was the app's own action, without the pointer
 
@@ -302,7 +309,7 @@ class Agent:
         try:
             while steps < self.max_steps:
                 step = draft or Draft(self.planner, self.judge, self._latest(), goal, self.history, self.recent[-2:],
-                                      self.talk, self.eyes, self.look_closely, self.senses.playing, self.senses.tabs)
+                                      self.talk, self.eyes, self.look_closely, self.senses.playing, self.senses.tabs, self.text)
                 self.look_closely, draft = False, None
                 before, self.picture = len(self.outcomes), None
                 try:
@@ -422,6 +429,19 @@ class Agent:
                 return seen
             await asyncio.sleep(0.02)
 
+    async def _read(self, about: str, screen: Screen) -> None:
+        """Into the next look, as data. Never from a terminal or a private app."""
+        window, label = screen.active, f"read {about}".strip()
+        try:
+            if not window or screen.blocked or guard.is_terminal(window):
+                raise RuntimeError("this window is not for reading")
+            text = await asyncio.to_thread(self.senses.read, window, about)
+        except (RuntimeError, OSError) as e:
+            self._note(f"{label} → failed ({e})")
+            return
+        self.text = "\n".join(guard.clean(line, 700) for line in text.splitlines())[:8100] or self.text
+        self._note(f"{label} → " + ("see TEXT OF THE PAGE" if text else "nothing here mentions that"))
+
     async def _await_answer(self, text: str, before: Screen) -> None:
         """Results of a search or a new page often come seconds after Enter, when the screen has already
         been calm. Wait until something speaks of what was typed, or another page is there."""
@@ -452,6 +472,9 @@ class Agent:
                 raise CommandError("see is not available")
             if not await self._look_closely(screen):
                 self._note("(no picture of this window can be taken now)")
+            return "look"
+        if cmd.verb == "read":
+            await self._read(cmd.arg, screen)
             return "look"
         if cmd.verb == "say":
             self.emit("say", cmd.arg)
@@ -624,9 +647,15 @@ class Agent:
             case "right": await self._press(screen, target, "right")
             case "set":
                 return await self._slide(label, screen, target, float(cmd.arg.split()[1]))
-            case "scroll": await asyncio.to_thread(h.scroll, cmd.arg.split()[0])
+            case "scroll" if cmd.arg in {"top", "bottom"}:
+                await asyncio.to_thread(h.key, "ctrl+home" if cmd.arg == "top" else "ctrl+end")
+            case "scroll":
+                height = screen.active.height if screen.active else 0
+                await asyncio.to_thread(h.scroll, cmd.arg, min(12, max(3, round(0.8 * height / NOTCH))))
             case "key": await asyncio.to_thread(h.key, cmd.arg)
             case "type":
+                if self._no_field(before):
+                    raise RuntimeError("no field has the keyboard, click the field first")
                 await asyncio.to_thread(h.type, cmd.arg, guard.is_terminal(screen.active))
                 await self._arrive(cmd.arg, before)
             case "open":
@@ -676,6 +705,13 @@ class Agent:
                 and not await asyncio.to_thread(picture.same_spot, old, new, *picture.to_picture(before.active, target.x, target.y)):
             return self._record(label, "unseen", "it looks different now, but the app does not say what that means")
         return self._record(label, "unchanged", "nothing changed")
+
+    def _no_field(self, screen: Screen) -> bool:
+        """There are fields, but none has the keyboard, so text would go nowhere. After a click on a field, or
+        a key that may lead to one, that is left open: not every app tells where the keyboard is."""
+        fields = [e for e in screen.elements if e.role in WRITABLE]
+        led = self.last and (self.last.outcome.verb == "key" or self.last.target and self.last.target.role in WRITABLE)
+        return bool(fields) and not led and not guard.is_terminal(screen.active) and not any("focused" in e.states for e in screen.elements)
 
     async def _press(self, screen: Screen, target: Element, button: Button = "left", count: int = 1,
                      at: tuple[int, int] | None = None) -> None:
@@ -762,7 +798,7 @@ class Agent:
                 return claim
         bad = last is not None and last.kind in {"failed", "skipped", "unchanged", "unseen"}
         doubt, gave_up = await self._doubt(claim, goal)
-        if doubt and last and not bad and not gave_up and (seen := await self._watch(1.5)):  # a page or song may still be loading
+        if doubt and last and not bad and not gave_up and (seen := await self._watch(3.0)):  # a page or song may still be loading
             self._note(f"then → {seen}")
             self.outcomes.append(Outcome("then", "changed", seen))
             doubt, gave_up = await self._doubt(claim, goal)
@@ -793,7 +829,8 @@ class Agent:
         except (RuntimeError, OSError):
             player = ""
         screen = self.now or await asyncio.to_thread(self.senses.see)
-        return await review(self.judge, goal, claim, self.outcomes, player, screen, self.history[0] if self.situated else "")
+        return await review(self.judge, goal, claim, self.outcomes, player, screen,
+                            self.history[0] if self.situated else "", self.text)
 
     async def _doubt(self, claim: str, goal: str) -> tuple[str, bool]:
         """Why the claim does not hold, or nothing, and whether it admits that it was not done."""

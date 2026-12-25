@@ -43,12 +43,13 @@ class Senses:
     playing: Callable[[], str] = media.describe
     players: Callable[[], Sequence[media.Playing]] = media.players
     tabs: Callable[[], Sequence[web.Tab]] = web.tabs
+    read: Callable[[Window, str], str] = web.read
 
     @staticmethod
     def of(see: Callable[[], Screen]) -> Senses:
         """Everything read through one function, for a screen that is not the real one."""
         return Senses(see, lambda before, timeout: see(), lambda a, b: "" if a.text() == b.text() else "the screen changed",
-                      lambda element: "", lambda: "", lambda: [], lambda: [])
+                      lambda element: "", lambda: "", lambda: [], lambda: [], lambda window, about: "")
 
     async def track(self) -> media.Playing | None:
         """The player that matters most. Playback never gets in the way of a task."""
@@ -177,19 +178,22 @@ class Review:
 
 
 async def review(judge: Judge, goal: str, reply: str, outcomes: Sequence[Outcome], player: str, screen: Screen,
-                 at_first: str = "") -> Review | None:
+                 at_first: str = "", text: str = "") -> Review | None:
     """Compare the reply with facts only. None if there is no answer, which is never a yes."""
     window = screen.active
     marked = [e for e in screen.elements if {"selected", "focused", "on"} & set(e.states)][:8]
+    filled = [e for e in screen.elements if e.role in WRITABLE and e.value and e.role != "password text"][:10]
     # What did not work does not matter once something else did.
     good = max((i for i, o in enumerate(outcomes) if o.worked), default=-1)
     told = [o for i, o in enumerate(outcomes) if o.worked or i > good]
     facts = "\n".join([
         f"User request: “{guard.clean(goal, 500)}”", *([guard.clean(at_first, 300)] if at_first else []), "What was done, and what was then observed:",
-        *(guard.clean(str(o), 300) for o in told[-8:]), *([] if told else ["nothing was done"]),
+        *(guard.clean(str(o), 300) for o in told[-14:]), *([] if told else ["nothing was done"]),
         f"Music or video player: {guard.clean(player, 300) or 'none'}",
         f"Window in front: “{guard.clean(window.title)}” ({guard.clean(window.app)})" if window else "No window in front",
         *(f"{e.role} “{guard.clean(e.name)}” is {', '.join(e.states)}" for e in marked),
+        *(f"field “{guard.clean(e.name)}” holds “{guard.clean(e.value)}”" for e in filled),
+        *([f"Text that was read in the window: “{guard.clean(text, 1500)}”"] if text else []),
         f"Reply to the user: “{guard.clean(reply, 300)}”"])
     try:
         async with asyncio.timeout(TIMEOUT):

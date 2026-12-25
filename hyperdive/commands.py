@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+import shlex
 from dataclasses import dataclass
 
 from . import media
@@ -13,14 +14,14 @@ ARITY = {
     "scroll": 1, "key": 1, "type": 1, "open": 1, "wait": 1,
     "workspace": 1, "move": 1, "place": 1, "float": 1, "fullscreen": 1, "close": 1,  # windows
     "tap": 1, "see": 0, "media": 1,
-    "web": 1, "tab": 1,                                 # pages and tabs of the user's browser
+    "web": 1, "tab": 1, "read": 0,                                 # pages and tabs of the user's browser
     "run": 1,                                           # a command in a visible terminal
     "say": 1, "ask": 1, "done": 0, "look": 0,
 }
 WINDOW_VERBS = {"focus", "move", "place", "float", "fullscreen", "close"}
 CLICKS = {"click", "double", "right"}
 BY_NUMBER = CLICKS | {"set"}  # these name an element of the latest look
-READ_ONLY = {"say", "ask", "done", "look", "see", "wait"}
+READ_ONLY = {"say", "ask", "done", "look", "see", "wait", "read"}
 TAB = re.compile(r"t[1-9][0-9]{0,2}")
 WORKSPACE = re.compile(r"[1-9][0-9]{0,2}|next|previous|last|empty|special")
 
@@ -48,6 +49,19 @@ class Command:
         return self.verb not in READ_ONLY
 
 
+def _native(command: str) -> str | None:
+    """The command of ours that this shell command stands for. It works everywhere and needs no terminal."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    match words:
+        case ["xdotool", "key", *flags, combo] if all(f.startswith("--clear") for f in flags): return f"key {combo.lower()}"
+        case ["xdg-open", url] if re.match(r"https?://", url): return f"web {url}"
+        case ["gtk-launch", app]: return f"open {app}"
+    return None
+
+
 def parse_line(line: str) -> Command | None:
     line = line.strip()
     if not line or line.startswith(("```", "#")):
@@ -58,6 +72,8 @@ def parse_line(line: str) -> Command | None:
         raise CommandError(f"unknown command: {line[:80]!r}")
     if ARITY[verb] and not arg:
         raise CommandError(f"{verb} needs an argument")
+    if verb == "run" and (ours := _native(arg)):
+        return parse_line(ours)
     if verb in CLICKS:
         arg = arg.split()[0].strip("[]")
         if not arg.isdigit():
@@ -105,8 +121,8 @@ def parse_line(line: str) -> Command | None:
         arg = arg[1:-1]  # quoted by the planner, not meant to be typed
     if verb == "open":
         arg = " ".join(arg.split())
-    if verb == "scroll" and arg.split()[0] not in {"up", "down"}:
-        raise CommandError("scroll needs up or down")
+    if verb == "scroll" and (arg := arg.lower().split()[0]) not in {"up", "down", "top", "bottom"}:
+        raise CommandError("scroll needs up, down, top or bottom")
     if verb == "wait":
         try:
             ms = int(arg.removesuffix("ms"))
