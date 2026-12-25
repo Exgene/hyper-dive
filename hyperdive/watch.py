@@ -16,7 +16,7 @@ import socket
 import struct
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Literal, Self
 
@@ -36,6 +36,7 @@ TICK = 1.2         # or a caret or a clock, with never more than this
 SMALL = 100        # pixels: less than this, such as a caret, is not worth a second picture
 PULSE = 0.3        # while things keep moving, keep a picture this often
 REMEMBER = 15.0    # seconds that kept pictures are of any use
+UNUSED = 60.0      # seconds without a question: whoever wanted this is gone, so stop looking
 STRIP = 320        # pixels to both sides of a target that must also look the same: the rest of its row
 
 _libc = ctypes.CDLL(None)
@@ -254,7 +255,8 @@ def _string(text: str) -> bytes:
 class _Wire:
     """Requests out, events in."""
 
-    def __init__(self, stop: int) -> None:
+    def __init__(self, stop: int, patience: Callable[[], float]) -> None:
+        self.patience = patience  # how long to wait for the next change; raises WatchError when it is over
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
         name = os.environ.get("WAYLAND_DISPLAY", "wayland-0")
         self.socket.connect(os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), name))  # an absolute name wins
@@ -291,11 +293,13 @@ class _Wire:
                     if sender == 1 and code == 0:
                         raise WatchError(f"the compositor refused: {event.text(8)}")
                     return event
-            ready = self.poll.poll(None if seconds is None else seconds * 1000)
+            ready = self.poll.poll(1000 * (self.patience() if seconds is None else seconds))
             if any(fd == self.stop for fd, _ in ready):
                 raise _Stopped
-            if not ready:
+            if not ready and seconds is not None:
                 raise WatchError("the compositor did not answer")
+            if not ready:
+                continue
             if not (more := self.socket.recv(65536)):
                 raise WatchError("the compositor went away")
             self.waiting += more
@@ -427,6 +431,7 @@ class Watcher:
         self.window, self.pause = window, 1 / max(1, fps)
         self.problem = ""  # why there are no pictures (any more)
         self.copied = self.dropped = 0
+        self._asked = time.monotonic()
         self._news = threading.Condition()
         self._latest: Frame | None = None
         self._keys: list[_Key] = []
@@ -464,6 +469,7 @@ class Watcher:
     def latest(self, wait: float = 0) -> Frame | None:
         """The newest picture. `wait` only matters just after the start. None: take a single picture instead."""
         with self._news:
+            self._asked = time.monotonic()
             self._news.wait_for(lambda: self._latest or self.problem, wait)
             return self._latest
 
@@ -473,6 +479,7 @@ class Watcher:
         began = time.monotonic()
         since = began if since is None else since
         with self._news:
+            self._asked = time.monotonic()
             while not self.problem:
                 now = time.monotonic()
                 until = self._last_moved + CALM if self._last_moved >= since else began + react
@@ -485,11 +492,13 @@ class Watcher:
     def changed(self, since: float) -> bool:
         """Whether anything was drawn after that, other than what never stops changing."""
         with self._news:
+            self._asked = time.monotonic()
             return self._last_news > 0 and self._last_news >= since
 
     def key_frames(self, since: float, limit: int = KEYS) -> list[Frame]:
         """Pictures of what has been on the screen since then and is gone now, oldest first."""
         with self._news:
+            self._asked = time.monotonic()
             seen = [self._latest] if self._latest else []
             kept: list[Frame] = []
             for key in reversed(self._keys):
@@ -501,6 +510,7 @@ class Watcher:
     def find(self, old: Frame, box: Box) -> Match:
         """Just before a tap: is what was there in the old picture still there, and if not, where?"""
         with self._news:
+            self._asked = time.monotonic()
             new, now = self._latest, time.monotonic()
             steady = {tile for tile, p in self._pulses.items() if p.ticks(now)}
         box = box.within(old.width, old.height)
@@ -518,6 +528,11 @@ class Watcher:
 
     # In the thread
 
+    def _patience(self) -> float:
+        if (left := self._asked + UNUSED - time.monotonic()) <= 0:
+            raise WatchError("nobody looked for a while")
+        return left
+
     def _forget(self, problem: str) -> None:
         self.problem = self.problem or problem
         self._latest = None
@@ -530,7 +545,7 @@ class Watcher:
         wire: _Wire | None = None
         problem = "stopped"
         try:
-            wire = _Wire(self._stop)
+            wire = _Wire(self._stop, self._patience)
             self._watch(_Session(wire, self.window.capture_id))
         except _Stopped:
             pass
@@ -557,6 +572,7 @@ class Watcher:
                     continue  # a new size: begin again with other buffers
                 self.copied += 1
                 self._take(buffer, drawn)
+            self._patience()
             now = time.monotonic()
             due = max(due + self.pause, now)
             if select.select([self._stop], [], [], due - now)[0]:
