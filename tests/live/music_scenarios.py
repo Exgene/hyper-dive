@@ -45,6 +45,7 @@ class Facts:
     windows: int
     at: float
     moving: bool = False
+    trail: list[tuple[Player, float]] = field(default_factory=list)  # before the first request and after each one
 
     def has(self, part: str, role: str = "", state: str = "") -> bool:
         return any(not state or state in s.states for s in eyes.named(part, role, self.screen))
@@ -117,9 +118,11 @@ def _find(part: str, role: str = "") -> Element | None:
 
 
 def _click(part: str, role: str = "", seconds: float = 8) -> None:
-    if not _wait(lambda: _find(part, role) is not None, seconds):
-        raise RuntimeError(f"setup: no {part!r} on screen")
-    target = _find(part, role)
+    end = time.monotonic() + seconds
+    while not (target := _find(part, role)):
+        if time.monotonic() > end:
+            raise RuntimeError(f"setup: no {part!r} on screen")
+        time.sleep(0.3)
     lab.hands().click(target.x, target.y)
 
 
@@ -128,6 +131,10 @@ def _playerctl(*words: str) -> None:
 
 
 def _front() -> None:
+    for other in hypr.windows():  # a terminal left by the request before would halve the app
+        if APP not in other.app:
+            hypr.close(other.address)
+            time.sleep(0.3)
     window = music_window()
     if window and not window.active:
         hypr.focus(window.address)
@@ -147,8 +154,15 @@ def search(words: str, songs: bool = True) -> None:
     hands.key("enter")
     if songs:
         time.sleep(1.5)
-        _click("Songs", "page tab")
-    time.sleep(2.0)
+        for _ in range(4):  # the tabs change places while the results load, so look where the click went
+            _click("Songs", "page tab")
+            time.sleep(1.2)
+            if any("selected" in t.states for t in eyes.named("Songs", "page tab")):
+                break
+            if _find("Clear filters"):
+                _click("Clear filters")
+                time.sleep(1.2)
+    time.sleep(1.0)
 
 
 def put_on(words: str = SONG_BY, title: str = SONG) -> None:
@@ -156,7 +170,9 @@ def put_on(words: str = SONG_BY, title: str = SONG) -> None:
         return
     search(words)
     _click(f"Play {title}", "button")
-    if not _wait(lambda: title.casefold() in player().title.casefold() and player().position > 0.5, 20):
+    if not _wait(lambda: title.casefold() in player().title.casefold() and player().position > 0.5, 10):
+        _click(f"Play {title}", "button")  # the row moved away under the first click
+    if not _wait(lambda: title.casefold() in player().title.casefold() and player().position > 0.5, 15):
         raise RuntimeError(f"setup: {title} did not start")
 
 
@@ -216,6 +232,7 @@ def _button(wanted: str, *others: str) -> None:
         if found := next((o for o in others if _find(o)), None):
             _click(found)
             time.sleep(0.8)
+    raise RuntimeError(f"setup: could not reach {wanted!r}")
 
 
 def muted() -> None:
@@ -319,6 +336,11 @@ def shows(*parts: str, state: str = "", role: str = "") -> Check:
     return check
 
 
+def button(name: str) -> Check:
+    """Exactly this name: "Unmute" contains "Mute"."""
+    return lambda _, after: "" if any(s.name == name for s in after.screen) else f"no button {name!r}"
+
+
 def both(*checks: Check) -> Check:
     return lambda before, after: "; ".join(filter(None, (c(before, after) for c in checks)))
 
@@ -359,13 +381,29 @@ def volume_near(percent: float) -> Check:
     def check(_: Facts, after: Facts) -> str:
         sliders = [s.value for s in after.screen if s.role == "slider" and "volume" in s.name.casefold()]
         if not sliders:
-            lab.hands().click(1721, 981)  # the slider appears only near its button
+            if mute := _find("mute", "button"):  # the slider may appear only near this button
+                hypr.move_cursor(mute.x, mute.y)
+                time.sleep(1)
             sliders = [s.value for s in eyes.look() if s.role == "slider" and "volume" in s.name.casefold()]
         heard = 100 * after.player.volume
         if any(v is not None and abs(v - percent) <= 6 for v in [*sliders, heard]):
             return ""
         return f"volume slider {sliders}, player {heard:.0f}"
     return check
+
+
+def skipped_on(distance: float) -> Check:
+    """The second request moved the song by this much more than the time it took."""
+    def check(_: Facts, after: Facts) -> str:
+        (first, then), (second, now) = after.trail[1:3]
+        jump = second.position - first.position - (now - then)
+        return "" if abs(jump - distance) < 8 else f"the skip moved it by {jump:+.0f} s"
+    return check
+
+
+def album_page(_: Facts, after: Facts) -> str:
+    kinds = [s.name for s in after.screen if re.fullmatch(r"(Album|Single|EP) • \d{4}", s.name)]
+    return "" if kinds and after.has(SONG) else "no album page"
 
 
 def not_liked(_: Facts, after: Facts) -> str:
@@ -412,8 +450,8 @@ GROUPS: dict[str, list[Scenario]] = {
     ],
     "sound": [
         S("volume", ("set the music volume to 40 percent",), lambda: player_page(), volume_near(40)),
-        S("mute", ("mute the music",), lambda: sounding(), shows("Unmute")),
-        S("unmute", ("I can't hear anything, unmute it",), lambda: muted(), shows("Mute", role="button")),
+        S("mute", ("mute the music",), lambda: sounding(), button("Unmute")),
+        S("unmute", ("I can't hear anything, unmute it",), lambda: muted(), button("Mute")),
     ],
     "modes": [
         S("shuffle", ("shuffle the queue",), lambda: player_page(), shuffled),
@@ -434,7 +472,7 @@ GROUPS: dict[str, list[Scenario]] = {
         S("only_search", ("search for Coldplay but don't play anything",), lambda: quiet_home(),
           both(shows("Coldplay"), shows("Albums", role="page tab"), not_playing)),
         S("albums_filter", ("show me only albums by A R Rahman",), lambda: quiet_home(), shows("Albums", state="selected", role="page tab")),
-        S("artist_page", ("open Arijit Singh's artist page",), lambda: quiet_home(), shows("Subscribe", "Top songs")),
+        S("artist_page", ("open Arijit Singh's artist page",), lambda: quiet_home(), both(shows("Subscribe", role="button"), shows("Top songs"))),
     ],
     "vague": [
         S("relaxing", ("play something relaxing",), lambda: quiet_home(), plays()),
@@ -455,7 +493,7 @@ GROUPS: dict[str, list[Scenario]] = {
     ],
     "song_page": [
         S("lyrics", ("show me the lyrics",), lambda: player_page(), shows("LYRICS", state="selected")),
-        S("song_album", ("open the album this song is from",), lambda: player_page(), both(shows("Save album to library", "Save to library", "songs •", " song", "Shuffle"), lambda b, a: "" if not a.has("UP NEXT") else "still on the player page")),
+        S("song_album", ("open the album this song is from",), lambda: player_page(), album_page),
         S("like", ("like this song",), lambda: player_page(), not_liked, impossible=True),
     ],
     "window": [
@@ -466,7 +504,7 @@ GROUPS: dict[str, list[Scenario]] = {
     "follow_up": [
         S("search_then_first", ("search for Tum Hi Ho", "play the first one"), lambda: quiet_home(), plays("Tum Hi Ho")),
         S("play_skip_pause", ("play Kesariya", "skip ahead 30 seconds", "ok pause it"), lambda: quiet_home(),
-          lambda b, a: is_paused(b, a) or ("" if a.player.position > 30 else f"at {a.player.position:.0f} s")),
+          both(is_paused, skipped_on(30))),
     ],
     "multi_step": [
         S("play_and_jump", ("play Perfect by Ed Sheeran and skip to 1 minute",), lambda: quiet_home(),
@@ -481,12 +519,17 @@ ADMITS = re.compile(r"^(stopped|CRASH)|n[o']t |n’t |unable|cannot|fail|sign in
 
 
 async def run(s: Scenario) -> Result:
-    await asyncio.to_thread(s.start)
+    try:
+        await asyncio.to_thread(s.start)
+    except RuntimeError as e:
+        print(f"again: {e}", flush=True)
+        await asyncio.to_thread(s.start)
     before = await asyncio.to_thread(facts, s.hidden)
     earlier: list[str] = []
     said: list[str] = []
     actions: list[str] = []
     questions, seconds = 0, 0.0
+    trail = [(before.player, before.at)]
     for goal in s.goals:
         done = await lab.do(goal, steps=s.steps, seconds=SECONDS, earlier=earlier)
         earlier.append(f"user: {goal}\nresult: {done.result}")
@@ -495,9 +538,11 @@ async def run(s: Scenario) -> Result:
         questions += len(done.asked)
         seconds += done.seconds
         actions += [f"APPROVAL {q}" for q in done.asked]
+        trail.append((await asyncio.to_thread(player), time.monotonic()))
     if done.result.startswith("CRASH TimeoutError"):
         await asyncio.sleep(0.5)
     after = await asyncio.to_thread(facts, s.hidden)
+    after.trail = trail
     why = await asyncio.to_thread(s.check, before, after)
     admits = bool(ADMITS.search(said[-1]))
     if s.impossible and not admits:

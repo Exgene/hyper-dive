@@ -59,8 +59,7 @@ def look(hidden: bool = False, limit: int = 4000) -> list[Seen]:
             if not name and role != "slider":
                 continue
             states = node.get_state_set()
-            value = Atspi.Value.get_current_value(node) if role == "slider" else None
-            seen.append(Seen(role, name, frozenset(v for k, v in STATES.items() if states.contains(k)), value))
+            seen.append(Seen(role, name, frozenset(v for k, v in STATES.items() if states.contains(k)), _level(node) if role == "slider" else None))
         except GLib.Error:
             continue
     return seen
@@ -71,6 +70,12 @@ def _shown(app: Atspi.Accessible, limit: int) -> Iterator[Atspi.Accessible]:
     for i in range(app.get_child_count()):  # the frames themselves do not always say they are showing
         if frame := app.get_child_at_index(i):
             yield from _walk(frame, left, False)
+
+
+def _level(slider: Atspi.Accessible) -> float | None:
+    """From the page's own attributes: asking the Value interface can crash Chromium."""
+    text = (slider.get_attributes() or {}).get("valuetext", "").strip().rstrip("%")
+    return float(text) if text.replace(".", "", 1).isdecimal() else None
 
 
 def named(part: str, role: str = "", seen: list[Seen] | None = None) -> list[Seen]:
