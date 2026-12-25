@@ -102,9 +102,9 @@ class SarvamTranscriber:
         self._keeper: asyncio.Task[None] | None = None
         self._closing: set[asyncio.Task[None]] = set()
 
-    def listen(self, audio: AsyncIterator[bytes], language: str) -> AsyncIterator[Transcript]:
+    def listen(self, audio: AsyncIterator[bytes], language: str, pause_ms: int) -> AsyncIterator[Transcript]:
         self._language = "or-IN" if language == "od-IN" else language  # this endpoint's code for Odia
-        return Turn(self, audio, self._language).run()
+        return Turn(self, audio, self._language, pause_ms).run()
 
     async def warm(self) -> None:
         """Connect ahead of time. Only audio is billed, so waiting costs nothing."""

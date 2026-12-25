@@ -25,9 +25,8 @@ _FRAME = 2 * RATE * FRAME_MS // 1000
 BYTES_PER_MS = 2 * RATE // 1000
 
 FLUSH_MS = 160          # pause after which the text so far is requested
-END_MS = 460            # pause that ends the turn
-END_MASKED_MS = 660     # the same when noise hides the weak edges of words
-STALE_MS = 800          # noise too loud to hear pauses in: end when the words stop coming
+MASKED_EXTRA_MS = 200   # wait longer when noise hides the weak edges of words
+STALE_EXTRA_MS = 340    # and longer still when it is too loud to hear pauses: words arrive late
 WORDLESS_MS = 5000      # sound kept while no words have been recognised
 RESEND_LIMIT_MS = 15_000    # longer stretches are kept as text instead of being sent again
 LEAD_IN_MS = 300
@@ -208,8 +207,9 @@ def _letters(text: str) -> str:
 class Turn:
     """One spoken request: audio in, partial texts and then one final text out."""
 
-    def __init__(self, pool: SessionPool, audio: AsyncIterator[bytes], language: str) -> None:
+    def __init__(self, pool: SessionPool, audio: AsyncIterator[bytes], language: str, pause_ms: int) -> None:
         self._pool, self._source, self._language = pool, audio, language
+        self._pause_ms, self._stale_ms = pause_ms, pause_ms + STALE_EXTRA_MS
         self._inputs: asyncio.Queue[_Input] = asyncio.Queue()
         self._detector = SpeechDetector()
         self._session: SpeechSession | None = None
@@ -226,7 +226,7 @@ class Turn:
         self._shown = ""
         self._longest = 0            # most text recognised so far, in letters
         self._unchanged_ms = 0       # audio since that grew
-        self._stale = False          # asked because of STALE_MS, not because of a pause
+        self._stale = False          # asked because the words stopped, not because of a pause
 
     async def run(self) -> AsyncIterator[Transcript]:
         # Recording starts before the connection is up, so the first words are not lost.
@@ -339,7 +339,7 @@ class Turn:
                 del self._audio[:-WORDLESS_MS * BYTES_PER_MS]
             if self._detector.heard and self._detector.quiet_now and self._detector.silence_ms >= FLUSH_MS:
                 await self._ask()
-            elif self._longest and self._unchanged_ms >= STALE_MS:
+            elif self._longest and self._unchanged_ms >= self._stale_ms:
                 await self._ask(stale=True)
         elif not self._stale and self._detector.silence_ms < FLUSH_MS:
             await self._resume()
@@ -390,7 +390,7 @@ class Turn:
         if self._note_growth(words) and self._stale:
             await self._begin()  # the words had not stopped, they were only late
             return None
-        self._stale = self._unchanged_ms >= STALE_MS
+        self._stale = self._unchanged_ms >= self._stale_ms
         self._reply = words
         text = self._joined(words)
         if text == self._shown or self._final() is not None:
@@ -412,7 +412,7 @@ class Turn:
         """The finished text, once it covers everything said and the pause is long enough."""
         if self._reply is None:
             return None
-        pause = END_MASKED_MS if self._detector.masked else END_MS
+        pause = self._pause_ms + (MASKED_EXTRA_MS if self._detector.masked else 0)
         if (self._audio_ended or self._stale
                 or (self._detector.quiet_now and self._detector.silence_ms >= pause)):
             return self._joined(self._reply)

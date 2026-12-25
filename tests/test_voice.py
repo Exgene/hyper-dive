@@ -114,7 +114,7 @@ async def play(pcm: bytes, clock: Clock, hold: bool = True) -> AsyncIterator[byt
 
 async def hear(pcm: bytes, *sessions: FakeSession, hold: bool = True) -> tuple[list[Transcript], int]:
     clock = Clock()
-    turn = Turn(FakePool(list(sessions or [FakeSession()])), play(pcm, clock, hold), "en-IN")
+    turn = Turn(FakePool(list(sessions or [FakeSession()])), play(pcm, clock, hold), "en-IN", 460)
     async with asyncio.timeout(4):
         return [t async for t in turn.run()], clock.ms
 
@@ -147,7 +147,7 @@ async def test_long_turn_joins_stretches_without_loss(monkeypatch: pytest.Monkey
 async def test_noise_without_words_keeps_listening():
     session = FakeSession(deaf=True)
     clock = Clock()
-    turn = Turn(FakePool([session]), play(silence(400) + sound(4000, 200) + silence(2000), clock, hold=False), "en-IN")
+    turn = Turn(FakePool([session]), play(silence(400) + sound(4000, 200) + silence(2000), clock, hold=False), "en-IN", 460)
     assert [t async for t in turn.run()] == []
     assert clock.ms >= 2600
 
@@ -190,7 +190,7 @@ async def test_microphone_failure_is_passed_on():
         yield silence(40)
         raise RuntimeError("microphone capture stopped")
     with pytest.raises(RuntimeError, match="microphone"):
-        async for _ in Turn(FakePool([FakeSession()]), broken(), "en-IN").run():
+        async for _ in Turn(FakePool([FakeSession()]), broken(), "en-IN", 460).run():
             pass
 
 
@@ -247,7 +247,7 @@ async def test_sarvam_session_is_warmed_reused_and_switches_language(monkeypatch
         await transcriber.warm()
         for _ in range(2):
             pcm = silence(400) + say(4000, 8000) + silence(1500)
-            seen = [t async for t in transcriber.listen(play(pcm, Clock()), "hi-IN")]
+            seen = [t async for t in transcriber.listen(play(pcm, Clock()), "hi-IN", 460)]
             assert seen[-1] == Transcript("final", "delete all")
         await transcriber.aclose()
     assert len(paths) == 1 and "model=some-model" in paths[0]
@@ -263,7 +263,7 @@ async def test_sarvam_refusal_is_an_error(monkeypatch: pytest.MonkeyPatch):
     async with serve(server, "127.0.0.1", 0) as s:
         monkeypatch.setattr(sarvam_stt, "URL", f"ws://127.0.0.1:{s.sockets[0].getsockname()[1]}/")
         with pytest.raises(ProviderError, match="bad key"):
-            async for _ in SarvamTranscriber("key").listen(play(silence(2000), Clock()), "hi-IN"):
+            async for _ in SarvamTranscriber("key").listen(play(silence(2000), Clock()), "hi-IN", 460):
                 pass
 
 
@@ -271,3 +271,11 @@ async def test_unreachable_is_an_error(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(sarvam_stt, "URL", "ws://127.0.0.1:9/")
     with pytest.raises(ProviderError, match="unreachable"):
         await SarvamTranscriber("key").warm()
+
+
+async def test_a_longer_pause_setting_lets_the_user_think():
+    pcm = silence(400) + say(4000, 8000) + silence(1000) + say(12000, 16000) + silence(3000)
+    turn = Turn(FakePool([FakeSession()]), play(pcm, Clock()), "en-IN", 1200)
+    async with asyncio.timeout(8):
+        seen = [t async for t in turn.run()]
+    assert [t.text for t in seen if t.kind == "final"] == ["delete all except photos"]
