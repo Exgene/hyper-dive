@@ -1,0 +1,320 @@
+"""The core: one request at a time, from listening to the finished task.
+
+It has no window and no socket. It reports through `show` and is driven by `toggle` and
+`handle`, so any UI, or none at all in tests, can sit on the other side.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator, Callable
+
+from . import hypr
+from .agent import Agent, Draft, Talk, same_words
+from .audio import play
+from .config import Config
+from .hands import DryHands
+from .providers import speakable
+from .screen import apps, observe
+from .stop import StopWatch, watch
+from .types import Point, ProviderError, Providers, UiEvent, UiState, UiUpdate
+from .voice import loudness, microphone
+
+
+class Core:
+    def __init__(self, providers: Providers, hands: DryHands,
+                 show: Callable[[UiUpdate], None]) -> None:
+        self.ai, self.hands, self.show = providers, hands, show
+        self.goal = ""
+        self.config = Config()
+        self.earlier: list[str] = []
+        self.task: asyncio.Task | None = None
+        self.hearing: asyncio.Task | None = None
+        self.typed: asyncio.Future | None = None
+        self.answer: asyncio.Future | None = None
+        self.stop = StopWatch()
+        self.watcher: asyncio.Task | None = None
+        self.voice: asyncio.Task | None = None
+        self.draft: Draft | None = None
+        self.front = ""
+
+    def _speak(self, text: str) -> asyncio.Task | None:
+        """Say it in the background. A voice failure never fails the task."""
+        self._hush()
+        if self.ai.speaker is None or not (text := speakable(text)):
+            return None
+
+        async def run() -> None:
+            try:
+                await play(self.ai.speaker.stream(text), level=lambda v: self.ui(level=v))
+            except (ProviderError, OSError, RuntimeError) as e:
+                print(f"voice: {e}", flush=True)
+        self.voice = asyncio.create_task(run())
+        return self.voice
+
+    def _hush(self) -> None:
+        if self.voice:
+            self.voice.cancel()
+            self.voice = None
+
+    def ui(self, state: UiState | None = None, *, text: str | None = None, sub: str | None = None,
+           label: str | None = None, level: float | None = None, ring: Point | None = None) -> None:
+        self.show(UiUpdate(state=state, text=text, sub=sub, label=label, level=level, ring=ring))
+
+    async def warm_up(self) -> None:
+        """The first look at the screen in a process is slow, so spend it before anyone waits."""
+        for r in await asyncio.gather(asyncio.to_thread(observe), asyncio.to_thread(apps),
+                                      return_exceptions=True):
+            if isinstance(r, Exception):  # a real request will report it to the user
+                print(f"warm-up: {type(r).__name__}: {r}", flush=True)
+
+    async def aclose(self) -> None:
+        self.cancel()
+        if self.task:
+            await asyncio.gather(self.task, return_exceptions=True)
+        self._hush()
+        self.hands.close()
+        await asyncio.gather(*(p.aclose() for p in self._providers()), return_exceptions=True)
+
+    def _providers(self):
+        ai = self.ai
+        return [p for p in (ai.planner, ai.judge, ai.transcriber, ai.speaker, ai.vision) if p]
+
+    async def _warm(self) -> None:
+        await asyncio.gather(*(p.warm() for p in self._providers()), return_exceptions=True)
+
+    def cancel(self) -> None:
+        if self.task and not self.task.done():
+            self.task.cancel()
+
+    def toggle(self) -> None:
+        self._hush()  # never let the microphone hear our own voice
+        if self.task and not self.task.done():
+            self.cancel()
+        else:
+            self.task = asyncio.create_task(self._session())
+
+    def handle(self, m: UiEvent) -> None:
+        match m.event:
+            case "toggle":
+                self.toggle()
+            case "typing":
+                if self.hearing:
+                    self.hearing.cancel()
+            case "submit":
+                if self.typed and not self.typed.done():
+                    self.typed.set_result(m.text)
+            case "allow" | "refuse":
+                if self.answer and not self.answer.done():
+                    self.answer.set_result(m.event == "allow")
+            case "dismiss":
+                self._hush()
+                self.cancel()
+
+    # one request, from popup to result
+
+    async def _session(self) -> None:
+        """A conversation: requests follow each other until the user is silent or stops it."""
+        final = UiState.HIDDEN
+        self.earlier = []
+        warming = asyncio.create_task(self._warm())
+        why = "nothing was said"
+        try:
+            self.config = Config.load()
+            result = ""
+            while True:
+                final = UiState.HIDDEN
+                self._draft_from("")
+                self.stop = StopWatch(self.config.stop_on_mouse)
+                # Remember what was in front before our popup takes the keyboard.
+                self.front = await asyncio.to_thread(hypr.active_address)
+                goal = await self._get_request(result, first=not self.earlier)
+                if not goal:
+                    break
+                result = await self._carry_out(goal)
+                final = UiState.ERROR if result.startswith("stopped") else UiState.DONE
+                self.ui(final, text=result)
+                self.earlier.append(f"user: {goal}\nresult: {result}")
+                voice = self._speak(result) if final is UiState.DONE and result != "done" else None
+                if not self.config.follow_up_seconds:
+                    why = "finished"
+                    break
+                # Never listen to our own voice, and leave time to read the result.
+                await asyncio.gather(asyncio.sleep(1.2), *([asyncio.wait({voice})] if voice else []))
+                why = "no further request"
+        except asyncio.CancelledError:
+            self._hush()
+            why = self.stop.reason or "closed by the user"
+            if self.stop.reason:
+                final = UiState.ERROR
+                self.ui(final, text="Stopped", sub=self.stop.reason)
+            else:
+                final = UiState.HIDDEN
+        except (ProviderError, OSError, RuntimeError) as e:
+            why = str(e)[:160] or type(e).__name__
+            final = UiState.ERROR
+            self.ui(final, text="Something went wrong", sub=why)
+        finally:
+            print(f"closed: {why}", flush=True)
+            self._disarm()
+            self._draft_from("")
+            warming.cancel()
+            self.hands.release()
+            if final is UiState.HIDDEN:
+                self.ui(final)
+            else:
+                asyncio.get_running_loop().create_task(self._hide_later(self.task))
+
+    async def _carry_out(self, goal: str) -> str:
+        self.ui(UiState.THINKING, text=goal)
+        await self._focus_back()
+        agent = Agent(self.ai.planner, self.ai.judge, self.hands, self._emit, self._confirm, self._reply,
+                      see=observe, active=hypr.active_address, talk=self._talk())
+        self.goal = goal
+        self._arm()
+        try:
+            return await agent.run(goal, self.draft)
+        finally:
+            self._disarm()
+
+    def _talk(self) -> Talk:
+        return Talk(self.config.answers_in, tuple(self.earlier[-4:]))
+
+    async def _focus_back(self) -> None:
+        """Wait only as long as it takes for the app underneath to get the keyboard back."""
+        for _ in range(12):
+            await asyncio.sleep(0.01)
+            if await asyncio.to_thread(hypr.active_address) == self.front:
+                return
+
+    def _draft_from(self, text: str) -> None:
+        """Plan ahead from what was heard so far. Nothing is done until the sentence is final."""
+        if self.draft and same_words(self.draft.goal, text):
+            return
+        if self.draft:
+            self.draft.cancel()
+        self.draft = Draft(self.ai.planner, self.ai.judge, lambda: observe(self.front), text, [],
+                           talk=self._talk()) if text else None
+
+    async def _hide_later(self, owner) -> None:
+        await asyncio.sleep(self.config.result_seconds)
+        if self.voice:
+            await asyncio.wait({self.voice})
+        if self.task is owner:
+            self.ui(UiState.HIDDEN)
+
+    async def _get_request(self, note: str = "", first: bool = True, question: bool = False) -> str:
+        """Speech or typing, whichever finishes first. Typing turns the microphone off."""
+        # After the first request the user may be working in the app, so leave the keyboard there.
+        self.show(UiUpdate(state=UiState.LISTENING, sub=note, hint=self.config.hint, grab=first or question,
+                           label=None if first or question else "Anything else?"))
+        self.typed = asyncio.get_running_loop().create_future()
+        self.hearing = asyncio.create_task(self._hear(
+            note, question, self.config.listen_seconds if first or question else self.config.follow_up_seconds))
+        try:
+            await asyncio.wait({self.typed, self.hearing}, return_when=asyncio.FIRST_COMPLETED)
+            if self.typed.done():
+                return self.typed.result()
+            if not self.hearing.cancelled():
+                return self.hearing.result()
+            self.ui(level=0.0, sub=note or "Press Enter to go")
+            return await self.typed
+        finally:
+            self.hearing.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.hearing
+            self.hearing = None
+
+    async def _mic(self) -> AsyncIterator[bytes]:
+        async for chunk in microphone():
+            self.ui(level=loudness(chunk))
+            yield chunk
+
+    async def _hear(self, note: str, question: bool, seconds: float) -> str:
+        spoke = asyncio.Event()
+
+        async def settle(text: str) -> None:
+            await asyncio.sleep(0.12)  # skip partials that are still changing
+            self._draft_from(text)
+
+        settling: asyncio.Task | None = None
+
+        async def run() -> str:
+            nonlocal settling
+            async for heard in self.ai.transcriber.listen(self._mic(), self.config.language, self.config.pause_ms):
+                text = heard.text
+                if text:
+                    spoke.set()
+                    self.ui(text=text, sub=note)
+                if settling:
+                    settling.cancel()
+                if heard.kind == "final":
+                    return text
+                if text and not question:  # answers to a question are not new requests
+                    settling = asyncio.create_task(settle(text))
+            return ""
+        job = asyncio.create_task(run())
+        try:
+            with contextlib.suppress(asyncio.TimeoutError):
+                gate = asyncio.create_task(spoke.wait())
+                await asyncio.wait({job, gate}, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+                gate.cancel()
+            return await job if spoke.is_set() or job.done() else ""
+        finally:
+            job.cancel()
+            if settling:
+                settling.cancel()  # must not start planning after the request is over
+            await asyncio.gather(job, return_exceptions=True)
+
+    # agent callbacks
+
+    def _emit(self, kind: str, text: str) -> None:
+        if kind == "act":
+            self.ui(UiState.ACTING, text=self.goal, sub=text)
+        elif kind == "target":
+            x, y = text.split(",")
+            self.ui(ring=Point(x=int(x), y=int(y)))
+        elif kind == "say":
+            self.ui(UiState.ACTING, text=text)
+            self._speak(text)
+        elif kind == "time":
+            print(text, flush=True)
+
+    async def _confirm(self, label: str, why: str) -> bool:
+        self._disarm()  # moving the mouse to the button must not count as "stop"
+        self.answer = asyncio.get_running_loop().create_future()
+        self.ui(UiState.CONFIRM, text=label, sub=why)
+        try:
+            ok = await self.answer
+        finally:
+            self.answer = None
+        self.ui(UiState.ACTING if ok else UiState.ERROR, text=self.goal)
+        await asyncio.sleep(0.25)
+        self._arm()
+        return ok
+
+    async def _reply(self, question: str) -> str:
+        self._disarm()
+        self.ui(UiState.THINKING, label="Question", text=question)
+        if voice := self._speak(question):
+            await asyncio.wait({voice})  # finish asking before the microphone opens
+        answer = await self._get_request(question, question=True)
+        self.ui(UiState.THINKING, text=answer)
+        await asyncio.sleep(0.12)
+        self._arm()
+        return answer or "(no answer)"
+
+    def _arm(self) -> None:
+        task = self.task
+        self.watcher = asyncio.create_task(watch(self.stop, task.cancel))
+
+        def ended(t):
+            if not t.cancelled() and t.exception():
+                self.stop.reason = str(t.exception())
+                task.cancel()
+        self.watcher.add_done_callback(ended)
+
+    def _disarm(self) -> None:
+        if self.watcher:
+            self.watcher.cancel()
+            self.watcher = None
