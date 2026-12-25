@@ -53,6 +53,14 @@ def install() -> None:
     (Path(os.environ["XDG_CONFIG_HOME"]) / "mimeapps.list").write_text(
         f"[Default Applications]\nx-scheme-handler/http={ENTRY}.desktop\nx-scheme-handler/https={ENTRY}.desktop\n"
         f"text/html={ENTRY}.desktop\n")
+    # The lab has no X server, which this app would otherwise look for.
+    (entries / "youtube-music.desktop").write_text(
+        '[Desktop Entry]\nType=Application\nName=YouTube Music\nExec="/opt/YouTube Music/youtube-music" --ozone-platform=wayland %U\n'
+        "StartupWMClass=com.github.th_ch.youtube_music\nMimeType=x-scheme-handler/youtubemusic;\n")
+    settings = Path(os.environ["XDG_CONFIG_HOME"]) / "YouTube Music"
+    settings.mkdir(parents=True, exist_ok=True)
+    (settings / "config.json").write_text('{"url":"https://music.youtube.com","options":{"autoUpdates":false,"startingPage":""},'
+                                          '"__internal__":{"migrations":{"version":"3.11.0"}}}')
     for other in ("google-chrome", "com.google.Chrome"):  # one browser, so that nobody can pick the wrong one
         if other != ENTRY:
             (entries / f"{other}.desktop").write_text("[Desktop Entry]\nType=Application\nName=x\nExec=true\nHidden=true\n")

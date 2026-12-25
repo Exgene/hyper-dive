@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 from browser_kit import NAME, hypr, kit, os, quit_all, subprocess, until
 from general_kit import STARTS
 from hyperdive import apps
 
-os.environ["XDG_SESSION_TYPE"] = "wayland"  # the lab has no X server for Electron to prefer
 
 
 def check(what: str, name: str, already: bool, workspace: str, new: bool = False) -> None:
@@ -49,9 +47,6 @@ def main() -> None:
     check("calculator, in the scratchpad", "calculator", True, "special:special")
     hypr.go_to("1")
     if os.environ.get("MUSIC", "1"):
-        settings = Path(os.environ["XDG_CONFIG_HOME"]) / "YouTube Music"
-        settings.mkdir(parents=True, exist_ok=True)
-        (settings / "config.json").write_text('{"url":"https://music.youtube.com","options":{"autoUpdates":false},"__internal__":{"migrations":{"version":"3.11.0"}}}')
         hypr.go_to("10")
         check("music app, not running", "youtube music", False, "10")
         hypr.go_to("3"); time.sleep(.3)

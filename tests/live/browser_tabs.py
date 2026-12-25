@@ -36,6 +36,22 @@ async def warm() -> None:
     report("open browser, running elsewhere", run, len(browsers()) == 1 and CLASS in front() and len(tabs()) == before, seen())
 
 
+async def app_elsewhere() -> None:
+    """The user's own example: the music app is on workspace 10, and "open" should go there."""
+    quit_all()
+    hypr.go_to("10")
+    kit.start("/opt/YouTube Music/youtube-music", "--ozone-platform=wayland", "--force-renderer-accessibility", ACCESSIBILITY_ENABLED="1")
+    kit.window("youtube_music", 30)
+    await asyncio.sleep(5)
+    hypr.go_to("1"); started(site, "shop")
+    for goal in ("open youtube music", "go to youtube music"):
+        hypr.go_to("1"); await asyncio.sleep(.5)
+        run = await live(goal)
+        await asyncio.sleep(1)
+        apps = [w for w in hypr.windows() if "youtube_music" in w.app]
+        report(f"{goal}, open on workspace 10", run, len(apps) == 1 and apps[0].active and apps[0].workspace == "10" and len(tabs()) == 1, seen())
+
+
 async def new_tab() -> None:
     quit_all(); started(site, "shop")
     run = await live("open a new tab")
@@ -129,7 +145,7 @@ async def back() -> None:
     report("forward", run, until(lambda: "Care guide" in front(), 2), seen())
 
 
-CASES = {f.__name__: f for f in (cold, warm, new_tab, address, address_cold, by_name, search, search_here, switch, switch_far,
+CASES = {f.__name__: f for f in (cold, warm, app_elsewhere, new_tab, address, address_cold, by_name, search, search_here, switch, switch_far,
                                  close, close_this, reopen, back)}
 if __name__ == "__main__":
     main(CASES)
