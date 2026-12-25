@@ -180,7 +180,7 @@ if __name__ == "__main__":
         "dialog": lambda: page("form-dialog", "form", "Preferences", "reset the layout", lambda s: s.got("reset") == 1),
         "follow": lambda: page("list-follow", "people", "People", "follow Priya Iyer", lambda s: [e.value for e in s.events if e.name in ("follow", "hide")] == ["Priya Iyer"]),
         "calculator": calculator,
-        "gtk_scale": lambda: dialog("gtk-scale", "set it to 70 and confirm", ["--scale", "--text", "Brightness", "--value", "20"], "70"),
+        "gtk_scale": lambda: dialog("gtk-scale", "set it to 70 and press OK", ["--scale", "--text", "Brightness", "--value", "20"], "70"),
         "gtk_entry": lambda: dialog("gtk-entry", "enter Bengaluru as the city and press OK", ["--entry", "--text", "Which city?"], "Bengaluru"),
         "terminal": terminal, "two_windows": two_windows,
         "open_on": lambda: spaces("space-open", "open the kitty terminal on workspace 3", lambda: where("kitty") == "3"),
