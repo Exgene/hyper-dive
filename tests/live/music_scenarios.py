@@ -239,11 +239,14 @@ def _button(wanted: str, *others: str) -> None:
 
 
 def muted() -> None:
+    """By the app's own button only: an earlier request may have muted its stream as well."""
+    _unmute_streams()
     _button("Unmute", "Mute")
 
 
 def sounding() -> None:
     playing()
+    _unmute_streams()
     if _find("Unmute"):
         _click("Unmute")
 
@@ -387,17 +390,27 @@ class _Level(BaseModel):
 
 
 class _SinkInput(BaseModel):
+    index: int
     mute: bool
     volume: dict[str, _Level]
 
 
-def streams() -> list[Stream]:
+def _sink_inputs() -> list[_SinkInput]:
     try:
         out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], capture_output=True, text=True, timeout=5)
-        found = TypeAdapter(list[_SinkInput]).validate_json(out.stdout)
+        return TypeAdapter(list[_SinkInput]).validate_json(out.stdout)
     except (OSError, subprocess.SubprocessError, ValidationError):
         return []
-    return [Stream(max(float(v.value_percent.rstrip("%")) for v in i.volume.values()), i.mute) for i in found if i.volume]
+
+
+def streams() -> list[Stream]:
+    return [Stream(max(float(v.value_percent.rstrip("%")) for v in i.volume.values()), i.mute)
+            for i in _sink_inputs() if i.volume]
+
+
+def _unmute_streams() -> None:
+    for i in _sink_inputs():
+        subprocess.run(["pactl", "set-sink-input-mute", str(i.index), "0"], timeout=5)
 
 
 def silence(wanted: bool) -> Check:
@@ -532,7 +545,7 @@ GROUPS: dict[str, list[Scenario]] = {
         S("only_search", ("search for Coldplay but don't play anything",), lambda: quiet_home(),
           both(shows("Coldplay"), shows("Albums", role="page tab"), not_playing)),
         S("albums_filter", ("show me only albums by A R Rahman",), lambda: quiet_home(), shows("Albums", state="selected", role="page tab")),
-        S("artist_page", ("open Arijit Singh's artist page",), lambda: quiet_home(), both(shows("Subscribe", role="button"), shows("Top songs"))),
+        S("artist_page", ("open Arijit Singh's artist page",), lambda: quiet_home(), both(shows("Subscribe", role="button"), shows("monthly audience"))),
     ],
     "vague": [
         S("relaxing", ("play something relaxing",), lambda: quiet_home(), not_from_home),
