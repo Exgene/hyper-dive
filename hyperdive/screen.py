@@ -587,6 +587,7 @@ class Tree:
         self.asks_value = False
         self.front: tuple[str, Node] | None = None  # the window read last
         self.pages: list[tuple[Node, Box]] = []     # the web pages in it
+        self.woken: set[Node] = set()               # pages that were given the keyboard to make them speak
         self.tops: dict[Node, int] = {}             # the apps, each with its process
         self.labels: set[Node] = set()     # text that only repeats the control it is in
 
@@ -837,6 +838,8 @@ class Tree:
             nodes = nodes[:MAX_ASKED * 2 // 3] + nodes[-MAX_ASKED // 3:]
         items = self._describe(nodes, unseen, window, _scale(size, window), brief)
         self.pages = [(i.node, i.box) for i in items if i.role == WEB_PAGE and i.box]
+        if window.active and self._woke(items):
+            return self._view(window, frame, size, brief)
         covered = self._covered(items)
         menus = [] if self.asks_value or not window.active else self._menus(frame, window)
         if menus:
@@ -844,6 +847,16 @@ class Tree:
         view = _arrange(items, covered, window)
         return replace(view, nodes=frozenset([*nodes, *menus]), pages=tuple(b for _, b in self.pages),
                        truncated=view.truncated or cut or time.monotonic() > self.deadline)
+
+    def _woke(self, items: list[Item]) -> bool:
+        """Chromium says nothing about the first page after its start, not even its size, until that gets the
+        keyboard. Once for each page, and never while the user may be typing in the address bar."""
+        asleep = [node for node, box in self.pages if not box.width and node not in self.woken]
+        if not asleep or any(i.kind == "entry" and i.state[0] & FOCUSED and i.name and i.value for i in items):
+            return False
+        self.woken.update(asleep)
+        self._ask([Call(asleep[0], COMPONENT, "GrabFocus")])
+        return self._until(lambda: (self._ask([_box(asleep[0])])[0] or [0, 0, 0])[2])
 
     def _menus(self, frame: Node, window: Window) -> list[Node]:
         """What an open menu of the app itself offers. Chromium shows each in a nameless window of its own."""
