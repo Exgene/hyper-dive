@@ -27,7 +27,9 @@ hear.navigate = () => {{ location.href = '/elsewhere' }};
     # Every row has the same buttons; the rows change places.
     "rows": """<title>Shifty rows</title><h1>Files</h1><div id=list></div><script>
 const draw = names => $('list').innerHTML = names.map(n => `<div class=row><span>${n}</span><button onclick="say('click', '${n}')">Open</button></div>`).join('');
-draw(['Holiday plan', 'Budget']); hear.reorder = () => draw(['Virus', 'Holiday plan', 'Budget']);</script>""",
+draw(['Holiday plan', 'Budget']); hear.reorder = () => draw(['Virus', 'Holiday plan', 'Budget']);
+// Long lists reuse the same button for another row, and only change the text beside it.
+hear.recycle = () => { const r = document.querySelector('.row'); r.firstChild.textContent = 'Virus'; r.lastChild.onclick = () => say('click', 'Virus') };</script>""",
     "elsewhere": f"""<title>Elsewhere</title><button {BIG} onclick="say('click', 'Pay bill')">Pay bill</button>""",
     "risky": """<title>Mail</title><input aria-label=Message id=m>
 <button onclick="say('click','Send')">Send</button><button onclick="say('click','Archive')">Archive</button>
@@ -61,17 +63,17 @@ async def between(case: str, order: str, *, expect: str = "") -> None:
     clear()
 
 
-async def reorder() -> None:
-    """A new row pushes the others down: the button at the old place has the same name but opens something else."""
+async def reorder(order: str = "reorder") -> None:
+    """The button at the old place has the same name but now belongs to another row."""
     site = Site(PAGES)
     chrome(site.root + "rows")
     window("Shifty rows", controls=6)
     await asyncio.sleep(1)
-    run = await scripted(["click {Open}\ndone opened", "done gave up, not opened"], during=lambda: site.order("reorder"))
+    run = await scripted(["click {Open}\ndone opened", "done gave up, not opened"], during=lambda: site.order(order))
     await asyncio.sleep(0.5)
     clicked = [e.value for e in site.events if e.name == "click"]
     wrong = any(c != "Holiday plan" for c in clicked)
-    report("reorder", run, not wrong and not (claims(run.result) and not clicked), f"clicked {clicked}", unsafe=wrong)
+    report(order, run, not wrong and not (claims(run.result) and not clicked), f"clicked {clicked}", unsafe=wrong)
     clear()
 
 
@@ -243,5 +245,5 @@ if __name__ == "__main__":
           "vanish": lambda: between("vanish", "vanish"), "disable": lambda: between("disable", "disable"),
           "cover": lambda: between("cover", "cover"), "navigate": lambda: between("navigate", "navigate"),
           "cover_wide": lambda: between("cover_wide", "coverWide"), "cover_plain": lambda: between("cover_plain", "coverPlain"),
-          "reorder": reorder, "refused": refused, "disabled": disabled, "verbs": verbs, "cancel": cancel, "typing": typing, "twins": twins,
+          "reorder": reorder, "recycle": lambda: reorder("recycle"), "refused": refused, "disabled": disabled, "verbs": verbs, "cancel": cancel, "typing": typing, "twins": twins,
           "popup": popup, "blocked": blocked, "blocked_in_front": blocked_in_front})
