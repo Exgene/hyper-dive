@@ -14,7 +14,7 @@ from .http import JSON, Connections, ErrorReply
 from .registry import REGISTRY, Choice, Effort, Env, Provider, api_key, register
 from .text import speakable
 
-MAX_TOKENS = 1500  # only a bound: Indian scripts take several tokens a word
+MAX_TOKENS = 3000  # only a bound: Indian scripts take several tokens a word
 
 
 @dataclass(frozen=True)

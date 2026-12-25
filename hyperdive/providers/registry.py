@@ -9,11 +9,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, Self, TypeVar, get_args
 
-from ..types import Judge, Planner, ProviderError, Speaker, Transcriber
+from ..types import Judge, Planner, ProviderError, Searcher, Speaker, Transcriber
 
 T = TypeVar("T")
 Env = Mapping[str, str]
-Role = Literal["planner", "judge", "transcriber", "speaker", "vision"]
+Role = Literal["planner", "judge", "transcriber", "speaker", "vision", "searcher"]
 Effort = Literal["none", "minimal", "low", "medium", "high", "max"]
 
 
@@ -48,6 +48,7 @@ class Provider:
     transcriber: Callable[[Choice, Env], Transcriber] | None = None
     speaker: Callable[[Choice, Env], Speaker] | None = None
     vision: Callable[[Choice, Env], Planner] | None = None
+    searcher: Callable[[Choice, Env], Searcher] | None = None
 
 
 REGISTRY: dict[str, Provider] = {}

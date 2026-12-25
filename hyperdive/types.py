@@ -58,6 +58,19 @@ class Speaker(Protocol):
 
 
 @dataclass(frozen=True)
+class Found:
+    """One page that a web search found, with the part that fits the question. Untrusted."""
+    title: str
+    url: str
+    text: str
+
+
+class Searcher(Protocol):
+    async def search(self, query: str, limit: int = 4) -> list[Found]: ...
+    async def aclose(self) -> None: ...
+
+
+@dataclass(frozen=True)
 class Providers:
     """Every AI model hyper-dive uses. Nothing else may call a model directly."""
     planner: Planner
@@ -65,6 +78,8 @@ class Providers:
     transcriber: Transcriber
     speaker: Speaker | None
     vision: Planner | None = None  # a planner that also understands ChatMessage.image
+    thinker: Planner | None = None  # works out long tasks; may be slower than the planner. Its text is not commands
+    searcher: Searcher | None = None  # looks things up for long tasks
 
 
 @dataclass(frozen=True)

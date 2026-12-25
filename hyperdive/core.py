@@ -89,10 +89,10 @@ class Core:
 
     def _providers(self):
         ai = self.ai
-        return [p for p in (ai.planner, ai.judge, ai.transcriber, ai.speaker, ai.vision) if p]
+        return [p for p in (ai.planner, ai.judge, ai.transcriber, ai.speaker, ai.vision, ai.thinker, ai.searcher) if p]
 
     async def _warm(self) -> None:
-        await asyncio.gather(*(p.warm() for p in self._providers()), return_exceptions=True)
+        await asyncio.gather(*(p.warm() for p in self._providers() if p is not self.ai.searcher), return_exceptions=True)
 
     def cancel(self) -> None:
         if self.task and not self.task.done():

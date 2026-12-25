@@ -12,6 +12,9 @@ HYPERDIVE_SPEAK        0 turns spoken replies off
 HYPERDIVE_TTS_MODEL    voice model used when HYPERDIVE_SPEAKER names none
 HYPERDIVE_VISION       planner used when an app does not list its controls. It gets a picture of
                        that window, so the model must accept images. Off unless set.
+HYPERDIVE_THINKER      works out long tasks. Default sarvam:glm5.3-flash
+HYPERDIVE_SEARCH       web search for long tasks, in order of preference, or off.
+                       Default firecrawl,tavily. Both work without a key, a limited number of times a day
 
 Providers and their keys (a key is only needed if a role uses that provider):
   sarvam      SARVAM_API_KEY      every role
@@ -19,6 +22,8 @@ Providers and their keys (a key is only needed if a role uses that provider):
   groq        GROQ_API_KEY        same
   openrouter  OPENROUTER_API_KEY  same
   ollama      no key              same
+  firecrawl   FIRECRAWL_API_KEY   search (the key is optional)
+  tavily      TAVILY_API_KEY      search (the key is optional)
 
 Any other OpenAI-compatible service NAME needs only settings; the first two also override
 the services above, except sarvam:
@@ -48,13 +53,15 @@ class Settings(BaseModel):
     transcriber: Choice
     speaker: Choice
     vision: Choice | None = None
+    thinker: Choice
+    search: tuple[Choice, ...] = ()
     speak: bool = True
 
     @classmethod
     def from_env(cls, env: Env) -> Self:
         def value(name: str, default: str = "") -> str:
             return env.get(f"HYPERDIVE_{name}", "").strip() or default  # empty counts as unset
-        vision = value("VISION")
+        vision, search = value("VISION"), value("SEARCH", "firecrawl,tavily")
         try:
             return cls.model_validate({
                 "planners": tuple(Choice.parse(s) for s in value("PLANNERS", DEFAULT_PLANNERS).split(",")
@@ -63,6 +70,8 @@ class Settings(BaseModel):
                 "transcriber": Choice.parse(value("TRANSCRIBER", "sarvam")),
                 "speaker": Choice.parse(value("SPEAKER", "sarvam")),
                 "vision": Choice.parse(vision) if vision else None,
+                "thinker": Choice.parse(value("THINKER", "sarvam:glm5.3-flash")),
+                "search": tuple(Choice.parse(s) for s in search.split(",") if s.strip() and search.lower() != "off"),
                 "speak": value("SPEAK", "1")})
         except ValidationError as e:
             problems = "; ".join(f"HYPERDIVE_{str(p['loc'][0]).upper()}: {p['msg']}" for p in e.errors())

@@ -5,6 +5,7 @@ import os
 
 from ..types import Planner, Providers
 from . import sarvam as _sarvam  # noqa: F401  registers itself
+from .search import InTurn
 from .openai import find
 from .race import RacingPlanner
 from .registry import Choice, Env, Provider, register, require
@@ -30,4 +31,7 @@ def load_providers(env: Env = os.environ) -> Providers:
         speaker=require(find(s.speaker.provider, env).speaker,
                         "speaker", s.speaker)(s.speaker, env) if s.speak else None,
         vision=require(find(s.vision.provider, env).vision,
-                       "vision", s.vision)(s.vision, env) if s.vision else None)
+                       "vision", s.vision)(s.vision, env) if s.vision else None,
+        thinker=require(find(s.thinker.provider, env).planner, "planner", s.thinker)(s.thinker, env),
+        searcher=InTurn([require(find(c.provider, env).searcher, "searcher", c)(c, env) for c in s.search])
+        if s.search else None)
