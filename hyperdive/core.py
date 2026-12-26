@@ -292,14 +292,14 @@ class Core:
             now = await asyncio.to_thread(observe)
             return Try(result, [*(line for r in player.rounds[-2:] for line in (*r.log[-10:], *r.story[-6:])),
                                 *(f"program {n} ended {r.ended[:160]}, and then the page said: {r.page[:140]}" for n, r in enumerate(player.rounds[-8:], 1))],
-                       "" if now.blocked else now.text(), player.shown)
+                       "" if now.blocked else now.text(), player.best_page(), player.shown)
         agent = self._agent(notes or "(nothing is known yet)", steps=80)
         try:
             result = await asyncio.wait_for(agent.run(goal), seconds)
         except TimeoutError:
             result = "stopped: this took too long"
         now = await asyncio.to_thread(observe)
-        return Try(result, list(agent.history), "" if now.blocked else now.text(), set(agent.shown))
+        return Try(result, list(agent.history), "" if now.blocked else now.text(), shown=set(agent.shown))
 
     def _eyes(self) -> Eyes | None:
         if not self.ai.vision:

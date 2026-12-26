@@ -77,7 +77,7 @@ async def play(goal: str, page: str = "", tries: int = 1) -> None:
             print("        page:", " / ".join(page_text().split("\n"))[:300], flush=True)
             now = await asyncio.to_thread(observe)
             return Try(result, [x for r in player.rounds[-2:] for x in (*r.log[-10:], *r.story[-6:])] + [
-                f"program {n} ended {r.ended[:160]}, and then the page said: {r.page[:140]}" for n, r in enumerate(player.rounds[-8:], 1)], now.text(), player.shown)
+                f"program {n} ended {r.ended[:160]}, and then the page said: {r.page[:140]}" for n, r in enumerate(player.rounds[-8:], 1)], now.text(), player.best_page(), player.shown)
         agent = Agent(ai.planner, ai.judge, hands(), say, confirm, reply, see=observe, max_steps=80, talk=Talk("English"),
                       eyes=Eyes(ai.vision, aim=ai.vision) if ai.vision else None, notes=notes)
         try:
@@ -89,7 +89,7 @@ async def play(goal: str, page: str = "", tries: int = 1) -> None:
         say("RESULT", result)
         print("        page:", " / ".join(page_text().split("\n"))[:300], flush=True)
         now = await asyncio.to_thread(observe)
-        return Try(result, list(agent.history), now.text(), set(agent.shown))
+        return Try(result, list(agent.history), now.text(), shown=set(agent.shown))
 
     long = await is_long(ai.judge, goal)
     task = LongTask(goal, ai.thinker, ai.judge, ai.searcher, go, lambda head, text: say("==", f"{head}: {text}"), "English")

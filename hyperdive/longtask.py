@@ -58,6 +58,7 @@ class Try:
     result: str
     log: list[str] = field(default_factory=list)
     screen: str = ""
+    page: str = ""  # what the page said at the end of the best go, word for word
     shown: set[str] = field(default_factory=set)  # every number that was on the screen
 
 
@@ -86,23 +87,29 @@ def host_of(address: str) -> str:
     return address.split("//")[-1].split("/")[0].split("?")[0].split("@")[-1].lower().removeprefix("www.")
 
 
+async def _ask_surely(judge: Judge, state: str, questions: list[str]) -> list[float]:
+    """The models are too busy for a moment now and then. [] if they stay so."""
+    why = ""
+    for wait in (0.2, 0.6, 0.0):
+        try:
+            async with asyncio.timeout(1.5):
+                return await judge.judge(state, questions)
+        except Exception as e:  # whatever went wrong, it is not known
+            why = f"{type(e).__name__} {e}"
+            await asyncio.sleep(wait)
+    print(f"could not tell what kind of request this is: {why[:160]}", flush=True)
+    return []
+
+
 async def is_long(judge: Judge, goal: str) -> bool:
-    """Not knowing is no: an ordinary request must never wait for this."""
-    try:
-        async with asyncio.timeout(1.5):
-            answers = await judge.judge(f"Request to a computer assistant: “{clean(goal, 500)}”", list(IS_LONG))
-    except Exception:  # whatever went wrong, it is not known
-        return False
-    return sum(answers) / len(answers) >= LONG
+    """Not knowing is no: an ordinary request must not depend on this."""
+    answers = await _ask_surely(judge, f"Request to a computer assistant: “{clean(goal, 500)}”", list(IS_LONG))
+    return bool(answers) and sum(answers) / len(answers) >= LONG
 
 
 async def goes_on(judge: Judge, goal: str, before: str) -> bool:
-    try:
-        async with asyncio.timeout(1.5):
-            answer, = await judge.judge(f"Interrupted task: “{clean(before, 400)}”\nThe user now says: “{clean(goal, 400)}”", [GO_ON])
-    except Exception:
-        return False
-    return answer >= 0.7
+    answers = await _ask_surely(judge, f"Interrupted task: “{clean(before, 400)}”\nThe user now says: “{clean(goal, 400)}”", [GO_ON])
+    return bool(answers) and answers[0] >= 0.7
 
 
 class LongTask:
@@ -139,7 +146,7 @@ class LongTask:
     def report(self) -> str:
         done = [p for p in self.parts if p.finished]
         said = [f"{p.part.title}: {p.result or 'done'}" for p in done if p.result or len(self.parts) < 4]
-        missed = [p.part.title for p in self.parts if not p.finished]
+        missed = [p.part.title + (f" ({p.result})" if p.result else "") for p in self.parts if not p.finished]
         lines = [f"{len(done)} of {len(self.parts)} parts done.", *said]
         if missed:
             lines.append("Not finished: " + ", ".join(missed))
@@ -258,6 +265,8 @@ class LongTask:
         """A result with a number that was never on the screen is made up, so it is not told."""
         if found.result and numbers(found.result) <= tried.shown | numbers(tried.screen):
             part.result = found.result
+        elif not part.result and tried.page:
+            part.result = f"the page showed “{clean(tried.page, 60)}”"  # a quote is true in any case
         part.finished = found.finished and not (found.again and part.tries < self.TRIES)
         if found.finished and part.tries >= self.TRIES:
             part.finished = True
