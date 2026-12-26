@@ -36,6 +36,7 @@ PART = 0.3        # of the size: a smaller piece does not belong to the same thi
 PIECES = 0.35     # seconds between two pieces of the same thing
 CALM = 0.8        # seconds without a change: the show is over
 FINE = 8          # the same for the onlooker, who must see the gap between two squares
+REACT = 0.2       # seconds a page gets to show what a click did, before a picture or words without it are believed
 USELESS = 9       # clicks in a row that change nothing: more will not help
 RELOAD_BUTTON = re.compile(r"reload|refresh", re.IGNORECASE)
 RELOAD, TO_TOP = "load the page again", "go to its top"
@@ -431,6 +432,10 @@ class Page:
         self.shows = 0  # how many of them flashes() has seen
         self.pressed: list[tuple[float, int, int]] = []  # when and where it clicked
         self.effects = self.useless = 0  # what clicks have led to
+        self.sampled: list[bytes] = []  # the page at the last click
+        self.touched = 0.0  # when it last clicked or pressed a key
+        self.said = self.pieces  # what the page said until then
+        self.before: tuple[tuple[int, int], Frame] | None = None  # where it just clicked, and the page until then
 
     def abilities(self) -> dict[str, Any]:
         a = self.area
@@ -485,6 +490,17 @@ class Page:
             raise ScriptError(f"{place} is outside the page")
         return place
 
+    def _read(self) -> Screen:
+        """The words and controls now. Right after a click they can still be the old ones, or only half of the new ones."""
+        screen = self.look()
+        while time.monotonic() - self.touched < REACT:
+            last = self.pieces
+            self.wait(0.005)
+            screen = self.look()
+            if last == self.pieces != self.said:
+                break
+        return screen
+
     def _foreign(self, x: float, y: float) -> bool:
         return any(f.holds((x, y)) for f in others_in(self.screen, self.area))
 
@@ -502,11 +518,11 @@ class Page:
                 for t in _pieces(self.screen, self.area) if str(part).casefold() in t.text.casefold()]
 
     def texts(self, part: str = "") -> list[Piece]:
-        self.look()
+        self._read()
         return self._texts(part)
 
     def items(self, part: str = "", role: str = "") -> list[Control]:
-        screen = self.look()
+        screen = self._read()
         return [Control(e.name, e.role, e.x, e.y, e.box.width if e.box else 0, e.box.height if e.box else 0, e.value)
                 for e in screen.elements if self._in_page(e) and str(part).casefold() in e.name.casefold() and role in ("", e.role)]
 
@@ -514,8 +530,13 @@ class Page:
         return next(iter(self.items(part, role)), None)
 
     def _frame(self) -> Frame:
+        """The page now. Right after a click that is not the picture from before it: what was clicked may be gone."""
         self._alive()
+        self.before = None
         frame = self.watcher.latest(wait=1)
+        while frame and frame.at < self.touched and (left := self.touched + REACT - time.monotonic()) > 0:
+            self.wait(min(left, 0.004))
+            frame = self.watcher.latest()
         if not frame:
             raise ScriptError(f"there is no picture of the page: {self.watcher.problem or 'it is not shown'}")
         return frame
@@ -527,11 +548,7 @@ class Page:
         return real, Box(x, y, min(round(a.width * real), frame.width - x), min(round(a.height * real), frame.height - y))
 
     def colour(self, x: float, y: float) -> list[int]:
-        x, y = self._inside(x, y)
-        frame = self._frame()
-        real = frame.width / max(self.window.width, 1)
-        blue, green, red, _ = frame.row(min(frame.width - 1, round((x - self.window.x) * real)), min(frame.height - 1, round((y - self.window.y) * real)), 1)
-        return [red, green, blue]
+        return self._colour_in(self._frame(), *self._inside(x, y))
 
     def spots(self, rgb: list[int], near: float = 40, smallest: float = 12) -> list[Spot]:
         if len(rgb) != 3:
@@ -588,6 +605,7 @@ class Page:
 
     def wait(self, seconds: float) -> None:
         self._alive()
+        self.before = None
         if self.stop.wait(max(0.0, min(float(seconds), 60, self.end - time.monotonic()))):
             raise Stopped
 
@@ -599,20 +617,30 @@ class Page:
             self.awaited = time.monotonic()
         return found
 
+    def _colour_in(self, frame: Frame, x: int, y: int) -> list[int]:
+        real = frame.width / max(self.window.width, 1)
+        blue, green, red, _ = frame.row(min(frame.width - 1, round((x - self.window.x) * real)), min(frame.height - 1, round((y - self.window.y) * real)), 1)
+        return [red, green, blue]
+
     def wait_change(self, x: float, y: float, seconds: float = 10) -> bool:
-        before = self.colour(x, y)
+        """Right after a click there, what the click itself changes counts, however quick it was."""
+        place = self._inside(x, y)
+        before = self._colour_in(self.before[1], *place) if self.before and self.before[0] == place else self.colour(x, y)
         return bool(self.wait_until(lambda: max(abs(a - b) for a, b in zip(before, self.colour(x, y))) > 24, seconds))
+
+    def _sample(self, frame: Frame) -> list[bytes]:
+        """Some colours of the page, to tell whether it changed."""
+        real, area = self._scaled(frame)
+        others = [Box(round((f.x - self.window.x) * real), round((f.y - self.window.y) * real), round(f.width * real), round(f.height * real))
+                  for f in others_in(self.screen, self.area)]
+        return [line[i:i + 3] for y in range(area.y, area.y + area.height, STILL) for line in (frame.row(area.x, y, area.width),)
+                for i in range(0, len(line), STILL * 4) if not any(o.holds((area.x + i // 4, y)) for o in others)]
 
     def wait_still(self, quiet: float = 0.3, seconds: float = 10) -> bool:
         """Adverts move all the time, so only the page's own part is compared."""
         end, last, since = time.monotonic() + min(float(seconds), 60), None, time.monotonic()
         while (now := time.monotonic()) < end:
-            frame = self._frame()
-            real, area = self._scaled(frame)
-            others = [Box(round((f.x - self.window.x) * real), round((f.y - self.window.y) * real), round(f.width * real), round(f.height * real))
-                      for f in others_in(self.screen, self.area)]
-            seen = [line[i:i + 3] for y in range(area.y, area.y + area.height, STILL) for line in (frame.row(area.x, y, area.width),)
-                    for i in range(0, len(line), STILL * 4) if not any(o.holds((area.x + i // 4, y)) for o in others)]
+            seen = self._sample(self._frame())
             if seen != last:
                 last, since = seen, now
             elif now - since >= quiet:
@@ -687,17 +715,23 @@ class Page:
             self._allowed(screen, Command("click", str(target.id)), label)
             self.cleared.add((target.role, guard.fold(target.name)))
             self._here()
+        # Quick clicks come before the words and the timeline have caught up, so the picture counts as well.
+        frame = self.watcher.latest()
+        sample = self._sample(frame) if frame else self.sampled
         so_far = len(self.changed) + sum(" PAGE " in line for line in self.story[-40:])
-        self.useless = self.useless + 1 if so_far == self.effects else 0
-        self.effects = so_far
+        self.useless = self.useless + 1 if so_far == self.effects and sample == self.sampled else 0
+        self.effects, self.sampled = so_far, sample
         if self.useless >= USELESS:
             raise ScriptError(f"the last {USELESS} clicks changed nothing on the page, the latest at {place}: these are not the places to click")
         self.pressed.append((time.monotonic(), *place))
         self._press(lambda: self.hands.click(*place), f"click {target.name if target and target.name else f'{place[0]}, {place[1]}'}")
+        self.before = (place, frame) if frame else None
 
     def _press(self, do: Callable[[], None], label: str) -> None:
         self._here()
+        self.before, self.said, began = None, self.pieces, time.monotonic()
         do()
+        self.touched = max(began, self.hands.down_at)  # the pointer moves first, and what is drawn until then is still the old page
         self.clicks += 1
         self.acted = time.monotonic()
         self._tell(f"DID {label}")
@@ -1002,7 +1036,7 @@ class Player:
                 with Watcher(screen.active) as watcher:
                     eyes = object.__new__(Page)
                     eyes.window, eyes.area, eyes.watcher, eyes.stop, eyes.screen = screen.active, area, watcher, threading.Event(), screen
-                    eyes.end, eyes.acted, eyes.clicks = float("inf"), time.monotonic(), 0
+                    eyes.end, eyes.acted, eyes.clicks, eyes.touched = float("inf"), time.monotonic(), 0, 0.0
                     lines.append("colours, and the largest spots of each: " + "; ".join(
                         f"{rgb}: " + " ".join(f"{s.width}x{s.height} at {s.x},{s.y}" for s in sorted(eyes.spots(rgb, 24, 16), key=lambda s: -s.width * s.height)[:4])
                         for rgb in eyes.colours()))

@@ -181,6 +181,7 @@ def readable(app: str) -> list[str] | None:
 
 class DryHands:
     dry = True
+    down_at = 0.0  # when a key or button last went down
 
     def click(self, x: int, y: int, button: Button = "left", count: int = 1) -> None: pass
     def point(self, x: int, y: int) -> None: pass
@@ -245,6 +246,7 @@ class RealHands(DryHands):
 
     def _tap(self, codes: list[int]) -> None:
         self._wait_ready()
+        self.down_at = time.monotonic()
         try:
             for c in codes:
                 self._set(c, True)
