@@ -532,7 +532,7 @@ class Media:
             now = replace(now, position=target)
             with self.lock:
                 self.anchors[now.name] = Anchor(now, target, self.now())
-        return self._say(now)
+        return self._say(now, "" if here is None else f"moved there from {clock(here)}")
 
     def _own_volume(self, r: Reading) -> bool:
         return r.volume is not None and self.real_volume.get(r.owner, True)

@@ -624,6 +624,10 @@ class Agent:
             return "look"
         if enough := await self._enough(target, goal):
             return enough
+        if (self.unsure and cmd.verb == "media" and self.last and self.last.label == label and self.last.outcome.worked
+                and self.last.screen is not screen):  # twice within one plan is on purpose
+            self._note(f"{label}: not repeated, it has worked. Use done, unless the user asked for it more than once")
+            return "look"
         here = self._place(self.now or screen, draft.tabs)
         if cmd.verb in SWITCHES and self._leads_back(cmd, screen, draft.tabs, here) and not await means(
                 self.judge, goal, await asyncio.to_thread(self.senses.playing), THERE_AND_BACK):
@@ -798,7 +802,8 @@ class Agent:
         if self.checked and not found and last:
             await asyncio.sleep(self.LOOK_AGAIN)  # the judge was busy; without it nobody notices that this was all
             found = await self._review(last.outcome.fact, goal)
-        self.unsure, self.checked = bool(self.checked) and not found, None
+        if self.checked:
+            self.unsure, self.checked = not found, None
         if not found or not last:
             return None
         renamed = target and last.target and target.node and target.node == last.target.node and target.name != last.target.name
@@ -836,7 +841,7 @@ class Agent:
                 if was and now and (was.status, now.status, was.title) == ("paused", "playing", now.title) \
                         and (now.position or 0) > 10 and await means(self.judge, goal, f"“{now.title}”, paused in the middle", FROM_THE_START):
                     return self._record(label, "unchanged", "it only went on from where it was paused, not from the beginning")
-                return self._record(label, "confirmed", guard.clean(fact, 200) or "done")
+                return self._record(label, "confirmed", guard.clean(fact, 300) or "done")
             case "web":
                 page = await asyncio.to_thread(h.web, cmd.arg)
                 self.now = await asyncio.to_thread(self.senses.see)

@@ -225,6 +225,9 @@ async def test_no_answer_from_the_judge_is_not_a_yes():
     f = Fake("scroll down\ndone ok", "done ok", "done ok", fail=True)
     assert (await agent(f, Hands()).run("g")).startswith("stopped")
     assert await agent(Fake("media pause\ndone ok", fail=True), Hands()).run("g") == "ok"  # the player itself said so
+    h = Hands()  # nor a reason to do it again, though it is what the planner wants
+    assert await agent(Fake(*["media seek +10\n"] * 3, "done ok", fail=True), h).run("skip 10 seconds") == "ok"
+    assert h.log == [("media", "seek +10")]
 
 
 async def test_a_command_in_a_terminal_is_not_success():
