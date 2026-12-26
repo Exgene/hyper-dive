@@ -451,6 +451,7 @@ class Page:
         self.sampled: list[bytes] = []  # the page at the last click
         self.touched = 0.0  # when it last clicked or pressed a key
         self.said = self.pieces  # what the page said until then
+        self.passed: list[str] = []  # what it said each time a button was pressed, such as the score before “Try again”
         self.before: tuple[tuple[int, int], Frame] | None = None  # where it just clicked, and the page until then
 
     def abilities(self) -> dict[str, Any]:
@@ -739,6 +740,9 @@ class Page:
         self.effects, self.sampled = so_far, sample
         if self.useless >= USELESS:
             raise ScriptError(f"the last {USELESS} clicks changed nothing on the page, the latest at {place}: these are not the places to click")
+        if target and target.name:
+            said = f"NOTE before it pressed “{target.name[:40]}”, the page said: {' / '.join(self.pieces)[:200]}"
+            self.passed = [*(p for p in self.passed if p != said), said][-3:]
         self.pressed.append((time.monotonic(), *place))
         self._press(lambda: self.hands.click(*place), f"click {target.name if target and target.name else f'{place[0]}, {place[1]}'}")
         self.before = (place, frame) if frame else None
@@ -1087,7 +1091,7 @@ class Player:
                     latest.story = page.story
                     if "flashes(" not in source and (missed := shows(page)):
                         latest.story.append(f"NOTE flashes(), which this program did not use, would have returned: {missed}")
-                    latest.story += [f"NOTE {how}" for how in list(script.exits.values())[-4:]]
+                    latest.story += [f"NOTE {how}" for how in list(script.exits.values())[-3:]] + page.passed  # at the end, where whoever judges the result looks
                     latest.log, self.shown = page.log, self.shown | page.shown
                     self.hands.release()
 
