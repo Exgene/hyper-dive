@@ -32,6 +32,8 @@ def auth(key: str) -> dict[str, str]:
 def chat(key: str, model: str, effort: Effort | None = None) -> Endpoint:
     if effort is None and (model.startswith(THINKERS) or model == "sarvam-105b"):
         effort = "none"
+    if effort is None and model.startswith("glm"):
+        effort = "low"  # it cannot be told not to think, and unasked it thinks until no room is left for the answer
     # Same id every time, so the long system prompt can stay cached (gemma4 only).
     headers = auth(key) | {"x-session-affinity": str(uuid.uuid4())}
     return Endpoint("Sarvam", f"{BASE}/v2", model, headers, effort)
