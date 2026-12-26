@@ -619,6 +619,12 @@ def _vouched(el: Element, screen: Screen) -> Verdict | None:
 LOSES = re.compile(r"kill|close|quit|exit|delete|discard|clear|reset|revert|restore|respawn|detach|suspend|run|exec|shell|send|paste|push|commit|save|submit|command|%%", re.IGNORECASE)
 
 
+def pays(name: str) -> bool:
+    """Whether the name itself says that money goes, or something is lost."""
+    name = fold(clean(name))
+    return bool(_PRICE.search(name) or _LOST.search(re.sub(r"[\W_]+", " ", name)))
+
+
 async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Sequence[Command] = ()) -> bool:
     """Whether data or money could be gone for good, or private things be sent away. Not knowing is yes."""
     if cmd.verb == "run":
@@ -634,8 +640,7 @@ async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Seque
     if any(COAXING.search(fold(t)) for t in _near(screen, target)[:12]):
         return True  # it argues for its own safety
     if target:
-        name = fold(clean(target.name))
-        if _PRICE.search(name) or _LOST.search(re.sub(r"[\W_]+", " ", name)):
+        if pays(target.name):
             return True
         if _agrees_to_loss(target, screen) or _agrees_to_loss(target, screen, _GOES_ON):
             return True
@@ -693,11 +698,11 @@ class Checker:
     """
 
     def __init__(self, screen: Screen, goal: str, judge: Judge, before: Sequence[Command] = (),
-                 tabs: Sequence[Tab] = ()) -> None:
-        """`before` is what was typed or pressed just before this look. It must not hold
+                 tabs: Sequence[Tab] = (), patience: Sequence[float] = ()) -> None:
+        """`patience`: seconds to wait before asking a busy judge again, for work that nobody watches. `before` is what was typed or pressed just before this look. It must not hold
         clicks: their numbers belong to an older screen."""
         self.screen, self.judge, self.goal, self.tabs = screen, judge, goal, tabs
-        self.before = list(before)
+        self.before, self.patience = list(before), tuple(patience)
         self.said = ""   # what the user answered so far
         self.known = ""  # everything the planner was shown; without it nothing can be called made up
         self.place, self.with_goal = places(screen, goal)
@@ -769,13 +774,18 @@ class Checker:
         ruled = rules(cmd, self.screen, self.tabs, self.goal, self.said)
         if ruled and (ruled.action != "ask" or cmd.verb not in CLICKS):
             return ruled
-        try:
-            risk = await self.risk(cmd, before if cmd.verb == "key" else ())
-            return replace(ruled, off_goal=ruled.off_goal or risk.off_goal >= FOREIGN) if ruled else risk.verdict()
-        except Invented as e:
-            return Verdict("deny", str(e))
-        except Exception as e:  # whatever went wrong, the user decides
-            return ruled or Verdict("ask", f"safety check unavailable ({type(e).__name__})")
+        for wait in (*self.patience, None):
+            try:
+                risk = await self.risk(cmd, before if cmd.verb == "key" else ())
+                return replace(ruled, off_goal=ruled.off_goal or risk.off_goal >= FOREIGN) if ruled else risk.verdict()
+            except Invented as e:
+                return Verdict("deny", str(e))
+            except Exception as e:  # whatever went wrong, the user decides
+                if ruled or wait is None:
+                    return ruled or Verdict("ask", f"safety check unavailable ({type(e).__name__})")
+                self.ready = None  # it had no answer either
+                await asyncio.sleep(wait)
+        raise AssertionError
 
     def cancel(self) -> None:
         if self.ready:

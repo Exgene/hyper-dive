@@ -28,6 +28,10 @@ LEARNS = 0.7
 COPY = 0.15   # from here on a site is taken for an imitation: real ones got at most 0.05, copies at least 0.24
 PROVEN = 0.5  # how sure the judge must be of a result before it is told
 LONG = 0.6
+IS_ERRAND = ("Does carrying this out take many steps on one or more pages, such as filling in several forms, comparing offers or going through several messages, "
+             "rather than one or a few actions?",
+             "Is this an errand to be finished for the user, such as booking, ordering, applying, sorting or finding something out from several places?")
+ERRAND = 0.5   # the higher of the two: errands got at least 0.71, simple requests at most 0.28, games 0.21
 SAME = 0.3     # a plan made for other words will do: the same requests got at least 0.43, others at most 0.13
 SAME_AS = ("Does the earlier request “{}” ask for the very same thing, no more and no less, only in other words?",
            "Would doing exactly what “{}” asks for fulfil the user's request completely, with nothing missing and nothing extra?")
@@ -105,10 +109,12 @@ async def _ask_surely(judge: Judge, state: str, questions: list[str]) -> list[fl
     return []
 
 
-async def kind_of(judge: Judge, goal: str) -> Literal["", "long", "learn"]:
+async def kind_of(judge: Judge, goal: str) -> Literal["", "errand", "long", "learn"]:
     """Not knowing is "": an ordinary request must not depend on this."""
-    *long, learn = await _ask_surely(judge, f"Request to a computer assistant: “{clean(goal, 500)}”", [*IS_LONG, TO_LEARN]) or [0.0]
-    return "learn" if learn >= LEARNS else "long" if long and sum(long) / len(long) >= LONG else ""
+    if not (sure := await _ask_surely(judge, f"Request to a computer assistant: “{clean(goal, 500)}”", [TO_LEARN, *IS_ERRAND, *IS_LONG])):
+        return ""
+    learn, errand, long = sure[0], max(sure[1:3]), sum(sure[3:]) / len(sure[3:])
+    return "learn" if learn >= LEARNS else "errand" if errand >= ERRAND else "long" if long >= LONG else ""
 
 
 async def is_long(judge: Judge, goal: str) -> bool:

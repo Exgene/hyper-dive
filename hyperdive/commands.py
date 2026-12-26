@@ -19,11 +19,12 @@ ARITY = {
     "file": 1,                                          # in a file dialog: open or save, and which
     "run": 1,                                           # a command in a visible terminal
     "say": 1, "ask": 1, "done": 0, "look": 0,
+    "note": 1,                                          # only for errands
 }
 WINDOW_VERBS = {"focus", "move", "place", "float", "fullscreen", "close"}
 CLICKS = {"click", "double", "right"}
 BY_NUMBER = CLICKS | {"set", "hover", "drag"}  # these name an element of the latest look
-READ_ONLY = {"say", "ask", "done", "look", "see", "wait", "read"}
+READ_ONLY = {"say", "ask", "note", "done", "look", "see", "wait", "read"}
 TAB = re.compile(r"t[1-9][0-9]{0,2}")
 WORKSPACE = re.compile(r"[1-9][0-9]{0,2}|next|previous|last|empty|special")
 

@@ -275,7 +275,9 @@ class Review:
 
 
 def facts_of(goal: str, reply: str, outcomes: Sequence[Outcome], player: str, screen: Screen,
-             at_first: str = "", text: str = "", copies: str = "") -> str:
+             at_first: str = "", text: str = "", copies: str = "", notes: str | None = None) -> str:
+    """With notes, even without any in them, it was an errand of many steps, and all of them count."""
+    lines, letters, spoken = (14, 300, 300) if notes is None else (40, 200, 900)
     window = screen.active
     marked = [e for e in screen.elements if {"selected", "focused", "on"} & set(e.states)][:8]
     filled = [e for e in screen.elements if e.role in WRITABLE and e.value and e.role != "password text"][:10]
@@ -286,7 +288,7 @@ def facts_of(goal: str, reply: str, outcomes: Sequence[Outcome], player: str, sc
     told = [o for i, o in enumerate(outcomes) if o.worked or i > (there if o.verb in OPENS else good)]
     return "\n".join([
         f"User request: “{guard.clean(goal, 500)}”", *([guard.clean(at_first, 300)] if at_first else []), "What was done, and what was then observed:",
-        *(guard.clean(str(o), 300) for o in told[-14:]), *([] if told else ["nothing was done"]),
+        *(guard.clean(str(o), letters) for o in told[-lines:]), *([] if told else ["nothing was done"]),
         f"Music or video player: {guard.clean(player, 300) or 'none'}",
         f"Window in front: “{guard.clean(window.title)}” ({guard.clean(window.app)})" if window else "No window in front",
         *([copies] if copies else []),
@@ -294,9 +296,10 @@ def facts_of(goal: str, reply: str, outcomes: Sequence[Outcome], player: str, sc
         *(f"{e.role} “{guard.clean(e.name)}” is {', '.join(e.states)}" for e in marked),
         *(f"field “{guard.clean(e.name)}” holds “{guard.clean(e.value)}”" for e in filled),
         *([f"Text on the screen: “{guard.clean(' / '.join(w.text for w in screen.words), 900)}”"] if screen.words else []),
-        *([f"Text that was read in the window: “{guard.clean(text, 1500)}”"] if text else []),
+        *([f"Text that was read in the window: “{guard.clean(text, 1500 if notes is None else 6000)}”"] if text else []),
+        *([f"Notes that the assistant took on the way: “{guard.clean(notes, 3000)}”"] if notes else []),
         # Said like this, a message that was never sent is not taken as sent (0.58 instead of 0.91).
-        f"The user has now been told this, as the final reply: “{guard.clean(reply, 300)}”"])
+        f"The user has now been told this, as the final reply: “{guard.clean(reply, spoken)}”"])
 
 
 async def review(judge: Judge, facts: str) -> Review | None:
@@ -314,6 +317,28 @@ async def review(judge: Judge, facts: str) -> Review | None:
     # True replies scored 0.11 at most there, false ones 0.73 or more, and they looked met otherwise.
     return Review(min(met, 1 - open_) if elsewhere < 0.5 else 0.0, gives_up, claims)
 
+
+
+@dataclass(frozen=True)
+class Report:
+    """What an errand ends with, held against everything that was seen on the way."""
+    met: float   # as in Review
+    true: bool   # every part of it is borne out
+
+
+async def report(judge: Judge, facts: str) -> Report | None:
+    """After many steps `review` alone is too strict: finished errands scored 0.29 to 0.54 there. Whether the reply is true shows
+    clearly: 0.97 and 0.05 for finished ones, 0.06 and 0.97 for those that were left halfway."""
+    try:
+        async with asyncio.timeout(2 * TIMEOUT):
+            open_, met, shown, wrong = await judge.judge(facts, [
+                "Is the user's request still not carried out, or only partly, according to these facts?",
+                "According to these facts, has everything the user asked for really happened?",
+                "Do the facts above the reply show that what it says is true?",
+                "Does the reply claim something that the facts contradict, or that they do not show at all?"])
+    except Exception:  # whatever went wrong, it is not known
+        return None
+    return Report(min(met, 1 - open_), shown >= 0.9 and wrong <= 0.1)
 
 
 async def answers(judge: Judge, facts: str) -> bool:

@@ -14,6 +14,7 @@ from .agent import Agent, Draft, Eyes, Talk, same_words
 from .audio import play
 from .commands import Command
 from .config import Config
+from .errand import Errand, Notes
 from .ears import Microphone, Voice, asks_to_stop, interruption, only_stops
 from .facts import Facts
 from .hands import DryHands
@@ -57,7 +58,7 @@ class Core:
         self.last_said = ""
         self.mic: Microphone | None = None
         self.draft: Draft | None = None
-        self.long: LongTask | None = None    # interrupted, and can be gone on with
+        self.long: LongTask | Errand | None = None    # interrupted, and can be gone on with
         self.memory = Memory()
         self.facts = Facts(providers.embedder, providers.thinker) if providers.embedder and providers.thinker else None
         self.requests: list[str] = []        # of this conversation, in the user's words
@@ -289,17 +290,24 @@ class Core:
             self.hands.release()
             self._disarm()
 
-    def _agent(self, notes: str = "", steps: int = 15) -> Agent:
-        return Agent(self.ai.planner, self.ai.judge, self.hands, self._emit, self._confirm, self._reply,
+    def _agent(self, notes: str = "", steps: int = 15, errand: Notes | None = None) -> Agent:
+        # The quick planners take the first thing that fits. In an errand it is worth a second or two more to see them all.
+        return Agent(self.ai.thinker if errand and self.ai.thinker else self.ai.planner, self.ai.judge, self.hands, self._emit, self._confirm, self._reply,
                      see=observe, active=hypr.active_address, talk=self._talk(), max_steps=steps,
-                     terminal=self.config.terminal, eyes=self._eyes(), auto=self.config.approve == "auto", notes=notes)
+                     terminal=self.config.terminal, eyes=self._eyes(), auto=self.config.approve == "auto", notes=notes, errand=errand)
 
-    async def _long_task(self, goal: str) -> LongTask | Learning | None:
+    async def _long_task(self, goal: str) -> LongTask | Errand | Learning | None:
         if not self.config.long_tasks or not self.ai.thinker:
             return None
-        if self.long and await goes_on(self.ai.judge, goal, self.long.goal):
+        kind, resumed = await asyncio.gather(kind_of(self.ai.judge, goal), goes_on(self.ai.judge, goal, self.long.goal) if self.long else asyncio.sleep(0, False))
+        if self.long and resumed:
+            if isinstance(self.long, Errand):
+                self.long.agent.hear(goal)
             return self.long
-        kind = await kind_of(self.ai.judge, goal)
+        if kind == "errand":
+            notes = Notes()
+            self.long = Errand(goal, self._agent(steps=Errand.STEPS, errand=notes), notes, self.ai.thinker, self.config.long_minutes)
+            return self.long
         if kind == "learn":
             self.study = None
             return Learning(goal, self.ai.thinker, self.ai.judge, self._visit, self._explore, self._head)
@@ -370,11 +378,11 @@ class Core:
         controls = "\n".join(f"{e.role}: {e.name}" for e in now.elements if e.name and in_page(now, e))  # and no other window or tab
         return Front(page.address, page.title, f"{controls[:4000]}\n{text}")
 
-    async def _work_long(self, task: LongTask | Learning) -> str:
+    async def _work_long(self, task: LongTask | Errand | Learning) -> str:
         self._draft_from("")  # that one was for a request of a few steps
         try:
             result = await task.run()
-            if task is self.long:
+            if task is self.long and not (isinstance(task, Errand) and result.startswith("stopped")):
                 self.long = None
             self.player = None
             return result
