@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -1130,6 +1131,10 @@ class Agent:
         kind = cmd.arg if cmd.verb == "key" else cmd.verb
         # Links take the keyboard first, and the new page comes a second or two later.
         seen = await self._watch(PATIENCE.get(kind, 0.4), stubborn=kind == "enter" or cmd.verb == "click" and target.role not in WRITABLE)
+        if cmd.verb == "click" and self.native and (still := self._still_open(target)):
+            with contextlib.suppress(RuntimeError):  # a real click closes it. Pressed once more, the entry would no longer be chosen
+                await self._press(self.now, still)
+            seen = "; ".join(filter(None, [seen, await self._watch(PATIENCE["set"])]))
         for again in (False, True) if cmd.verb == "type" and not by_keys else ():
             if again and typed(cmd.arg, before, self.now) is False and self._in_front(screen):
                 # The field has the keyboard and is as it was, so the paste was lost. That happens to one in several.
@@ -1180,6 +1185,13 @@ class Agent:
         if cmd.verb == "key" and kind.lower() in CURSOR and any("focused" in e.states and e.role in WRITABLE for e in self.now.elements):
             return self._record(label, "unseen", CURSOR[kind.lower()])
         return self._record(label, "unchanged", "nothing changed")
+
+    def _still_open(self, chosen: Element) -> Element | None:
+        """The drop-down list whose entry was chosen through the app, if it stayed open."""
+        if chosen.role != "menu item" or not any(e.node == chosen.node and {"selected", "focused"} <= {*e.states} for e in self.now.elements):
+            return None
+        lists = [e for e in self.now.elements if e.role == "combo box" and "expanded" in e.states]
+        return lists[0] if len(lists) == 1 else None
 
     async def _drawn(self, screen: Screen) -> dict[Node, Box]:
         """How large some parts of the page are now. Zooming and loading it again show nowhere else."""
