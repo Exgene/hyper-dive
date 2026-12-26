@@ -28,6 +28,19 @@ METHODS: dict[type, frozenset[str]] = {
 BINARY: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
     ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.BitAnd: operator.and_, ast.BitOr: operator.or_}
+
+
+def _power(a: Any, b: Any) -> int | float:
+    """Checked before it is worked out: a large power would keep the computer busy and could not be stopped."""
+    if not all(isinstance(x, (int, float)) for x in (a, b)) or abs(b) > 64 or isinstance(a, int) and a.bit_length() * abs(b) > BITS or a < 0 and b != int(b):
+        raise ScriptError("that power is not available here")
+    try:
+        return a ** b
+    except (OverflowError, ZeroDivisionError):
+        raise ScriptError("that power is not available here") from None
+
+
+BINARY[ast.Pow] = _power
 COMPARE: dict[type[ast.cmpop], Callable[[Any, Any], bool]] = {
     ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
     ast.Is: operator.is_, ast.IsNot: operator.is_not, ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b}

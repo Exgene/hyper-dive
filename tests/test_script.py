@@ -45,6 +45,7 @@ result(f"{best['level']} {a} {b[0]} {total} {spot.x} {1.236:.2f} {'yes' if 'a' i
 
 
 @pytest.mark.parametrize("source", [
+    "9 ** 9 ** 9", "x = 10.0 ** 64\nx ** 64", "'a' ** 2",
     "import os", "from os import system", "__import__('os')", "open('/etc/passwd')", "eval('1')", "().__class__", "spot.secret", "spot.__class__",
     "result.__globals__", "(lambda: 0).__code__", "'{0.__class__}'.format(1)", "'%s' % 1", "f'{1:>999999}'", "[].__init__", "len.__self__",
     "x = 'a' * 10**9", "2 ** 999999", "a = [0] * 90000\nwhile True: a.extend(a)", "a = 'x' * 90000\na = a.replace('x', 'y' * 5000)", "range(10**9)",
