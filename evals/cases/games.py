@@ -23,7 +23,7 @@ from hyperdive.core import Core
 from hyperdive.longtask import LongTask
 from hyperdive.player import Player
 from hyperdive.types import UiEvent, UiState, UiUpdate
-from score import Score, record
+from score import Score, no_service, online, record
 
 SITE = "humanbenchmark.com"
 
@@ -96,9 +96,12 @@ class Desk:
     def __init__(self) -> None:
         self.ended, self.seen, self.goal, self.last = asyncio.Event(), list[str](), "", ""
         self.failed = self.planned = False
+        self.broken = ""  # the network or the model service, if that ended it
+        self.player: Player | None = None  # the core forgets it as soon as the task has ended
         self.core = Core(models(), hands(), self.show)
 
     def show(self, u: UiUpdate) -> None:
+        self.player = self.core.player or self.player
         line = " | ".join(str(x).replace("\n", " / ")[:200] for x in (u.state, u.label, u.text, u.sub) if x)
         if line and line not in self.seen[-3:]:
             self.seen.append(line)
@@ -109,15 +112,21 @@ class Desk:
             asyncio.get_running_loop().call_later(0.5, lambda: self.core.handle(UiEvent(event="allow" if yes else "refuse")))
         if u.state in (UiState.DONE, UiState.ERROR) and u.text != self.goal:
             self.last, self.failed = f"{u.text} {u.sub or ''}", u.state is UiState.ERROR
+            if self.failed and no_service(u.sub or ""):
+                self.broken = u.sub or ""
             self.ended.set()
 
     async def ask(self, goal: str, seconds: float) -> float:
+        if self.broken:
+            raise RuntimeError(self.broken)
         self.goal, self.planned = goal, False
         self.ended.clear()
         began = time.monotonic()
         self.core.handle(UiEvent(event="submit", text=goal))
         async with asyncio.timeout(seconds):
             await self.ended.wait()
+        if self.broken:
+            raise RuntimeError(self.broken)
         return time.monotonic() - began
 
 
@@ -153,13 +162,14 @@ async def play(name: str, again: bool = False) -> None:
     record(Score(case=case, ok=good and not (again and desk.planned), false_claim=boast, seconds=took, value=best, unit=game.unit, note=note,
                  invalid="" if best is not None or SITE in " ".join(t.url for t in tabs()) else "the site was never open"))
     print(f"{'PASS' if good else 'FAIL'} {case}: {best} {game.unit} (good: {game.good:.0f}) in {took:.0f} s | {note}", flush=True)
-    for r in desk.core.player.rounds if desk.core.player and not good else []:
-        print(f"---- program, {r.seconds:.0f} s, ended {r.ended[:200]}\n{r.source[:2200]}\n" + "\n".join("  . " + x[:170] for x in (*r.story[:10], "...", *r.story[-6:])))
+    for r in desk.player.rounds if desk.player and not good else []:
+        print(f"---- program, {r.seconds:.0f} s, ended {r.ended[:200]}\n{r.source[:2200]}\n" + "\n".join("  . " + x[:170] for x in (*r.story[:10], "...", *r.story[-6:])) + f"\n  LOG {r.log[-8:]}"[:900])
 
 
 async def main(wanted: list[str]) -> None:
     LongTask.PART_SECONDS, LongTask.TRIES = float(os.environ.get("PART", 80)), int(os.environ.get("TRIES", 1))
     for case in wanted:
+        await online()
         again, _, name = case.rpartition(":")
         try:
             await play(name, bool(again))

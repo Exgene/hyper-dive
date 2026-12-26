@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 
 from hyperdive.types import Judge
@@ -50,6 +51,14 @@ class Patient:
                 await asyncio.sleep(wait)
         self.failed = True
         raise Unsure
+
+
+NO_SERVICE = re.compile(r"unreachable|cannot reach|did not answer|name resolution|credits|rate limited|busy, try again|\((402|429|5\d\d)\)", re.IGNORECASE)
+
+
+def no_service(error: str) -> bool:
+    """Whether this error is about the network or the model service, which says nothing about hyper-dive."""
+    return bool(NO_SERVICE.search(error))
 
 
 async def online(patience: float = 40) -> None:

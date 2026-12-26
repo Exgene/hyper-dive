@@ -20,9 +20,9 @@ The last column names the scenario in `music_scenarios.py` that covers it.
 | Skip or go back 10 s | `l`, `h`, or setting the position | Works | `seek_forward`, `seek_back_vague`, `hinglish_seek` |
 | Jump to a time | "Seek slider", or setting the position | Works | `jump` |
 | Restart the song | Position 0, or Previous once | Works | `restart`, `play_again` |
-| Volume | Slider in the bar. It is invisible until the pointer is over the speaker button, and a click on its place then opens or closes the player page. The media player interface accepts a volume and ignores it | Works | `volume` |
+| Volume | Slider in the bar. It is invisible until the pointer is over the speaker button, and a click on its place then opens or closes the player page. The media player interface accepts a volume and ignores it, so hyper-dive changes the app's own sound stream, which is why the lab needs a sound server | Works | `volume` |
 | Mute, unmute | Button that changes its name, `m`. Not visible in the media player interface | Works | `mute`, `unmute` |
-| Shuffle | Button in the bar, `s`. Not in the media player interface | Works | `shuffle` |
+| Shuffle | Button in the bar, `s`. Not in the media player interface, and the button does not tell its state: only the order of the queue changes. Does nothing behind a single song, where there are only suggestions | Works | `shuffle` |
 | Repeat off, all, one | One button that cycles and names its state, `r`. Not in the media player interface | Works | `repeat_one`, `repeat_off` |
 | Playback speed | A plugin, off by default | Seen | |
 

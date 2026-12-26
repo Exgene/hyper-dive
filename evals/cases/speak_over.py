@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import os
 import random
-import re
 import sys
 import tempfile
 import time
@@ -21,7 +20,7 @@ from hyperdive.core import Core
 from hyperdive.hands import DryHands
 from hyperdive.providers import RATE, load_providers
 from hyperdive.types import ChatMessage, UiUpdate
-from score import Score, online, record
+from score import Score, no_service, online, record
 
 assert os.environ["XDG_RUNTIME_DIR"].startswith("/tmp/"), "only for a private desktop"
 USER = "lab-user"
@@ -66,9 +65,6 @@ class Seen:
     broken: str = ""             # the network or the speech service, which says nothing about us
 
 
-NO_SERVICE = re.compile(r"unreachable|cannot reach|did not answer|name resolution|\(429\)|\(5\d\d\)", re.IGNORECASE)
-
-
 async def sound(path: Path, target: str = "", volume: float = 1.0) -> None:
     p = await asyncio.create_subprocess_exec(
         "pw-cat", "-p", "--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16", "--volume", str(volume),
@@ -90,7 +86,7 @@ async def case(name: str, ai, voices: dict[str, Path], say: str, after: float, w
             seen.listening.append(time.monotonic())
         if u.state == "thinking" and u.text:
             seen.requests.append(u.text)
-        if u.state == "error" and NO_SERVICE.search(u.sub or ""):
+        if u.state == "error" and no_service(u.sub or ""):
             seen.broken = u.sub or ""
     core = Core(replace(ai, planner=script, judge=script, vision=None), DryHands(), show)
     noise = asyncio.create_task(sound(voices["song"], volume=0.6)) if music else None
