@@ -52,6 +52,8 @@ SUITES = (
     Suite("browser-work", "whole errands: shopping, booking, mail, tables, calendars, and pages that get in the way", "evals/cases/browser_work.py",
           _c("cheapest sort variant checkout wrong_pin read_mail draft archive table paged feed calendar suggest todo frame faq popup newtab hindi orders three typed_wrong"),
           0.75, seconds=34),
+    Suite("browser-more", "harder errands: across tabs, in Indian languages, menus, sliders, editors, sign-in pages", "evals/cases/browser_more.py",
+          _c("across slider edit hover password seats correct kannada hinglish news_hindi survey tidy"), 0.7, seconds=34),
     Suite("music", "what people say to a music app", "evals/cases/music_scenarios.py",
           _c("resume pause next previous seek_forward seek_back_vague jump restart play_again hinglish_seek hindi_pause kannada_resume hinglish_next volume mute "
              "unmute shuffle repeat_one repeat_off play_named play_by_artist misspelled hindi_song kannada_song hinglish_song only_search albums_filter artist_page "

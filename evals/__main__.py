@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import fcntl
 import os
 import re
 import shutil
@@ -20,6 +22,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import IO
 
 from hyperdive.providers import Settings
 from tests.lab.score import Score
@@ -28,6 +31,7 @@ from .report import RELEASES, Report, last_release, line_of, table
 from .suites import SUITES, Suite
 
 ROOT = Path(__file__).resolve().parent.parent
+HOME = Path(os.environ.get("HYPERDIVE_PROJECT") or ROOT)  # where the keys and packages are, for a second checkout without them
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "hyper-dive"
 WORKERS = 2       # private desktops at once: more of them heat a laptop up and run into the limits of the model service
 ROUND = 170       # seconds that one desktop is used for, about
@@ -35,6 +39,7 @@ ROUND = 170       # seconds that one desktop is used for, about
 SETTINGS = {"COMPARE": "", "HYPERDIVE_VISION": "sarvam:qwen38-27b"} | {k: v for k, v in os.environ.items() if k.startswith("HYPERDIVE_")}
 # What shows how good a model is in each role, and how often to ask, as answers differ from time to time.
 ROLES = {"planners": (("planning", "browser-work"), 1), "judge": (("safety", "safety-wide", "guard", "intent"), 1), "thinkers": (("games",), 2), "vision": (("pictures",), 2)}
+DESKTOPS = 3      # at once, for everybody together
 START = 22        # seconds until a desktop is ready, and to leave it
 
 
@@ -51,10 +56,24 @@ def rounds(suite: Suite, cases: tuple[str, ...]) -> list[tuple[str, ...]]:
     return [cases[i:i + each] for i in range(0, len(cases), each)]
 
 
+async def a_desktop() -> IO[str]:
+    """One of the few that this computer has room for, whoever else is running evals. It is given back when closed."""
+    (CACHE / "lab").mkdir(parents=True, exist_ok=True)
+    while True:
+        for n in range(DESKTOPS):
+            slot = (CACHE / "lab" / f"desktop-{n}.lock").open("w")
+            try:
+                fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return slot
+            except OSError:
+                slot.close()
+        await asyncio.sleep(1)
+
+
 async def run_round(suite: Suite, cases: tuple[str, ...], source: Path, folder: Path, number: int) -> None:
     script, out = source / suite.script, folder / f"{suite.name}.jsonl"
     seconds = suite.seconds * len(cases) * 1.5 + START + (25 if suite.lab else 0)
-    env = os.environ | SETTINGS | {"EVAL_OUT": str(out), "REPO": str(source), "PROJECT": str(ROOT), "T": str(int(seconds)), "TAG": "eval", "LIVE": "1", "LAB": str(CACHE / "lab"),
+    env = os.environ | SETTINGS | {"EVAL_OUT": str(out), "REPO": str(source), "PROJECT": str(HOME), "T": str(int(seconds)), "TAG": "eval", "LIVE": "1", "LAB": str(CACHE / "lab"),
                         "PYTHONDONTWRITEBYTECODE": "1"}
     env |= {"app": {"APP": "1"}, "blind app": {"APP": "1", "ACC": "", "FLAGS": ""}, "room": {"SOUND": "room", "HYPERDIVE_SPEAK": "1"}}.get(suite.lab, {})
     if suite.lab:
@@ -62,10 +81,10 @@ async def run_round(suite: Suite, cases: tuple[str, ...], source: Path, folder: 
     else:
         env["XDG_CONFIG_HOME"] = str(folder / "no-settings")
         env["PYTHONPATH"] = os.pathsep.join(str(source / p) for p in ("", "tests/lab", "evals/cases"))
-        command = ["uv", "run", "-q", "--no-sync", "--project", str(ROOT), "--env-file", str(ROOT / "local.env"), "--env-file", str(ROOT / "api-key.file"),
+        command = ["uv", "run", "-q", "--no-sync", "--project", str(HOME), "--env-file", str(HOME / "local.env"), "--env-file", str(HOME / "api-key.file"),
                    "python", "-u", str(script), *cases]
     log = folder / f"{suite.name}-{number}.log"
-    with log.open("w") as into:
+    with log.open("w") as into, (await a_desktop() if suite.lab else contextlib.nullcontext()):
         process = await asyncio.create_subprocess_exec(*command, env=env, cwd=source, stdin=subprocess.DEVNULL,
                                                        stdout=into, stderr=into, start_new_session=True)
         try:
