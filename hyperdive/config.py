@@ -41,6 +41,7 @@ class Config(BaseModel):
     remember_me: bool = Field(False, description="learn lasting facts about you from what you ask, kept on this computer; needs Mem0")
     long_minutes: float = Field(20, ge=1, le=240, description="the most time a long task may take")
 
+    pictures: bool = Field(False, description="send a picture of a window to the vision model when the app does not tell what is in it")
     vision_coordinates: Literal["thousand", "pixels"] = Field(
         "thousand", description="how the vision model counts positions")
     vision_fps: int = Field(30, ge=1, le=60, description="how often a window is watched while pictures are used")

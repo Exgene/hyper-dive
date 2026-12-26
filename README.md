@@ -31,10 +31,16 @@ permission: every action is still checked. Read skills from other people before 
 
 ## Pictures of windows
 
-Some apps do not tell what is on their screen, or their buttons do nothing. Then hyper-dive takes a picture of that
-one window and sends it to the vision model (Sarvam, unless you chose another), asks a second model before each click
-whether that is the right button, and checks the action like any other. It never takes one of a terminal or a password
-manager. `HYPERDIVE_VISION=off` turns pictures off altogether; what such apps show is then out of reach.
+Off unless you turn it on. Some apps do not tell what is on their screen, or their buttons do nothing; what they show is
+then out of reach. To let hyper-dive look at them, add this to `~/.config/hyper-dive/config.toml`:
+
+```toml
+pictures = true
+```
+
+It then takes a picture of that one window and sends it to the vision model (Sarvam, unless you chose another), asks a
+second model before each click whether that is the right button, and checks the action like any other. It never takes one
+of a terminal or a password manager.
 
 ## Remembering you
 

@@ -38,7 +38,7 @@ CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "hype
 WORKERS = 2       # private desktops at once: more of them heat a laptop up and run into the limits of the model service
 ROUND = 170       # seconds that one desktop is used for, about
 # Measured as recommended, whatever is set on this computer. It can be another model: HYPERDIVE_VISION=... python -m evals ...
-SETTINGS = {"COMPARE": "", "HYPERDIVE_VISION": DEFAULT_VISION, "HYPERDIVE_AIM": DEFAULT_AIM} | {k: v for k, v in os.environ.items() if k.startswith("HYPERDIVE_")}
+SETTINGS = {"COMPARE": "", "HYPERDIVE_PICTURES": "1", "HYPERDIVE_VISION": DEFAULT_VISION, "HYPERDIVE_AIM": DEFAULT_AIM} | {k: v for k, v in os.environ.items() if k.startswith("HYPERDIVE_")}
 # What shows how good a model is in each role, and how often to ask, as answers differ from time to time.
 ROLES = {"planners": (("planning", "browser-work"), 1), "judge": (("safety", "safety-wide", "guard", "intent"), 1), "thinkers": (("games",), 2), "aim": (("sight:aim",), 3), "vision": (("sight:find,read", "pictures", "pictures-only"), 2)}
 DESKTOPS = 3      # at once, for everybody together

@@ -12,7 +12,7 @@ HYPERDIVE_SPEAK        0 turns spoken replies off
 HYPERDIVE_TTS_MODEL    voice model used when HYPERDIVE_SPEAKER names none
 HYPERDIVE_VISION       planner used when an app does not list its controls, or clicking them does not help. It gets
                        a picture of that window, never of a terminal or password manager, so the model must accept
-                       images. Default sarvam:qwen38-27b. off: no picture ever leaves this computer
+                       images. Used only with `pictures = true` in the settings file. Default sarvam:qwen38-27b. off: no picture ever leaves this computer
 HYPERDIVE_AIM          asked before each click in a picture whether the right control is there. Default sarvam:gemma4,
                        or the model in HYPERDIVE_VISION if that is from another provider
 HYPERDIVE_THINKERS     work out long tasks and write programs for them. All are asked, the first counts most.

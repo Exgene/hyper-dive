@@ -317,7 +317,7 @@ class Core:
         return Try(result, list(agent.history), "" if now.blocked else now.text(), shown=set(agent.shown))
 
     def _eyes(self) -> Eyes | None:
-        if not self.ai.vision:
+        if not (self.ai.vision and self.config.pictures):
             return None
         return Eyes(self.ai.vision, aim=self.ai.aim, fps=self.config.vision_fps,
                     pixels=self.config.vision_coordinates == "pixels")
