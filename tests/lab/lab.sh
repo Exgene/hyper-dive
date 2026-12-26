@@ -3,6 +3,7 @@
 # home folder, on no screen. Nothing in it can reach your windows, your profile or your input.
 #   T=100     seconds before it is ended          LIVE=1   with the keys for the AI models
 #   APP=1     start a signed-out YouTube Music    SOUND=null|room   a sound server of its own; `room` has an echo
+#   SCALE=1.333333  scale of the monitor        TEXT_SIZE=1.25  text size in the system settings
 #   REPO=...  test another checkout
 set -u
 export LABDIR=$(cd "$(dirname "$0")" && pwd)

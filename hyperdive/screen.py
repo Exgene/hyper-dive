@@ -1010,13 +1010,14 @@ class Tree:
         web: dict[Node, float] = {}
         for page in [i for i in items if i.role == WEB_PAGE and i.box]:
             # Chromium gives web content in physical pixels but its own toolbar in logical ones.
-            # The view holding the page is measured both ways, which gives the exact ratio.
+            # The view holding the page is measured both ways, which gives the exact ratio between those two. A larger
+            # text size in the system's settings makes the toolbar's own unit differ from a desktop pixel as well.
             parent = self._ask([_get(page.node, "Parent")])[0]
             around = self._ask([_box(Node(*parent))])[0] if parent and parent[1] != NO_NODE else None
             ratio = _ratio(page.box, Box(*around)) if around else 1.0
             if ratio != 1.0:
                 inside = self._search(page.node, VISIBLE, (*ROLES, FRAME)) or []
-                web |= dict.fromkeys([page.node, *inside], ratio)
+                web |= dict.fromkeys([page.node, *inside], _exact(ratio * scale))
 
         def place(i: Item) -> Item:
             by, (x, y, w, h) = web.get(i.node, scale), i.box
@@ -1138,6 +1139,12 @@ def _ratio(a: Box, b: Box) -> float:
 def _scale(frame: Box, window: Window) -> float:
     """X11 apps on a scaled monitor measure in their own, larger pixels."""
     return _ratio(frame, Box(window.x, window.y, window.width, window.height))
+
+
+def _exact(scale: float) -> float:
+    """Both sizes it comes from are rounded, which is pixels off at the far side of a page. Wayland scales are 120ths."""
+    near = round(scale * 120) / 120
+    return near if abs(near - scale) < 0.0025 * scale else scale
 
 
 def _range(facts: dict[str, Any] | None) -> Range | None:

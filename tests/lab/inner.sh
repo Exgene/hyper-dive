@@ -1,7 +1,7 @@
 #!/bin/bash
 # Started by desktop.sh, on the private bus.
 trap 'kill $(jobs -p) 2>/dev/null; sleep .5; kill -9 $(jobs -p) 2>/dev/null' EXIT
-SCREEN=1916x1038; [ "${SOUND:-}" = room ] && SCREEN=640x360
+[ "${SOUND:-}" = room ] && SCREEN=${SCREEN:-640x360}; SCREEN=${SCREEN:-1916x1038}
 mutter --headless --wayland --no-x11 --wayland-display=iso-mutter --virtual-monitor $SCREEN >$ISO/mutter.log 2>&1 &
 for i in {1..50}; do [ -S $XDG_RUNTIME_DIR/iso-mutter ] && break; sleep .1; done
 export WAYLAND_DISPLAY=iso-mutter
@@ -14,6 +14,7 @@ export HYPRLAND_INSTANCE_SIGNATURE=$H WAYLAND_DISPLAY=$W
 ATSPI_DBUS_IMPLEMENTATION=dbus-daemon /usr/libexec/at-spi-bus-launcher --launch-immediately 2>$ISO/a11y.log &
 sleep .3; /usr/libexec/at-spi2-registryd 2>>$ISO/a11y.log &
 sleep .5
+[ -n "${TEXT_SIZE:-}" ] && gsettings set org.gnome.desktop.interface text-scaling-factor $TEXT_SIZE
 
 if [ -n "${SOUND:-}" ]; then
   P=$XDG_CONFIG_HOME; mkdir -p $P/pipewire/pipewire.conf.d $P/wireplumber/wireplumber.conf.d

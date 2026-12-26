@@ -39,7 +39,8 @@ RESULTS = Path(os.environ["LAB"]) / "hb" / f"{os.environ.get('TAG', 'latest')}.j
 STARTED = time.monotonic()
 BUDGET = float(os.environ.get("T", "100"))
 # The lab starts tiny and scaled; use the size of a real desktop.
-subprocess.run(["hyprctl", "eval", 'hl.monitor({output="WAYLAND-1",mode="1916x1038",position="0x0",scale=1})'], capture_output=True)
+MODE, SCALE = os.environ.get("SCREEN", "1916x1038"), os.environ.get("SCALE", "1")
+subprocess.run(["hyprctl", "eval", f'hl.monitor({{output="WAYLAND-1",mode="{MODE}",position="0x0",scale={SCALE}}})'], capture_output=True)
 
 
 def wake() -> None:
