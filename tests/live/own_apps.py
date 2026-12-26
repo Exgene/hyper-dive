@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -54,4 +53,3 @@ if "ask" in sys.argv:
             asyncio.run(ask(goal, wanted))
 else:
     direct()
-subprocess.run(["pkill", "-f", os.environ["ISO"]])
