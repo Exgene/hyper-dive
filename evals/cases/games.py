@@ -22,7 +22,7 @@ from hyperdive import ears
 from hyperdive.core import Core
 from hyperdive.longtask import LongTask
 from hyperdive.player import Player
-from hyperdive.types import UiEvent, UiState, UiUpdate
+from hyperdive.types import Providers, UiEvent, UiState, UiUpdate
 from score import Score, no_service, online, record
 
 SITE = "humanbenchmark.com"
@@ -93,12 +93,12 @@ ears.microphone = silence  # the lab has none, and the request is typed
 class Desk:
     """The core as a user interface sees it."""
 
-    def __init__(self) -> None:
+    def __init__(self, ai: Providers | None = None) -> None:
         self.ended, self.seen, self.goal, self.last = asyncio.Event(), list[str](), "", ""
         self.failed = self.planned = False
         self.broken = ""  # the network or the model service, if that ended it
         self.player: Player | None = None  # the core forgets it as soon as the task has ended
-        self.core = Core(models(), hands(), self.show)
+        self.core = Core(ai or models(), hands(), self.show)
 
     def show(self, u: UiUpdate) -> None:
         self.player = self.core.player or self.player
