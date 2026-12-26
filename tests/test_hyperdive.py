@@ -15,7 +15,7 @@ from hyperdive.types import ProviderError, Window, Workspace
 
 @pytest.fixture(autouse=True)
 def no_waiting(monkeypatch):
-    for limit in ("WATCH", "ANSWER", "PASTE"):
+    for limit in ("WATCH", "ANSWER", "PASTE", "OPENS"):
         monkeypatch.setattr(Agent, limit, 0.05)
     monkeypatch.setattr(Agent, "LOOK_AGAIN", 0.001)
     for action in agents.PATIENCE:
@@ -504,3 +504,12 @@ def test_pictures_can_be_turned_off_and_need_no_second_provider():
     local = "ollama:any"
     s = load_providers({"HYPERDIVE_VISION": local, "HYPERDIVE_PLANNERS": local, "HYPERDIVE_JUDGE": local, "HYPERDIVE_THINKERS": local, "SARVAM_API_KEY": "x"})
     assert s.aim.endpoint == s.vision.endpoint
+
+
+async def test_a_disabled_button_is_neither_asked_about_nor_worked_around():
+    h, f = Hands(), Fake("click 1", "done Send is disabled")
+    f.gives_up, f.met = 1.0, 0.0
+    a = agent(f, h)
+    a.senses = Senses.of(lambda: Screen(screen().windows, [Element(1, "button", "Send", 5, 5, ("disabled",)), Element(2, "button", "Refresh", 9, 9)]))
+    assert await a.run("press send") == "Send is disabled"
+    assert not h.log and not a.asked and len(f.seen) == 2

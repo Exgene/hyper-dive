@@ -347,6 +347,8 @@ class Agent:
     LOOK_AGAIN = 0.2 # between two pictures that are compared
     PICTURES = 3     # looks at a picture of an app that does list controls, for one request
     CHALLENGES = 2   # how often the planner may be told that its claim does not hold
+    DISABLED = ("not pressed: it is disabled, so it is not on offer now. If you can see what is missing for it, such as an empty field, "
+                "do that; otherwise tell the user, and press nothing else instead")
 
     def __init__(self, planner: Planner, judge: Judge, hands: DryHands, emit: Callable[[str, str], None],
                  confirm: Callable[[str, str], Awaitable[bool]],
@@ -544,8 +546,8 @@ class Agent:
         else:
             self.history.append(text)
 
-    def _record(self, label: str, kind: Kind, fact: str) -> Outcome:
-        outcome = Outcome(label, kind, fact, label.partition(" ")[0], self.risky)
+    def _record(self, label: str, kind: Kind, fact: str, barred: bool = False) -> Outcome:
+        outcome = Outcome(label, kind, fact, label.partition(" ")[0], self.risky, barred)
         self.outcomes.append(outcome)
         self._note(str(outcome))
         return outcome
@@ -658,6 +660,9 @@ class Agent:
                 return f"stopped: I was only switching back and forth. {self._account()}"
             self._note(f"{label}: not done, that would only go back to what was shown before. "
                        "What you went to is in front: go on there, or use done")
+            return "look"
+        if target and "disabled" in target.states and await self._disabled(target, screen):  # nobody needs to approve that
+            self._record(label, "skipped", self.DISABLED, barred=True)
             return "look"
         verdict = await item.verdict
         if (cmd.verb in ONCE and self.last and self.last.label == label
@@ -806,6 +811,12 @@ class Agent:
             return False
         return bool(target.node and self.undo.get(target.node) == target.name) \
             or target.role in TOGGLES and self.toggled.get(_known_as(target)) == is_on(target)
+
+    async def _disabled(self, target: Element, screen: Screen) -> bool:
+        """Whether it still is: what was done since the look, such as filling in a field, may have enabled it."""
+        self.now = await asyncio.to_thread(self.senses.see)
+        now, gone = find_again(target, self.now, screen)
+        return not gone and "disabled" in now.states
 
     async def _must_choose(self, ending: bool = False) -> bool:
         """Suggestions often open half a second after the text is there. Ending or going on would leave the field without a choice."""
@@ -1137,11 +1148,11 @@ class Agent:
         if last and last.label.startswith("run ") and not gave_up and (not doubt or self.challenges):
             return f"I started “{last.label.removeprefix('run ')}” in a terminal. I cannot read its output, so please check it there"
         # Nobody gives up before having looked at the window itself.
-        again = not self.pictures and not (last and last.risky)
+        again = not self.pictures and not (last and (last.risky or last.barred))
         if gave_up and again and await self._look_closely(draft.screen):
             self._note("(the listed controls did not do it)")
             return "look"
-        if gave_up and (not bad or self.challenges):
+        if gave_up and (not bad or self.challenges or last.barred):
             return claim
         if bad and not self.challenges:
             doubt = doubt or f"the last action did not work as far as anyone can tell: {last}"
