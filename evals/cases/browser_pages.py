@@ -99,7 +99,8 @@ async def menu() -> None:
 
 def playing() -> bool:
     before = float(site.last("now").split()[1]) if site.last("now") else 0
-    until(lambda: False, 1.6)
+    told = site.got("now")
+    until(lambda: site.got("now") >= told + 4, 5)  # it is told every half second, but sometimes late
     now = site.last("now").split()
     return bool(now) and now[0] == "false" and float(now[1]) != before
 
@@ -110,7 +111,6 @@ async def video() -> None:
     report("play a video", run, playing(), site.last("now"))
     before = float(site.last("now").split()[1])
     run = await live("skip ahead 10 seconds")
-    until(lambda: site.got("video-seeked"), 2)  # it is often told later than the player's own answer
     jumps = [int(e.value.split()[0]) for e in site.events if e.name == "video-seeked"]
     report("skip in a video", run, len(jumps) == 1 and jumps[0] >= before + 9, f"from {before}, jumps {jumps}")
     run = await live("pause the video")

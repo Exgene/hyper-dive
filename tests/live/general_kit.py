@@ -75,12 +75,14 @@ section{margin:16px 0} .row{display:flex;gap:16px;align-items:center;padding:4px
 
 class Site:
     """Serves the pages and collects what they report."""
+    every: list[Site] = []
 
     def __init__(self, pages: dict[str, str]) -> None:
         if taken := {"event", "stream"} & pages.keys():
             raise ValueError(f"{taken} is where pages report to, so no page can be there")
         self.pages, self.events = pages, list[Event]()
         self.listeners: list[Queue[str]] = []
+        self.every.append(self)
         self.heard, self.lock = set[str](), Lock()  # a report may be sent more than once
         site = self
 
@@ -277,6 +279,9 @@ async def act(goal: str, planner: Planner, judge: Judge, *, eyes: Eyes | None = 
     except Exception as e:
         run.result = f"CRASH {type(e).__name__}: {e}"[:300]
     run.seconds, run.notes = round(time.monotonic() - began, 1), list(agent.history)
+    for site in Site.every:
+        if site.listeners:  # a browser that has just started holds requests back for up to 1.4 s, so reports may still be on their way
+            await asyncio.to_thread(site.order, "tell all")
     return run
 
 

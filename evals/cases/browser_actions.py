@@ -12,7 +12,7 @@ from browser_kit import browsers, front, portal, quit_all, seen, started, tabs, 
 from general_kit import ISO, Run, Site, hypr, live, main, report
 
 LINES = "".join(f"<p>Paragraph {i} about the lake and its birds.</p>" for i in range(1, 160))
-MOVED = "<script>onscroll=()=>say('y',Math.round(scrollY));hear.where=()=>say('at',Math.round(scrollY));say('loaded',location.pathname)</script>"
+MOVED = "<script>onscroll=()=>say('y',Math.round(scrollY));hear.where=()=>{say('left',Math.round(document.documentElement.scrollHeight-innerHeight-scrollY));say('at',Math.round(scrollY))};say('loaded',location.pathname)</script>"
 CARD = "style='border:1px solid;padding:14px;margin:8px;width:200px;background:#ffd' draggable=true"
 site = Site({
     "long": f"<title>Lake birds</title><h1>Lake birds</h1><a href='/two'>Next chapter</a>{LINES}{MOVED}",
@@ -105,7 +105,7 @@ async def ends() -> None:
     report("to the top", run, height() == 0, f"y {height():g}")
     run = await live("now go to the very bottom", steps=8, seconds=30)
     await asyncio.sleep(.6)
-    report("to the bottom", run, height() > 5000, f"y {height():g}")
+    report("to the bottom", run, height() > 1000 and number("left", 999) < 5, f"y {height():g}, {number('left', 999):g} left")
 
 
 async def sideways() -> None:
@@ -290,6 +290,8 @@ async def printing() -> None:
 
 
 async def pdf() -> None:
+    for old in Path.home().rglob("*.pdf"):
+        old.unlink()
     run = await on("print", "save this page as a PDF called seat", steps=12, seconds=45)
     saved = lambda: [p for p in Path.home().rglob("seat.pdf") if p.read_bytes().startswith(b"%PDF")]
     report("save the page as a PDF", run, until(saved, 3), str([str(p) for p in Path.home().rglob("*.pdf")]))
