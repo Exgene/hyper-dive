@@ -12,7 +12,7 @@ from . import apps as programs, guard, hypr, picture, skills
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
-from .outcome import ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
+from .outcome import ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
 from .screen import Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -152,7 +152,7 @@ class Draft:
         self.goal, self.created = goal, time.monotonic()
         self.screen: Screen | None = None
         self.checker: guard.Checker | None = None
-        self.aims: dict[int, asyncio.Task[bool]] = {}  # whether each place in the picture shows what it was called
+        self.aims: dict[int, asyncio.Task[tuple[int, int] | None]] = {}  # where what was named in the picture really is, if it was found
         self.items: asyncio.Queue[Planned | Exception | None] = asyncio.Queue()
         self.checks: list[asyncio.Task] = []
         self.task = asyncio.create_task(self._produce(planner, judge, see, list(history)))
@@ -233,11 +233,19 @@ class Draft:
             raise CommandError("tap is outside the window")
         spotted = self.screen.spot(*place, name)
         if self.eyes.aim:
-            self.aims[spotted.id] = asyncio.create_task(self._aim(self.eyes.aim, name, float(x) / side, float(y) / side))
+            self.aims[spotted.id] = asyncio.create_task(self._aim(self.eyes.aim, window, name, (float(x) / side, float(y) / side)))
         return Command("click", str(spotted.id))
 
-    async def _aim(self, planner: Planner, name: str, across: float, down: float) -> bool:
-        return await aimed(planner, name, await asyncio.to_thread(picture.marked, self.image, across, down))
+    async def _aim(self, planner: Planner, window: Window, name: str, place: tuple[float, float]) -> tuple[int, int] | None:
+        """Planners name the right control and point at the one beside it. Asked for just that one, they find it."""
+        async def shows(at: tuple[float, float]) -> bool:
+            return await aimed(planner, name, await asyncio.to_thread(picture.marked, self.image, *at))
+        if not await shows(place):
+            found = await located(planner, name, self.image, picture.SIDE if self.eyes.pixels else 1000)
+            if not found or not await shows(found):
+                return None
+            place = found
+        return picture.to_desktop(window, *place)
 
     def _add(self, commands: list[Command]) -> None:
         for command in commands:
@@ -687,9 +695,11 @@ class Agent:
         if cmd.verb in TO_FRONT and not self._in_front(screen):
             self._record(label, "skipped", "skipped, a different window came to the front")
             return "look"
-        if target and target.id in draft.aims and not await draft.aims[target.id]:
-            self._record(label, "skipped", "not pressed: that place in the picture does not seem to be this control")
-            return "look"
+        if target and target.id in draft.aims:
+            if not (place := await draft.aims[target.id]):
+                self._record(label, "skipped", "not pressed: that place in the picture does not seem to be this control")
+                return "look"
+            target = replace(target, x=place[0], y=place[1])
         if target:
             self.now = await asyncio.to_thread(self.senses.see)
             target, gone = find_again(target, self.now, screen)
