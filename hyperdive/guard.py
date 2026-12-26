@@ -139,7 +139,7 @@ def drop_target(cmd: Command, screen: Screen) -> str:
 
 def closes_tab(el: Element, screen: Screen) -> bool:
     """The browser's own button on a tab or its window, not one of the page."""
-    return bool(screen.pages) and fold(clean(el.name)) in {"close", "close tab"} and not any(p.holds((el.x, el.y)) for p in screen.pages)
+    return bool(screen.pages) and fold(clean(el.name)) in {"close", "close tab"} and not in_page(screen, el)
 
 
 def is_terminal(window: Window | None) -> bool:
@@ -298,6 +298,58 @@ def _click_rules(cmd: Command, el: Element) -> Verdict | None:
     if re.match(r"(play|pause)\b", text) and not RISKY.search(text):
         return Verdict("allow", "only plays something")
     return Verdict("allow", "only moves around") if text in HARMLESS else None
+
+
+# --- Only looking --------------------------------------------------------------------------------
+
+SEARCHES = re.compile(r"\b(search|find|filter|look ?up)|खोज|ಹುಡುಕ")
+# Beginnings of names of controls that do more than show something, beyond what is asked about anyway.
+_LEAVES_A_MARK = re.compile(
+    r"^\W*((log|sign) ?(in|on|up)|register|join|create|add|(up|down)?vote|like|dislike|favou?rite|bookmark|follow|save|flag|hide|report|share|reply|comment|post|edit"
+    r"|upload|download|book|reserve|order(?!:| by)|check ?out|apply|accept|agree|enable|disable|turn (on|off)|invite|message|call|rate|review|try|get)\b")
+_ACTS = re.compile(r"((log|sign)[-_]?(in|on|up|out|off)|register|(un|up|down)?vote|unsubscribe|favou?rite|hide|flag|remove|add|cart|check[-_]?out)$")  # in an address
+_WAYS = _keys("tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "esc", "ctrl+home", "ctrl+end", "ctrl+a", "alt+left", "alt+right", "f5")
+
+
+def beyond_looking(cmd: Command, screen: Screen, here: str, site: str) -> str:
+    """Why this is more than looking around on one site, or "". For when nobody is there to ask: only what is known to
+    leave nothing behind is done, and the ordinary checks come on top. `here` is the host of the page in front."""
+    def on_site(host: str) -> bool:
+        return host == site or host.endswith(f".{site}")
+    if not cmd.mutates or cmd.verb in {"scroll", "hover"}:
+        return ""
+    if cmd.verb == "web":
+        try:
+            url = address(cmd.arg)
+        except ValueError as e:
+            return str(e)
+        parts = urlsplit(url or "")
+        if not on_site((parts.hostname or "").removeprefix("www.")):
+            return f"only pages of {site} may be opened now"
+        return "that address may do something" if any(_ACTS.match(w) or RISKY.match(w) for w in re.split(r"[/?&=.]+", fold(f"{parts.path}?{parts.query}")) if w) else ""
+    if cmd.verb == "key" and frozenset(key_names(cmd.arg)) == frozenset(key_names("alt+left")):
+        return ""
+    el = screen.element(cmd.arg) if cmd.verb == "click" else None
+    if el and not in_page(screen, el) and (not el.offscreen or el.role == "page tab"):  # what is scrolled away belongs to the page
+        return "" if fold(clean(el.name)) in HARMLESS else "only the page itself may be used now"
+    if not on_site(here):
+        return f"this page is not on {site}: go back, or open an address of {site}"
+    keyboard = next((e for e in screen.elements if "focused" in e.states), None)
+    in_search = bool(keyboard and keyboard.role in FIELDS | {"combo box"} and in_page(screen, keyboard) and SEARCHES.search(fold(clean(keyboard.name))))
+    if cmd.verb == "type":
+        return "" if in_search else "only a search field may be filled in now, after a click on it"
+    if cmd.verb == "key":
+        if frozenset(key_names(cmd.arg)) in _keys("enter"):
+            return "" if in_search else "only a search may be entered now"
+        return "" if frozenset(key_names(cmd.arg)) in _WAYS else "only keys that move around may be pressed now"
+    if el:
+        name = fold(clean(el.name))
+        return "that is more than looking" if len(name.split()) <= 6 and (_LEAVES_A_MARK.match(name) or RISKY.search(name)) else ""
+    return "only looking around on the page is allowed now"
+
+
+def in_page(screen: Screen, e: Element) -> bool:
+    return any(p.holds((e.x, e.y)) for p in screen.pages)
 
 
 # --- Prism ---------------------------------------------------------------------------------------
