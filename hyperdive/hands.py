@@ -196,6 +196,7 @@ class RealHands(DryHands):
     SETTLE = 0.01  # let the app see the pointer arrive before the button goes down
     HOLD = 0.008
     BETWEEN_CLICKS = 0.04
+    ALONE, AWAKE = 2.0, 0.04  # seconds after which someone may have used the real keyboard, and that an app needs to turn to ours
     AFTER_PASTE = 0.05  # apps fetch pasted text asynchronously: a following Enter must not overtake it
 
     def __init__(self) -> None:
@@ -206,6 +207,7 @@ class RealHands(DryHands):
                           e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL]}, name=self.NAME)
         self.ready_at = time.monotonic() + self.ADOPT
         self.held: list[int] = []
+        self.pressed_at = 0.0
         self.clipboard = Clipboard()
 
     def _wait_ready(self) -> None:
@@ -253,7 +255,14 @@ class RealHands(DryHands):
             time.sleep(0.005)
 
     def key(self, combo: str) -> None:
-        self._tap([getattr(self.e, n) for n in key_names(combo)])
+        codes = [getattr(self.e, n) for n in key_names(combo)]
+        if time.monotonic() - self.pressed_at > self.ALONE:
+            # When another keyboard takes over, the app is told its layout, and of the first two keys the second is lost:
+            # ctrl+a selected nothing, and the text was added instead of replacing what was there. Shift alone does nothing.
+            self._tap([self.e.KEY_LEFTSHIFT])
+            time.sleep(self.AWAKE)
+        self._tap(codes)
+        self.pressed_at = time.monotonic()
 
     def type(self, text: str, terminal: bool = False) -> None:
         # Paste, so Devanagari, Kannada, Tamil etc. work under any keyboard layout.
