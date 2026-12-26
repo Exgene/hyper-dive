@@ -12,7 +12,7 @@ from . import apps as programs, guard, hypr, picture, skills
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
-from .outcome import ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
+from .outcome import ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
 from .screen import Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -285,6 +285,11 @@ def _label(cmd: Command, screen: Screen, target: Element | None, tabs: Sequence[
     return str(cmd)
 
 
+def _known_as(e: Element) -> tuple[str, str, str]:
+    """A page may draw a list anew, and then only this stays the same."""
+    return e.role, e.name, e.context
+
+
 def _where(screen: Screen, tabs: Sequence[Tab]) -> str:
     """The name of what is in front: the tab, or the window."""
     window = screen.active
@@ -349,6 +354,7 @@ class Agent:
 
     def _reset(self) -> None:
         self.began = self.acted = time.monotonic()
+        self.toggled: dict[tuple[str, str, str], bool] = {}  # switches that were pressed for this request, and what they are since
         self.entered: tuple[str, Screen] | None = None  # text that has just arrived in a field, and the screen before that
         self.last: Done | None = None
         self.recent: list[Command] = []  # typed or pressed since the last change of window
@@ -767,7 +773,10 @@ class Agent:
 
     def _would_undo(self, cmd: Command, target: Element | None) -> bool:
         """The very next action takes back the last one. Planners do that when they do not see that it worked."""
-        return bool(target and target.node and cmd.verb in CLICKS and self.undo.get(target.node) == target.name)
+        if not target or cmd.verb not in CLICKS:
+            return False
+        return bool(target.node and self.undo.get(target.node) == target.name) \
+            or target.role in TOGGLES and self.toggled.get(_known_as(target)) == is_on(target)
 
     async def _must_choose(self) -> bool:
         """Suggestions often open half a second after the text is there. Ending or going on would leave the field without a choice."""
@@ -917,6 +926,10 @@ class Agent:
                                          else ("unchanged", "the text did not arrive in the field with the keyboard")))
         if cmd.verb == "click" and target.role not in WRITABLE and only_focus(seen):
             seen = ""
+        if cmd.verb == "click" and target.role in TOGGLES:
+            same = [e for e in self.now.elements if _known_as(e) == _known_as(target)]
+            if len(same) == 1 and is_on(same[0]) != is_on(target):
+                self.toggled[_known_as(target)] = is_on(same[0])
         if seen and target and (flip := flipped(before, self.now)):
             self.undo = {flip.node: flip.new}
             old, new = guard.clean(flip.old), guard.clean(flip.new)

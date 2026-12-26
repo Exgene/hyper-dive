@@ -19,6 +19,7 @@ Kind = Literal["confirmed", "changed", "unchanged", "unseen", "failed", "skipped
 OPENS = {"open", "web"}
 BUTTONS = {"button", "toggle button"}
 WRITABLE = guard.FIELDS | {"combo box"}
+TOGGLES = frozenset({"check box", "switch", "toggle button", "check menu item"})
 CHOICES = frozenset({"list item", "option", "menu item"})
 
 
@@ -165,6 +166,10 @@ def typed(text: str, before: Screen, after: Screen) -> bool | None:
         return True
     focused = [e for e in fields if "focused" in e.states]
     return False if any(held.get((e.node, e.role, e.name), "") == e.value for e in focused) else None
+
+
+def is_on(e: Element) -> bool:
+    return bool({"checked", "on", "pressed"} & {*e.states})
 
 
 def suggested(text: str, before: Screen, after: Screen) -> str:
