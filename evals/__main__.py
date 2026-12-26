@@ -61,15 +61,29 @@ def rounds(suite: Suite, cases: tuple[str, ...]) -> list[tuple[str, ...]]:
 async def a_desktop() -> IO[str]:
     """One of the few that this computer has room for, whoever else is running evals. It is given back when closed."""
     (CACHE / "lab").mkdir(parents=True, exist_ok=True)
-    while True:
-        for n in range(DESKTOPS):
-            slot = (CACHE / "lab" / f"desktop-{n}.lock").open("w")
-            try:
-                fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return slot
-            except OSError:
+    # One waits for the next free desktop and the others wait for their turn at that, or a long run would take each again as it leaves it.
+    with (CACHE / "lab" / "queue.lock").open("w") as queue:
+        await _locked(queue)
+        while True:
+            for n in range(DESKTOPS):
+                slot = (CACHE / "lab" / f"desktop-{n}.lock").open("w")
+                if _lock(slot):
+                    return slot
                 slot.close()
-        await asyncio.sleep(1)
+            await asyncio.sleep(0.05)
+
+
+def _lock(file: IO[str]) -> bool:
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+async def _locked(file: IO[str]) -> None:
+    while not _lock(file):
+        await asyncio.sleep(0.5)
 
 
 async def run_round(suite: Suite, cases: tuple[str, ...], source: Path, folder: Path, number: int) -> None:
