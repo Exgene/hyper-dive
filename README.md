@@ -48,6 +48,20 @@ automatic corrections, add this to `~/.config/hyper-dive/config.toml`:
 improve_skills = false
 ```
 
+## Your own apps
+
+"Open my terminal", or browser, file manager, text editor, mail, music player, video player, image viewer or PDF viewer,
+opens the one you use. hyper-dive takes the first of these that names an installed app of that kind:
+
+1. a key in your Hyprland config that starts one, in Lua or the older format, with everything it loads
+2. a program that Hyprland starts at login
+3. `TERMINAL`, `BROWSER`, `VISUAL` or `EDITOR`, set in that config or in the environment
+4. the default apps of your desktop (`mimeapps.list`, `xdg-terminals.list`)
+
+A change counts at once. The files are only read, never run or changed. An app without a window of its own, such as Neovim,
+opens in your terminal. If you name an app, that one opens. To use another terminal, add `terminal = "kitty"` to
+`~/.config/hyper-dive/config.toml`.
+
 ## Your own shortcuts
 
 Many people change the keys of their programs, and then the usual ones do something else. hyper-dive looks up yours in the
