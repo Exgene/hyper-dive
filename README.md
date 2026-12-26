@@ -50,3 +50,7 @@ language. [Mem0](https://github.com/mem0ai/mem0) keeps them on your computer, in
 `~/.local/share/hyper-dive/facts`; delete that folder and they are gone. Your requests go to the models you chose,
 as they do anyway. Requests with long numbers or words such as "password" are never learned from, and neither is
 anything on the screen. It takes about 100 MB of memory while it is on.
+
+## License
+
+[MIT](LICENSE)

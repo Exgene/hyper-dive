@@ -2,6 +2,8 @@
 name = "hyper-dive"
 version = "0.1.0"
 description = "Voice and text computer control in Indian languages, powered by Sarvam"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["httpx>=0.27", "websockets>=13", "evdev-binary>=1.7", "pydantic>=2.8"]
 
