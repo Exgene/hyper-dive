@@ -389,7 +389,7 @@ class Agent:
                  reply: Callable[[str], Awaitable[str]],
                  see: Callable[[], Screen] = observe,
                  active: Callable[[], str] = hypr.active_address, max_steps: int = 15,
-                 talk: Talk = Talk(), terminal: str = "ghostty", eyes: Eyes | None = None,
+                 talk: Talk = Talk(), terminal: str = "", eyes: Eyes | None = None,
                  senses: Senses | None = None, auto: bool = False, notes: str = "", trial: str | None = None,
                  within: Callable[[Command, Screen], Awaitable[str]] | None = None) -> None:
         self.notes = notes  # with notes this is one part of a long task, where the same few steps come again and again

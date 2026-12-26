@@ -108,7 +108,7 @@ def browser_of(window: Window) -> App | None:
 def browser(windows: list[Window]) -> App:
     """The one in front, otherwise the user's default, otherwise one that is open or installed."""
     front = next((w for w in windows if w.active), None)
-    found = (front and browser_of(front)) or apps.default_for("x-scheme-handler/https") \
+    found = (front and browser_of(front)) or apps.chosen("browser") \
         or next(filter(None, map(browser_of, windows)), None) or next((a for a in apps.installed() if a.links), None)
     if not found:
         raise RuntimeError("no web browser is installed")

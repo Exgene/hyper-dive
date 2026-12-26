@@ -380,7 +380,7 @@ class RealHands(DryHands):
         """Run it in a new terminal window that stays open, so the user sees what happened."""
         shell = os.environ.get("SHELL", "/bin/sh")
         # The command is one argument to the shell and is never pasted into another command line.
-        self._start([terminal, "-e", shell, "-ic", 'eval "$1"; exec "$0" -i', shell, command])
+        self._start(apps.in_terminal([shell, "-ic", 'eval "$1"; exec "$0" -i', shell, command], terminal))
 
     def _start(self, args: list[str], **extra: str) -> None:
         subprocess.Popen(args, env=without_keys(os.environ) | extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

@@ -15,15 +15,15 @@ import subprocess
 import time
 import unicodedata
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
-from . import hypr
-from .config import without_keys
-from .types import Window
+from . import hypr, hyprconf
+from .config import Config, without_keys
+from .types import ProviderError, Window
 
 if TYPE_CHECKING:
     from gi.repository import GioUnix
@@ -38,6 +38,7 @@ class App:
     kind: str = ""                  # "Web Browser", "Text Editor"
     links: bool = False             # opens web addresses
     new_window: tuple[str, ...] = ()  # its own command for one more window
+    in_terminal: bool = False       # has no window of its own
 
     @property
     def program(self) -> Path | None:
@@ -72,8 +73,11 @@ def _app(info: GioUnix.DesktopAppInfo) -> App:
     new = next((a for a in info.list_actions() if re.fullmatch(r"new-?(empty-?)?window", a, re.IGNORECASE)), "")
     return App(info.get_id().removesuffix(".desktop"), info.get_name() or "", _words(info.get_commandline()),
                info.get_startup_wm_class() or "", info.get_generic_name() or "",
-               any(t.startswith("x-scheme-handler/http") for t in info.get_supported_types() or []),
-               _words(_action(info, new)) if new else ())
+               _links(info), _words(_action(info, new)) if new else (), info.get_boolean("Terminal"))
+
+
+def _links(info: GioUnix.DesktopAppInfo) -> bool:
+    return any(t.startswith("x-scheme-handler/http") for t in info.get_supported_types() or [])
 
 
 def _action(info: GioUnix.DesktopAppInfo, action: str) -> str:
@@ -104,13 +108,190 @@ def default_for(kind: str) -> App | None:
     return _app(info) if info and info.get_id() else None
 
 
+# --- The user's own choices ----------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Role:
+    """A kind of app of which everybody has a favourite."""
+    categories: frozenset[str]      # of the desktop entries; one of them is enough
+    mime: str = ""                  # what the desktop settings call it by
+    variables: tuple[str, ...] = ()
+    words: tuple[str, ...] = ()     # other names for it
+    never: frozenset[str] = frozenset()  # categories of something else
+    by_type: bool = False           # the categories do not tell it from others, so it must open the type as well
+
+    def fits(self, categories: str, types: list[str]) -> bool:
+        has = set(categories.split(";"))
+        return bool(self.categories & has) and not self.never & has and (not self.by_type or self.mime in types)
+
+
+def _some(*names: str) -> frozenset[str]:
+    return frozenset(names)
+
+
+ROLES = {
+    "terminal": Role(_some("TerminalEmulator"), "", ("TERMINAL",), ("terminal emulator", "console", "command line")),
+    "browser": Role(_some("WebBrowser"), "x-scheme-handler/https", ("BROWSER",), ("web browser", "internet browser")),
+    "file manager": Role(_some("FileManager"), "inode/directory", (), ("files", "folder", "file browser", "file explorer")),
+    "text editor": Role(_some("TextEditor"), "text/plain", ("VISUAL", "EDITOR"), ("editor", "code editor")),
+    "mail": Role(_some("Email"), "x-scheme-handler/mailto", (), ("email",)),
+    "music player": Role(_some("Audio", "AudioVideo"), "audio/mpeg", (), ("music",),
+                         _some("Video", "Recorder", "Mixer", "Settings", "AudioVideoEditing")),
+    "video player": Role(_some("Video", "AudioVideo"), "video/mp4", never=_some("AudioVideoEditing"), by_type=True),
+    "image viewer": Role(_some("Viewer"), "image/png", by_type=True),
+    "pdf viewer": Role(_some("Viewer"), "application/pdf", by_type=True),
+}
+KINDS = {word: role for role, known in ROLES.items() for word in (role, *known.words)}
+JUST_NOW = 2.0  # seconds that GLib may take to notice a new app or default
+
+
+def chosen(role: str) -> App | None:
+    """The user's own app for a role. Looked for again only after something changed, which counts at once."""
+    folders = _folders("XDG_CONFIG_HOME", ".config", "XDG_CONFIG_DIRS", "/etc/xdg")
+    entries = [f / "applications" for f in _folders("XDG_DATA_HOME", ".local/share", "XDG_DATA_DIRS", "/usr/local/share:/usr/share")]
+    settings = hyprconf.stamps_of([*entries, *entries[0].glob("*.desktop"), *(p for f in (*folders, *entries) for p in f.glob("*mimeapps.list")),
+                                   *(p for f in folders for p in f.glob("*xdg-terminals.list"))])
+    words = (_own_terminal(), *(os.environ.get(v, "") for v in ROLES[role].variables))
+    if time.time() - max((t for _, t in settings), default=0) / 1e9 < JUST_NOW:
+        return _choose(role)
+    app = _chosen(role, settings, hyprconf.read().stamps, words)
+    return app if app is None or app.program else _choose(role)
+
+
+@functools.lru_cache(maxsize=64)
+def _chosen(role: str, _settings: hyprconf.Stamps, _config: hyprconf.Stamps, _words: tuple[str, ...]) -> App | None:
+    return _choose(role)
+
+
+def _choose(role: str) -> App | None:
+    """The one with a key in Hyprland, then one that Hyprland starts at login, then what the environment and the desktop settings say."""
+    known, config = ROLES[role], hyprconf.read()
+    fitting = _fitting(role)
+    if role == "terminal" and (own := _own_terminal()) and (app := _that_runs(own, fitting)):
+        return app
+    programs = _by_program(fitting)
+    for commands in (config.keys, [c for c in config.login if not SERVICE.search(c)]):
+        found = [(words, app) for command in commands for words in _programs(command) if (app := _started_by(words, fitting, programs))]
+        # One that is opened as it is comes before the same kind of app with a page or program in it.
+        if found:
+            return min(found, key=lambda f: any(not w.startswith("-") for w in f[0][1:]))[1]
+    for variable in known.variables:
+        if app := _that_runs(config.env.get(variable) or os.environ.get(variable, ""), fitting):
+            return app
+    if role == "terminal":
+        return _listed_terminal(fitting) or next((a for a in fitting if a.program), None)
+    app = default_for(known.mime)
+    # A browser is set for many things, but "open my mail" does not mean an empty browser.
+    return None if app and app.links and role != "browser" and app not in fitting else app
+
+
+def _own_terminal() -> str:
+    """The one in our own settings comes before everything else."""
+    try:
+        return Config.load().terminal
+    except ProviderError:
+        return ""
+
+
+def _folders(home: str, usual: str, more: str, usually: str) -> list[Path]:
+    return [Path(os.environ.get(home) or Path.home() / usual), *map(Path, (os.environ.get(more) or usually).split(":"))]
+
+
+def _fitting(role: str) -> list[App]:
+    """Those with a window of their own come first, then those that are in the menus."""
+    try:
+        from gi.repository import Gio
+    except ImportError:
+        return []
+    known = ROLES[role]
+    found = [a for a in Gio.AppInfo.get_all() if a.get_id() and (known.fits(a.get_categories() or "", a.get_supported_types() or [])
+                                                                 or role == "browser" and _links(a))]
+    return [_app(a) for a in sorted(found, key=lambda a: (a.get_boolean("Terminal"), not a.should_show(), a.get_id()))]
+
+
+SERVICE = re.compile(r"\s--?(?:\S*-)?(?:service|daemon)\b")  # shows no window
+STARTERS = {"uwsm", "uwsm-app", "app", "env", "nohup", "setsid", "exec"}
+
+
+def _programs(command: str) -> Iterator[list[str]]:
+    """The programs that a line of shell starts, each with its words."""
+    folder = os.path.expanduser("~")
+    for part in re.split(r"&&|\|\||[;|&\n]", command):
+        words = [os.path.expandvars(os.path.expanduser(w)) for w in _words(part)]
+        if words[:1] == ["cd"]:
+            folder = os.path.join(folder, *words[1:2])
+            continue
+        if words and Path(words[0]).name in STARTERS and "--" in words:
+            words = words[words.index("--") + 1:]
+        while words and (re.match(r"\w+=", words[0]) or Path(words[0]).name in STARTERS):
+            words = words[1:]
+        if not words or any(w.startswith("--app") for w in words):  # one page that looks like an app
+            continue
+        if Path(words[0]).name in {"sh", "bash", "zsh"} and (at := next((n for n, w in enumerate(words) if re.fullmatch(r"-\w*c", w)), 0)):
+            yield from _programs(" ".join(words[at + 1:at + 2]))
+            continue
+        yield [os.path.join(folder, words[0]) if "/" in words[0] else words[0], *words[1:]]
+        if inner := next((words[n + 1:] for n, w in enumerate(words) if n and w in {"-e", "--"}), []):  # kitty -e nvim
+            yield inner
+
+
+def _started_by(words: list[str], among: list[App], programs: dict[Path, list[App]]) -> App | None:
+    entry = words[1] if Path(words[0]).name == "gtk-launch" and len(words) > 1 else words[0] if words[0].endswith(".desktop") else ""
+    if entry:
+        return next((a for a in among if a.id == entry.removesuffix(".desktop")), None)
+    found = shutil.which(words[0])
+    # Several apps may share one program, as those of Flatpak do; then its other words tell which it is.
+    return next((a for a in programs.get(Path(found).resolve(), []) if set(_plain(a.command)[1:]) <= set(words)), None) if found else None
+
+
+def _plain(command: tuple[str, ...]) -> list[str]:
+    return [w for w in command if not re.match(r"-|@@|\w+=", w) and w != "env"]
+
+
+def _by_program(among: list[App]) -> dict[Path, list[App]]:
+    found: dict[Path, list[App]] = {}
+    for app in among:
+        if program := app.program:
+            found.setdefault(program, []).append(app)
+    return found
+
+
+def _that_runs(command: str, among: list[App]) -> App | None:
+    programs = _by_program(among) if command else {}
+    return next((app for words in _programs(command) if (app := _started_by(words, among, programs))), None)
+
+
+def _listed_terminal(among: list[App]) -> App | None:
+    """From the list that xdg-terminal-exec reads."""
+    desktops = [d.lower() + "-" for d in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":") if d]
+    for folder in _folders("XDG_CONFIG_HOME", ".config", "XDG_CONFIG_DIRS", "/etc/xdg"):
+        for prefix in (*desktops, ""):
+            try:
+                lines = (folder / f"{prefix}xdg-terminals.list").read_text().split()
+            except OSError:
+                continue
+            for line in lines:
+                if app := next((a for a in among if a.id == line.partition(":")[0].removesuffix(".desktop") and a.program), None):
+                    return app
+    return None
+
+
+def in_terminal(command: list[str], terminal: str = "") -> list[str]:
+    """The command that shows another one in the user's terminal, or in this one."""
+    terminal = terminal or _own_terminal()
+    app = None if terminal else chosen("terminal")
+    program = terminal or (app and next((w for w in app.command if not re.match(r"\w+=|env$", w)), ""))
+    if not program:
+        raise RuntimeError("no terminal is installed")
+    match Path(program).name:
+        case "gnome-terminal" | "ptyxis" | "kgx": return [program, "--", *command]
+        case "wezterm": return [program, "start", "--", *command]
+        case "foot": return [program, *command]
+    return [program, "-e", *command]
+
+
 # --- Names ---------------------------------------------------------------------------------------
 
-# Words for a kind of app instead of one app. The user has already chosen which one opens these.
-KINDS = {"browser": "x-scheme-handler/https", "web browser": "x-scheme-handler/https", "internet browser": "x-scheme-handler/https",
-         "file manager": "inode/directory", "files": "inode/directory", "folder": "inode/directory",
-         "mail": "x-scheme-handler/mailto", "email": "x-scheme-handler/mailto", "text editor": "text/plain",
-         "image viewer": "image/png", "video player": "video/mp4", "music player": "audio/mpeg"}
 FILLER = {"the", "my", "app", "application", "program", "browser", "window"}
 CLOSE_ENOUGH, CLEARLY_BETTER = 0.86, 0.08
 
@@ -125,9 +306,16 @@ def _core(words: list[str]) -> list[str]:
     return [w for w in words if w not in FILLER] or words
 
 
+def role_of(name: str) -> str | None:
+    """Words for a kind of app instead of one app."""
+    return KINDS.get(" ".join(w for w in _spoken(name) if w not in {"the", "my", "default", "app", "application", "program"}))
+
+
 def find(name: str) -> App | None:
     """The app meant by a spoken or approximate name, or None if that is not clear."""
     name = name.strip().removesuffix(".desktop")
+    if (role := role_of(name)) and (app := chosen(role)):
+        return app  # "Files" is also what one file manager calls itself, whatever the user has
     every = installed(hidden=True)
     if exact := next((a for a in every if a.id == name), None) or next(
             (a for a in every if a.id.casefold() == name.casefold()), None):
@@ -136,7 +324,6 @@ def find(name: str) -> App | None:
     if not words:
         return None
     shown = installed()
-    asked = " ".join(w for w in words if w not in {"the", "my", "default"})
     core = _core(words)
     joined = "".join(core)
     for matches in (
@@ -144,8 +331,6 @@ def find(name: str) -> App | None:
             lambda a: joined in {"".join(_core(_spoken(n))) for n in (a.name, a.id, a.id.rpartition(".")[2], a.window_class) if n}):
         if same := [a for a in shown if matches(a)]:
             return _only(same)
-    if asked in KINDS and (chosen := default_for(KINDS[asked])):
-        return chosen
     # "Chrome" is Google Chrome, but "YouTube" is not YouTube Music: a name is short for its last words.
     if same := [a for a in shown if _core(_spoken(a.name))[-len(core):] == core or _spoken(a.kind) == words]:
         return _only(same)
@@ -181,6 +366,8 @@ def window_of(app: App | str, windows: list[Window]) -> Window | None:
         return None
     if named := next((w for w in windows if _names(known, w)), None):
         return named
+    if known.in_terminal:
+        return _terminal_with(known, windows)
     # The window has another name than the app. Its program can still tell, unless several apps share it.
     program = known.program
     if not program:
@@ -189,6 +376,17 @@ def window_of(app: App | str, windows: list[Window]) -> Window | None:
     if any(a.program == program for a in others):
         return None
     return next((w for w in windows if _runs(program, w.pid) and not any(_names(a, w) for a in others)), None)
+
+
+def _terminal_with(app: App, windows: list[Window]) -> Window | None:
+    """The terminal window in which it runs, also inside tmux."""
+    from .guard import is_terminal  # these need this module themselves
+    from .shortcuts import programs_in
+    if not (program := app.program):
+        return None
+    inside = [w for w in windows if is_terminal(w) and program.name[:15] in programs_in(w)]  # the kernel cuts names
+    # One terminal program may have several windows. Then only the title can tell which one it is.
+    return next((w for w in inside if sum(o.pid == w.pid for o in windows) == 1 or program.name in _spoken(w.title)), None)
 
 
 def _names(app: App, window: Window) -> bool:
@@ -286,6 +484,8 @@ def _metadata(file: BinaryIO, length: int, unpack: Callable[[bytes], bytes]) -> 
 
 def start_command(app: App, extra: tuple[str, ...] = (), another: bool = False) -> list[str]:
     """Chromium and Electron apps list their controls only when started with this flag."""
+    if app.in_terminal:
+        return in_terminal([*app.command, *extra])
     program = app.program
     command = app.new_window if another and app.new_window else app.command
     if program and is_chromium(program):
@@ -315,6 +515,8 @@ def open_app(name: str, new: bool = False) -> Opened:
     """Go to the app, on whatever workspace it is. Starts it only if it has no window, or for a new one."""
     app = find(name)
     if not app:
+        if role := role_of(name):
+            raise RuntimeError(f"the user has not set an app for this ({role}); they may use a website for it")
         near = _suggest(name)
         raise RuntimeError(f"no installed app is clearly called {name!r}" + (f"; similar: {near}" if near else ""))
     before = hypr.windows()

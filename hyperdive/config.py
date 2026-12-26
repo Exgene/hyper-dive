@@ -46,7 +46,7 @@ class Config(BaseModel):
     vision_coordinates: Literal["thousand", "pixels"] = Field(
         "thousand", description="how the vision model counts positions")
     vision_fps: int = Field(30, ge=1, le=60, description="how often a window is watched while pictures are used")
-    terminal: str = Field("ghostty", pattern=r"^[A-Za-z0-9._-]+$", description="terminal for running commands")
+    terminal: str = Field("", pattern=r"^[A-Za-z0-9._-]*$", description="terminal for running commands; empty: the one you use")
 
     @property
     def answers_in(self) -> str:

@@ -168,7 +168,7 @@ async def test_several_things_open_in_different_places_from_one_plan():
 
 
 async def test_running_and_closing_need_approval():
-    for line, want in (("run htop", ("run", "htop", "ghostty")), ("close w1", ("close", "0x1", ""))):
+    for line, want in (("run htop", ("run", "htop", "")), ("close w1", ("close", "0x1", ""))):
         h = Hands()
         a = agent(Fake(line + "\ndone"), h)
         await a.run("g")
