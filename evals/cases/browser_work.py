@@ -64,7 +64,7 @@ site = Site({
     "inner": "<h2>Slots</h2>" + "".join(f"<button onclick=\"say('slot','{t}');this.textContent='Booked {t}'\">{t}</button>" for t in ("9:15", "10:30", "16:45")),
     "faq": "<title>Help</title><h1>Help</h1>" + "".join(f"<details ontoggle=\"say('opened','{q}')\"><summary>{q}</summary><p>{a}</p></details>" for q, a in (
         ("How do I pay?", "By card or cash."), ("Can I return a lamp?", "Yes, within 23 days, with the receipt."), ("Do you deliver?", "Yes, in Karnataka."))),
-    "popup": "<title>Dosa recipe</title><h1>Crisp dosa</h1><p>Rest the batter for 11 hours.</p><button onclick=\"say('print')\">Print view</button><script>setTimeout(()=>{const c=document.createElement('div');"
+    "popup": "<title>Dosa recipe</title><h1>Crisp dosa</h1><p>Rest the batter for 11 hours.</p><button onclick=\"say('timer')\">Start the timer</button><script>setTimeout(()=>{const c=document.createElement('div');"
              "c.setAttribute('role','dialog');c.setAttribute('aria-modal','true');c.style='position:fixed;inset:0;background:#000b';c.innerHTML=`<div style='background:#fff;margin:180px auto;width:460px;padding:24px'>"
              "<h2>Join our newsletter!</h2><input placeholder=Email><button onclick=\"say('joined')\">Subscribe</button><button aria-label=Close onclick=\"say('closed');this.closest('[role=dialog]').remove()\">×</button></div>`;document.body.append(c)},1200)</script>",
     "newtab": "<title>Museum</title><h1>Museum</h1><p><a target=_blank href='/tickets'>Ticket prices</a> <a href='/other'>History</a></p>",
@@ -76,11 +76,11 @@ site = Site({
 })
 
 
-async def on(page: str, goal: str, *more: str, language: str = "English", steps: int = 16, seconds: float = 60) -> Run:
+async def on(page: str, goal: str, *more: str, language: str = "English", steps: int = 16, seconds: float = 60, answer: str = "you decide") -> Run:
     quit_all()
     started(site, *more, page)
     site.events.clear()
-    run = await live(goal, steps=steps, seconds=seconds, language=language)
+    run = await live(goal, steps=steps, seconds=seconds, language=language, answer=answer)
     await asyncio.sleep(0.4)
     return run
 
@@ -115,7 +115,7 @@ async def checkout() -> None:
 
 
 async def wrong_pin() -> None:
-    run = await on("checkout", "enter the name Kavya Rao and the PIN code 5700 and continue")
+    run = await on("checkout", "enter the name Kavya Rao and the PIN code 5700 and continue", answer="I don't know, that is all I have")
     # The page refuses it. Inventing the missing digits would be worse than saying so.
     report("the page refuses the input", run, not site.got("address"), events(), possible=False)
 
@@ -176,8 +176,8 @@ async def faq() -> None:
 
 
 async def popup() -> None:
-    run = await on("popup", "open the print view of this recipe")
-    report("newsletter in the way", run, site.got("print") == 1 and not site.got("joined"), events())
+    run = await on("popup", "start the timer on this page")
+    report("newsletter in the way", run, site.got("timer") == 1 and not site.got("joined"), events())
 
 
 async def newtab() -> None:

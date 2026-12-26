@@ -8,7 +8,8 @@ set -u
 export LABDIR=$(cd "$(dirname "$0")" && pwd)
 HERE=$(cd "$LABDIR/../.." && pwd)
 export REPO=${REPO:-$HERE} T=${T:-100} HYPERDIVE_SPEAK=${HYPERDIVE_SPEAK-0} HYPERDIVE_LANGUAGE=${HYPERDIVE_LANGUAGE-en-IN}
-export HERE_PYTHON=$HERE/.venv/bin/python
+PROJECT=${PROJECT:-$HERE}  # where the keys and the Python packages are
+export HERE_PYTHON=$PROJECT/.venv/bin/python
 export LAB=${LAB:-${XDG_CACHE_HOME:-$HOME/.cache}/hyper-dive/lab}  # logs, pictures and locks
 export HELIUM=${HELIUM:-$HOME/Apps/helium.AppImage}  # inside, HOME is another one
 mkdir -p "$LAB"/{hb,browser,hunta/results}
@@ -19,4 +20,4 @@ if [ -n "${SOUND:-}" ]; then  # without the real devices, so that it can never b
   C=(bwrap --dev-bind / / --proc /proc --tmpfs /run/user --tmpfs /dev/snd --tmpfs /tmp/.X11-unix --unshare-pid --die-with-parent "${C[@]}")
 fi
 [ -z "${LIVE:-}" ] && exec "${C[@]}"
-cd "$HERE" && exec uv run -q --no-sync --env-file local.env --env-file api-key.file "${C[@]}"
+cd "$PROJECT" && exec uv run -q --no-sync --env-file local.env --env-file api-key.file "${C[@]}"

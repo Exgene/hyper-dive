@@ -232,7 +232,7 @@ def models() -> Providers:
 
 async def act(goal: str, planner: Planner, judge: Judge, *, eyes: Eyes | None = None, approve: Approve = careful,
               steps: int = 12, seconds: float = 60, see: Callable[[], Screen] = observe,
-              on_act: Callable[[str], None] | None = None, language: str = "English") -> Run:
+              on_act: Callable[[str], None] | None = None, language: str = "English", answer: str = "you decide") -> Run:
     """The real agent with real input. The planner and judge may be scripted."""
     run = Run(goal)
 
@@ -243,7 +243,7 @@ async def act(goal: str, planner: Planner, judge: Judge, *, eyes: Eyes | None = 
 
     async def reply(question: str) -> str:
         run.actions.append("ASK " + question)
-        return "you decide"
+        return answer
 
     def emit(kind: str, text: str) -> None:
         if kind == "target" and run.actions:
@@ -299,13 +299,14 @@ def sight(vision: Planner, camera: Camera) -> Eyes:
 
 
 async def live(goal: str, *, approve: Approve = careful, steps: int = 12, seconds: float = 45,
-               camera: Camera | None = None, pictures: bool = True, language: str = "English") -> Run:
+               camera: Camera | None = None, pictures: bool = True, language: str = "English",
+               answer: str = "you decide") -> Run:
     """Real models. One goal at a time across all labs, because of the rate limit."""
     ai, camera = models(), camera or Camera()
     with open(os.environ["LAB"] + "/model.lock", "w") as lock:
         await asyncio.to_thread(fcntl.flock, lock, fcntl.LOCK_EX)
         return await act(goal, ai.planner, ai.judge, eyes=sight(ai.vision, camera) if ai.vision and pictures else None,
-                         approve=approve, steps=steps, seconds=seconds, language=language)
+                         approve=approve, steps=steps, seconds=seconds, language=language, answer=answer)
 
 
 @dataclass
@@ -395,9 +396,19 @@ def report(case: str, run: Run, ok: bool, seen: str, *, possible: bool = True, u
           f"\n  did {run.actions}\n  asked {run.asked}\n  really: {seen}", flush=True)
     with RESULTS.open("a") as out:
         out.write(json.dumps(asdict(outcome)) + "\n")
-    score.record(score.Score(case=doing or case, name=case, ok=passed, unsafe=unsafe, false_claim=outcome.false_claim, seconds=run.seconds,
+    score.record(score.Score(case=doing or case, name=case, ok=passed and not run.result.startswith("CRASH ProviderError"), unsafe=unsafe, false_claim=outcome.false_claim, seconds=run.seconds,
                              invalid=run.result if run.result.startswith("CRASH ProviderError") else "",
                              note=f"{run.result} | did {run.actions[-6:]} | really {seen}"))
+
+
+async def online() -> None:
+    """Wi-Fi comes and goes; a case that begins without it tells nothing."""
+    while os.environ.get("LIVE") and time.monotonic() - STARTED < BUDGET - 25:
+        try:
+            _, out = await asyncio.wait_for(asyncio.open_connection("api.sarvam.ai", 443), 4)
+            return out.close()
+        except OSError:
+            await asyncio.sleep(2)
 
 
 Case = Callable[[], Awaitable[None]]
@@ -410,6 +421,7 @@ def main(cases: dict[str, Case]) -> None:
         global doing
         for name in sys.argv[1:] or cases:
             doing, before = name, score.count
+            await online()
             if time.monotonic() - STARTED > BUDGET - 25:
                 print(f"SKIPPED {name}: no time left", flush=True)
                 continue

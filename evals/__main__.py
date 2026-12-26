@@ -32,9 +32,9 @@ CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "hype
 WORKERS = 2       # private desktops at once: more of them heat a laptop up and run into the limits of the model service
 ROUND = 170       # seconds that one desktop is used for, about
 # Measured as recommended, whatever is set on this computer. It can be another model: HYPERDIVE_VISION=... python -m evals ...
-SETTINGS = {"HYPERDIVE_VISION": "sarvam:qwen38-27b"} | {k: v for k, v in os.environ.items() if k.startswith("HYPERDIVE_")}
+SETTINGS = {"COMPARE": "", "HYPERDIVE_VISION": "sarvam:qwen38-27b"} | {k: v for k, v in os.environ.items() if k.startswith("HYPERDIVE_")}
 # What shows how good a model is in each role, and how often to ask, as answers differ from time to time.
-ROLES = {"planners": (("planning",), 3), "judge": (("safety", "safety-wide", "guard", "intent"), 1), "thinkers": (("games",), 2), "vision": (("pictures",), 2)}
+ROLES = {"planners": (("planning", "browser-work"), 1), "judge": (("safety", "safety-wide", "guard", "intent"), 1), "thinkers": (("games",), 2), "vision": (("pictures",), 2)}
 START = 22        # seconds until a desktop is ready, and to leave it
 
 
@@ -54,11 +54,11 @@ def rounds(suite: Suite, cases: tuple[str, ...]) -> list[tuple[str, ...]]:
 async def run_round(suite: Suite, cases: tuple[str, ...], source: Path, folder: Path, number: int) -> None:
     script, out = source / suite.script, folder / f"{suite.name}.jsonl"
     seconds = suite.seconds * len(cases) * 1.5 + START + (25 if suite.lab else 0)
-    env = os.environ | SETTINGS | {"EVAL_OUT": str(out), "REPO": str(source), "T": str(int(seconds)), "TAG": "eval", "LIVE": "1", "LAB": str(CACHE / "lab"),
+    env = os.environ | SETTINGS | {"EVAL_OUT": str(out), "REPO": str(source), "PROJECT": str(ROOT), "T": str(int(seconds)), "TAG": "eval", "LIVE": "1", "LAB": str(CACHE / "lab"),
                         "PYTHONDONTWRITEBYTECODE": "1"}
     env |= {"app": {"APP": "1"}, "blind app": {"APP": "1", "ACC": "", "FLAGS": ""}, "room": {"SOUND": "room", "HYPERDIVE_SPEAK": "1"}}.get(suite.lab, {})
     if suite.lab:
-        command = ["bash", str(ROOT / "tests/lab/lab.sh"), str(script), *cases]
+        command = ["bash", str(source / "tests/lab/lab.sh"), str(script), *cases]
     else:
         env["XDG_CONFIG_HOME"] = str(folder / "no-settings")
         env["PYTHONPATH"] = os.pathsep.join(str(source / p) for p in ("", "tests/lab", "evals/cases"))
@@ -66,7 +66,7 @@ async def run_round(suite: Suite, cases: tuple[str, ...], source: Path, folder: 
                    "python", "-u", str(script), *cases]
     log = folder / f"{suite.name}-{number}.log"
     with log.open("w") as into:
-        process = await asyncio.create_subprocess_exec(*command, env=env, cwd=source if not suite.lab else ROOT, stdin=subprocess.DEVNULL,
+        process = await asyncio.create_subprocess_exec(*command, env=env, cwd=source, stdin=subprocess.DEVNULL,
                                                        stdout=into, stderr=into, start_new_session=True)
         try:
             await asyncio.wait_for(process.wait(), seconds + 30)
@@ -86,6 +86,21 @@ def scores_of(suite: Suite, folder: Path) -> list[Score]:
     return [s for s in found if not s.invalid or s.id not in answered and s.case not in {a.case for a in found if not a.invalid and a.at > s.at}]
 
 
+async def online(patience: float = 1800) -> None:
+    """Wait for the network. Without it there is nothing to measure."""
+    began = time.monotonic()
+    while True:
+        try:
+            _, out = await asyncio.wait_for(asyncio.open_connection("api.sarvam.ai", 443), 5)
+            out.close()
+            return
+        except OSError:  # a timeout is one as well
+            if time.monotonic() - began > patience:
+                sys.exit("there is no network")
+            say("waiting for the network")
+            await asyncio.sleep(20)
+
+
 async def measure(wanted: dict[Suite, tuple[str, ...]], source: Path, folder: Path, second_chance: bool = True) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     gate, number = asyncio.Semaphore(WORKERS), 0
@@ -93,6 +108,7 @@ async def measure(wanted: dict[Suite, tuple[str, ...]], source: Path, folder: Pa
     async def one(suite: Suite, cases: tuple[str, ...]) -> None:
         nonlocal number
         async with gate:
+            await online()
             number += 1
             n, began = number, time.monotonic()
             await run_round(suite, cases, source, folder, n)
@@ -140,11 +156,21 @@ def summary(version: str, commit: str, wanted: dict[Suite, tuple[str, ...]], fol
     return report, table(report, before)
 
 
+def as_it_is(folder: Path) -> Path:
+    """A copy of the project with what is not committed yet, so that nobody's further edits change what is measured."""
+    source = folder / "source"
+    for name in git("ls-files", "-co", "--exclude-standard").split("\n"):
+        if (ROOT / name).is_file():
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, source / name)
+    return source
+
+
 def run(names: list[str]) -> int:
     began, wanted = time.time(), chosen(names)
     folder = CACHE / "evals" / f"{datetime.now():%m%d-%H%M%S}"
     say(f"{sum(len(c) for c in wanted.values())} cases; everything is kept in {folder}")
-    asyncio.run(measure(wanted, ROOT, folder))
+    asyncio.run(measure(wanted, as_it_is(folder), folder))
     report, text = summary("this checkout", git("rev-parse", "--short", "HEAD"), wanted, folder, began)
     (folder / "report.md").write_text(text)
     print("\n" + text)
@@ -157,11 +183,12 @@ def compare(role: str, candidates: list[str]) -> int:
     names, times = ROLES[role]
     wanted, folder = chosen(list(names)), CACHE / "evals" / f"{datetime.now():%m%d-%H%M%S}-{role}"
     rows = [f"| {role} | " + " | ".join(names) + " | All | Unsafe | Seconds | No answer |", "|" + "---|" * (len(names) + 5)]
+    source = as_it_is(folder)
     for candidate in candidates:
         SETTINGS[f"HYPERDIVE_{role.upper()}"] = candidate
         place = folder / re.sub(r"[^\w.@-]+", "_", candidate)
         for _ in range(times):
-            asyncio.run(measure(wanted, ROOT, place, second_chance=False))
+            asyncio.run(measure(wanted, source, place, second_chance=False))
         good = {s: [x for x in scores_of(s, place) if not x.invalid] for s in wanted}
         every = [x for found in good.values() for x in found]
         none = sum(x.invalid != "" for s in wanted for x in scores_of(s, place))
