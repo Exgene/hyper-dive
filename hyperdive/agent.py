@@ -297,6 +297,12 @@ def _where(screen: Screen, tabs: Sequence[Tab]) -> str:
                             window.title if window else ""))
 
 
+def gist(fact: str) -> str:
+    """What to tell the user, who may only hear it: not every control that came or went."""
+    parts = fact.split("; ")
+    return next((p for p in parts if not p.startswith(("the keyboard is in", "new", "gone", "no longer", "now reads"))), parts[0])
+
+
 def _closes(label: str) -> bool:
     return label.startswith("close ") or label.casefold().startswith("click “close")
 
@@ -808,7 +814,7 @@ class Agent:
             return None
         renamed = target and last.target and target.node and target.node == last.target.node and target.name != last.target.name
         if not renamed:
-            return f"Done: {last.outcome.fact}" if found.met >= MET else None
+            return f"Done: {gist(last.outcome.fact)}" if found.met >= MET else None
         # A button that goes through several choices ("Repeat off", "Repeat all") may need another press.
         self.names.setdefault(target.node, []).append(last.target.name)
         if target.name in self.names[target.node]:
