@@ -242,6 +242,7 @@ class Core:
             await asyncio.wait({work, heard} if heard else {work}, return_when=asyncio.FIRST_COMPLETED)
             if not work.done() and heard and not heard.exception():
                 self._hush()
+                print("interrupted: someone spoke", flush=True)
                 return "", heard.result()
             return await work, None
         finally:

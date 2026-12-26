@@ -1045,6 +1045,7 @@ class Player:
             await asyncio.shield(running)
         except asyncio.CancelledError:
             stop.set()
+            running.add_done_callback(lambda t: t.cancelled() or t.exception())  # how it ended does not matter any more
             await asyncio.wait({running}, timeout=3)
             raise
         except Stopped:
