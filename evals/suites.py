@@ -33,7 +33,7 @@ SUITES = (
     Suite("planning", "the next step on fixed screens, in eight languages", "evals/cases/planning.py", _c("all"), 0.85, "", 60, parallel=False),
     Suite("speech", "talking over it, noise, music and echo", "evals/cases/speak_over.py",
           ("nobody speaks", "a long answer", "over a long answer", "a clap", "over our voice", "at the start", "stop", "while it works",
-           "music, nobody speaks", "music, over our work", "music, over our voice"), 0.8, "room", 25, parallel=False),
+           "music, nobody speaks", "music, over our work", "music, over our voice"), 0.9, "room", 25, parallel=False),
     Suite("languages", "the same wishes in eight languages and ways of writing", "evals/cases/languages.py",
           tuple(f"{la}_{w}" for la in _c("hindi kannada tamil telugu bengali marathi hinglish kanglish") for w in _c("pause volume play"))
           + _c("hindi_question kannada_question tamil_question"), 0.8, seconds=16),
