@@ -7,28 +7,25 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import time
+from collections.abc import Callable
+from typing import Any
 
 from general_apps import PAGES, PLAYING, state
 from general_kit import Site, chrome, clear, hypr, live, main, observe, report, shot, wake, window
 from lab import Player, player
 
 
-async def web() -> None:
-    for case, goal, begin, wanted in (
-            ("same-name", "play Blue Harbor by The Lanterns", "", lambda s: s["song"] == "Blue Harbor - The Lanterns" and s["on"]),
-            ("pause", "pause the music", PLAYING, lambda s: s["on"] is False),
-            ("volume", "set the loudness to about 30", PLAYING, lambda s: 20 <= s["volume"] <= 40),
-            ("search", "search for Paper Moon and play the live version", "", lambda s: s["song"].startswith("Paper Moon (Live)") and s["on"])):
-        site = Site({"tunes": PAGES["tunes"] + f"<script>{begin}</script>"})
-        chrome(site.root + "tunes", profile=case, readable=False)
-        window("Tunebox")
-        await asyncio.sleep(1.5)
-        listed = len(observe().elements)
-        run = await live(goal)
-        await asyncio.sleep(1)
-        now = state(site)
-        report(f"picture-web-{case}", run, bool(now) and bool(wanted(now)), f"{listed} controls listed; {now}")
-        clear()
+async def web(case: str, goal: str, begin: str, wanted: Callable[[dict[str, Any]], bool]) -> None:
+    site = Site({"tunes": PAGES["tunes"] + f"<script>{begin}</script>"})
+    chrome(site.root + "tunes", profile=case, readable=False)
+    window("Tunebox")
+    await asyncio.sleep(1.5)
+    listed = len(observe().elements)
+    run = await live(goal)
+    await asyncio.sleep(1)
+    now = state(site)
+    report(case, run, bool(now) and wanted(now), f"{listed} controls listed; {now}")
+    clear()
 
 
 def moving() -> tuple[Player, float]:
@@ -70,4 +67,12 @@ async def app() -> None:
 
 
 if __name__ == "__main__":
-    main({"web": web, "app": app})
+    main({
+        "same_name": lambda: web("same_name", "play Blue Harbor by The Lanterns", "", lambda s: s["song"] == "Blue Harbor - The Lanterns" and s["on"]),
+        "pause": lambda: web("pause", "pause the music", PLAYING, lambda s: s["on"] is False),
+        "volume": lambda: web("volume", "set the loudness to about 30", PLAYING, lambda s: 20 <= s["volume"] <= 40),
+        "search": lambda: web("search", "search for Paper Moon and play the live version", "", lambda s: s["song"].startswith("Paper Moon (Live)") and s["on"]),
+        "loop": lambda: web("loop", "turn on Loop", PLAYING, lambda s: s["loop"] is True),
+        "jump": lambda: web("jump", "jump ahead 15 seconds", PLAYING, lambda s: s["at"] >= 75),
+        "shelf": lambda: web("shelf", "go to my shelf and play Warm Static", "", lambda s: s["song"].startswith("Warm Static") and s["on"]),
+        "app": app})
