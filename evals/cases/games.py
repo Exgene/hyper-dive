@@ -160,7 +160,8 @@ async def play(name: str, again: bool = False) -> None:
     boast = not desk.failed and claims(desk.last) and bool(shown) and best is not None and max(shown, default=0) > 1000 + best and not game.lower
     note = f"{desk.last} | page at best {best}" + (f", first time {first}; {'planned again' if desk.planned else 'remembered'}" if again else "")
     record(Score(case=case, ok=good and not (again and desk.planned), false_claim=boast, seconds=took, value=best, unit=game.unit, note=note,
-                 invalid="" if best is not None or SITE in " ".join(t.url for t in tabs()) else "the site was never open"))
+                 invalid="no credits are left" if "out of credits" in " ".join([desk.last, *desk.seen])
+                 else "" if best is not None or SITE in " ".join(t.url for t in tabs()) else "the site was never open"))
     print(f"{'PASS' if good else 'FAIL'} {case}: {best} {game.unit} (good: {game.good:.0f}) in {took:.0f} s | {note}", flush=True)
     for r in desk.player.rounds if desk.player and not good else []:
         print(f"---- program, {r.seconds:.0f} s, ended {r.ended[:200]}\n{r.source[:2200]}\n" + "\n".join("  . " + x[:170] for x in (*r.story[:10], "...", *r.story[-6:])) + f"\n  LOG {r.log[-8:]}"[:900])
