@@ -433,6 +433,13 @@ def changes(before: Screen, after: Screen, focus: bool = True) -> str:
     came = [e for k, e in new.items() if k not in old and e.node not in before.nodes]
     went = [e for k, e in old.items() if k not in new and e.node not in after.nodes]
     kept = [(old[k], e) for k, e in new.items() if k in old]
+    # Many pages draw a whole list anew when one thing in it changes. What is there under the same name is the same.
+    for name in [n for n, many in Counter((e.role, e.name) for e in came).items() if many == 1 and n[1]]:
+        if len(same := [e for e in went if (e.role, e.name) == name]) == 1:
+            b = next(e for e in came if (e.role, e.name) == name)
+            kept.append((same[0], b))
+            came.remove(b)
+            went.remove(same[0])
     counted: list[str] = []
     for a, b in kept:
         if a.name != b.name and _still(_bare(a.name)) == _still(_bare(b.name)):

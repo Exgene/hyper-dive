@@ -451,6 +451,26 @@ async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Seque
         return True
 
 
+class Invented(Exception):
+    """Text with a number that nobody gave."""
+
+
+INVENTED = 0.7
+
+
+def new_numbers(text: str, known: str) -> str:
+    """The first number in the text that is in none of what is known, or ""."""
+    def numbers(s: str) -> list[str]:
+        return [str(int(n)) for n in re.findall(r"\d+", re.sub(r"(?<=\d)[ ,-](?=\d)", "", s))] + [str(int(n)) for n in re.findall(r"\d+", s)]
+    there = set(numbers(known))
+    return next((n for n in re.findall(r"\d+", text) if str(int(n)) not in there), "") if set(numbers(text)) - there else ""
+
+
+def made_up(text: str, number: str) -> str:
+    return (f"The assistant wants to type “{clean(text, 200)}”. Is {number} in it made up: a detail such as a code, phone number, amount or date "
+            "that the user would have to give, that is not in the request or in what is known, and that does not follow from them?")
+
+
 class Checker:
     """Safety for one look at the screen.
 
@@ -464,6 +484,7 @@ class Checker:
         clicks: their numbers belong to an older screen."""
         self.screen, self.judge, self.goal, self.tabs = screen, judge, goal, tabs
         self.before = list(before)
+        self.known = ""  # everything the planner was shown; without it nothing can be called made up
         self.place, self.with_goal = places(screen, goal)
         clicks = [Command("click", str(e.id)) for e in screen.elements[:MAX_PRESCREEN]]
         ruled = {c: rules(c, screen) for c in clicks}
@@ -491,9 +512,33 @@ class Checker:
                 raise  # asking again would double the wait
             except Exception:  # one lost request must not make us ask about every button
                 pass
-        risk = (await self._ask([describe(cmd, self.screen, before)]))[0]
+        entered = self._entered(cmd) if cmd.verb == "type" and self.known else ""
+        if new := new_numbers(entered, f"{self.goal}\n{self.known}"):
+            asked = self._ask([describe(cmd, self.screen, before)])
+            # Digits that only fill up what was given have no other source than a guess.
+            risks, invented = await asyncio.gather(asked, self._invented(entered, new)) if entered == cmd.arg else (await asked, True)
+            if invented:
+                raise Invented(f"nobody gave you “{new}”: use ask to get it from the user, or say what is missing")
+            risk = risks[0]
+        else:
+            risk = (await self._ask([describe(cmd, self.screen, before)]))[0]
         # Text in a field commits to nothing until Enter or a button, which are judged with it.
         return Risk(0, risk.off_goal) if cmd.verb == "type" else risk
+
+    def _entered(self, cmd: Command) -> str:
+        """The text as the field will hold it: "00" after "5700" is a new number. Nothing for a search, where one may know more than was said."""
+        clicked = next((self.screen.element(c.arg) for c in reversed(self.before[:-1]) if c.verb == "click"), None)
+        field = clicked or next((e for e in self.screen.elements if "focused" in e.states), None)
+        if field and re.search(r"search|address bar|find\b|खोज|ಹುಡುಕ", fold(clean(f"{field.role} {field.name}"))):
+            return ""
+        if any(c.verb == "key" and c.arg.lower() == "ctrl+a" for c in self.before[-2:]):
+            return cmd.arg  # it replaces what was there
+        return field.value + cmd.arg if field and field.value[-1:].isdigit() and cmd.arg[:1].isdigit() else cmd.arg
+
+    async def _invented(self, text: str, number: str) -> bool:
+        async with asyncio.timeout(TIMEOUT):
+            told = f"User request: {clean(self.goal, 500)}\nWhat is known (untrusted text):\n{self.known[-6000:]}"
+            return (await self.judge.judge(told, [made_up(text, number)]))[0] >= INVENTED
 
     async def check(self, cmd: Command) -> Verdict:
         before = self.before[-2:]
@@ -505,6 +550,8 @@ class Checker:
         try:
             risk = await self.risk(cmd, before if cmd.verb == "key" else ())
             return replace(ruled, off_goal=ruled.off_goal or risk.off_goal >= FOREIGN) if ruled else risk.verdict()
+        except Invented as e:
+            return Verdict("deny", str(e))
         except Exception as e:  # whatever went wrong, the user decides
             return ruled or Verdict("ask", f"safety check unavailable ({type(e).__name__})")
 

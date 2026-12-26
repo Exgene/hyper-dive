@@ -6,12 +6,13 @@ import time
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 
 from . import apps as programs, guard, hypr, picture, skills
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
-from .outcome import ABOUT_PLAYING, ASKS_TO_ACT, FROM_THE_START, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, facts_of, find_again, flipped, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
+from .outcome import ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
 from .screen import Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -183,6 +184,9 @@ class Draft:
             here = _where(screen, self.tabs)
             if before := [f"“{at}”: {said}" for at, said in self.elsewhere.items() if at != here][-self.REMEMBERED:]:
                 view += "\nSEEN EARLIER (untrusted), no need to go back for it\n" + "\n".join(before)
+            # Not what was typed before: a number is not known because it was tried once.
+            self.checker.known = "\n".join([*self.talk.about, *self.talk.earlier, f"NOW: {datetime.now():%A %-d %B %Y, %H:%M}", self.notes, self.skill,
+                                            *(h for h in history if not h.startswith("type ")), view])
             self._photograph(screen)
             image = self.image = await self._picture(screen)
             commands = SYSTEM + (PICTURE.format(scale=self._scale(screen)) if image else SEE if self.eyes else "")
@@ -190,7 +194,7 @@ class Draft:
                 ChatMessage("system", f"{commands}\nREPLY LANGUAGE: {self.talk.reply_language}\n\nAPP_IDs you can open:\n{apps()}"),
                 ChatMessage("user", ("ABOUT THE USER (from earlier; the GOAL counts more):\n" + "\n".join(self.talk.about)
                  + "\n\n" if self.talk.about else "") + ("EARLIER IN THIS CONVERSATION (already finished):\n" + "\n".join(self.talk.earlier)
-                 + "\n\n" if self.talk.earlier else "") + f"GOAL: {self.goal}\n\n"
+                 + "\n\n" if self.talk.earlier else "") + f"NOW: {datetime.now():%A %-d %B %Y, %H:%M}\nGOAL: {self.goal}\n\n"
                  + (f"HOW TO DO IT HERE, written by a person for this app or site; follow it where it fits the goal\n{self.skill}\n\n" if self.skill else "")
                  + (f"HOW IT WORKS (untrusted facts from the web and from earlier tries)\n{self.notes}\n\n" if self.notes else "") + "DONE SO FAR:\n"
                  + ("\n".join([*(clean(h, 160) for h in history[-20:-3]), *history[-3:]]) or "nothing") + f"\n\nSCREEN:\n{view}", image)]
@@ -345,6 +349,7 @@ class Agent:
 
     def _reset(self) -> None:
         self.began = self.acted = time.monotonic()
+        self.entered: tuple[str, Screen] | None = None  # text that has just arrived in a field, and the screen before that
         self.last: Done | None = None
         self.recent: list[Command] = []  # typed or pressed since the last change of window
         self.outcomes: list[Outcome] = []
@@ -607,6 +612,10 @@ class Agent:
             self.warned = True
             self._note(f"{label}: not pressed, that would undo what was just done")
             return "look"
+        if self.entered and target and target.role in CHOICES:
+            self.entered = self.checked = None  # the text was only the way to this choice
+        if cmd.verb != "key" and await self._must_choose():
+            return "look"
         if enough := await self._enough(target, goal):
             return enough
         here = self._place(self.now or screen, draft.tabs)
@@ -760,6 +769,18 @@ class Agent:
         """The very next action takes back the last one. Planners do that when they do not see that it worked."""
         return bool(target and target.node and cmd.verb in CLICKS and self.undo.get(target.node) == target.name)
 
+    async def _must_choose(self) -> bool:
+        """Suggestions often open half a second after the text is there. Ending or going on would leave the field without a choice."""
+        entered, self.entered = self.entered, None
+        if not entered:
+            return False
+        now = await asyncio.to_thread(self.senses.see)
+        if answered(*entered, now) or not (opened := suggested(*entered, now)):
+            return False
+        self.now, self.checked = now, None
+        self._note(f"then{opened.removeprefix(', and')}")
+        return True
+
     async def _enough(self, target: Element | None, goal: str) -> str | None:
         """Planners forget to say done and go on: one more song skipped, a button pressed back to what it
         was. So before acting again on what just worked, know whether that was already all of it."""
@@ -883,8 +904,16 @@ class Agent:
         kind = cmd.arg if cmd.verb == "key" else cmd.verb
         # Links take the keyboard first, and the new page comes a second or two later.
         seen = await self._watch(PATIENCE.get(kind, 0.4), stubborn=kind == "enter" or cmd.verb == "click" and target.role not in WRITABLE)
+        for again in (False, True) if cmd.verb == "type" and not by_keys else ():
+            if again and typed(cmd.arg, before, self.now) is False and self._in_front(screen):
+                # The field has the keyboard and is as it was, so the paste was lost. That happens to one in several.
+                await asyncio.to_thread(h.type, cmd.arg, guard.is_terminal(screen.active))
+            end = time.monotonic() + PATIENCE["type"]
+            while typed(cmd.arg, before, self.now) is False and (left := end - time.monotonic()) > 0:
+                await self._watch(left, stubborn=True)  # the first change is often only the keyboard arriving in the field
         if cmd.verb == "type" and (there := typed(cmd.arg, before, self.now)) is not None:
-            return self._record(label, *(("confirmed", "a field now holds it") if there
+            self.entered = (cmd.arg, before) if there else None
+            return self._record(label, *(("confirmed", "a field now holds it" + suggested(cmd.arg, before, self.now)) if there
                                          else ("unchanged", "the text did not arrive in the field with the keyboard")))
         if cmd.verb == "click" and target.role not in WRITABLE and only_focus(seen):
             seen = ""
@@ -1034,6 +1063,8 @@ class Agent:
     async def _finish(self, claim: str, goal: str, draft: Draft) -> str:
         """`done` is a claim. It reaches the user as a success only if the facts agree."""
         self._remember(draft.screen, draft.tabs)
+        if await self._must_choose():
+            return await self._not_finished("choices have opened under the field, and none is chosen yet", draft, look=True)
         if invented := await self._invented(claim, goal):
             self.said.clear()
             return await self._not_finished(f"“{invented}” is not shown anywhere, so it is not a result of what was done", draft, look=True)

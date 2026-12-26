@@ -19,6 +19,7 @@ Kind = Literal["confirmed", "changed", "unchanged", "unseen", "failed", "skipped
 OPENS = {"open", "web"}
 BUTTONS = {"button", "toggle button"}
 WRITABLE = guard.FIELDS | {"combo box"}
+CHOICES = frozenset({"list item", "option", "menu item"})
 
 
 @dataclass(frozen=True)
@@ -164,6 +165,13 @@ def typed(text: str, before: Screen, after: Screen) -> bool | None:
         return True
     focused = [e for e in fields if "focused" in e.states]
     return False if any(held.get((e.node, e.role, e.name), "") == e.value for e in focused) else None
+
+
+def suggested(text: str, before: Screen, after: Screen) -> str:
+    """Choices that opened under a field. Some fields take only one of these, whatever was typed."""
+    known, words = {(e.role, e.name) for e in before.elements}, [w for w in guard.fold(text).split() if len(w) > 2]
+    new = [guard.clean(e.name, 60) for e in after.elements if e.role in CHOICES and (e.role, e.name) not in known and any(w in guard.fold(e.name) for w in words)]
+    return f", and choices have opened: {', '.join(f'“{n}”' for n in new[:5])}. None is chosen yet" if new else ""
 
 
 def answered(text: str, before: Screen, after: Screen) -> bool:
