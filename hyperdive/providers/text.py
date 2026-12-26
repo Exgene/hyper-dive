@@ -17,6 +17,7 @@ MAX_CHARS = 500  # in one request to a voice
 def speakable(text: str) -> str:
     """Drop markup the voice would read out or act on. A line of a list ends like a sentence."""
     text = re.sub(r"(?<=[^\s.!?।:;,])[ \t]*\n\s*", ". ", text.strip())
+    text = re.sub(r"(?<=[^\W\d])-(?=\d)", " ", text)  # Chandrayaan-3: the voice stumbles over a hyphen before a number
     return " ".join(re.sub(r"<[^>]*>|\[[^\]]*\]|[*_`#]", " ", text).split())
 
 
