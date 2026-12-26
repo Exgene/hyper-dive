@@ -1,5 +1,5 @@
 """Memory games of our own, so the right answer is known: squares that light up together or one after another and often the
-same one twice, lives that appear and stay, squares that light up when clicked. T=50 bash tests/lab/lab.sh tests/live/player_flashes.py   (no models)"""
+same one twice, lives that appear and stay, squares that light up when clicked, a page that lights up as a whole after each level. T=50 bash tests/lab/lab.sh tests/live/player_flashes.py   (no models)"""
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +11,7 @@ from general_kit import hands
 from hyperdive.player import Player
 from player_adverts import Harmless, Silent, yes
 
-PAGE = """<title>Lights</title><body style="background:#2b87d1;margin:0;color:#fff"><h1>Level <b id=l>0</b></h1><h1 id=t style="position:absolute;left:500px;top:190px;font-size:64px;margin:0;white-space:nowrap">Lights that flash here</h1><p id=w></p><button onclick="go()">Start</button><div id=v></div>
+PAGE = """<title>Lights</title><body style="background:#2b87d1;margin:0;color:#fff"><h1>Level <b id=l>0</b></h1><h1 id=t style="position:absolute;left:500px;top:190px;font-size:64px;margin:0;white-space:nowrap">Lights that flash here</h1><p id=w></p><button onclick="go()">Start</button><div id=v></div><div id=o style="position:absolute;inset:0;background:#35a1ea;opacity:0;pointer-events:none"></div>
 <div id=g style="display:grid;grid-template-columns:repeat(4,100px);gap:10px;margin:40px 500px"></div><script>
 const order = location.hash == '#order', all = [...Array(16)].map((_, i) => { const d = document.createElement('div');
  d.style = 'height:100px;border-radius:8px;background:#2573c1;transition:background .15s'; d.onclick = () => hit(i); g.append(d); return d });
@@ -25,7 +25,7 @@ function next() { level++; l.textContent = level; got = []; open = false; all.fo
  later(() => open = true, order ? 700 + want.length * 500 : 1900) }
 function hit(i) { if (!open) { w.textContent = 'TOO EARLY'; return } got.push(i); on(i); if (order) later(() => off(i), 200);
  if (order ? want[got.length - 1] != i : !want.includes(i)) { w.textContent = 'WRONG at level ' + level; open = false; return }
- if (got.length == want.length) { open = false; later(next, 500) } }
+ if (got.length == want.length) { open = false; o.animate([{opacity: 0}, {opacity: 1}, {opacity: 0}], 350); later(next, 500) } }
 </script>"""
 
 PROGRAM = """click(find("Start", "button"))

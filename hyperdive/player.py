@@ -30,6 +30,7 @@ RING = 12        # times: a piece that much larger than another is its backgroun
 STILL = 16        # real pixels between two that are compared to see whether the page moves
 LOOK = 0.05       # seconds a new colour must hold before it is told in the timeline
 GLANCE = 0.012    # seconds between two looks for that: one square can light up twice with a very short gap
+FAINT = 15        # a change of colour that is told only as a part of a stronger one beside it
 LATE = 0.2        # seconds to wait for the rest of a fade
 PLACE = 24        # pixels: what changes and is smaller is a letter or an edge
 OWN = 0.7         # seconds after a click in which what lights up there is its own effect
@@ -121,6 +122,7 @@ class Change(Item):
     colour: list[int]
     at: float
     before: list[int] = field(default_factory=list)  # the colour it had
+    began: float = 0.0  # when it left that colour: other movement on the page can delay `at`
 
     @property
     def color(self) -> list[int]:
@@ -256,6 +258,7 @@ def flashed(events: list[Change], clicks: list[tuple[float, int, int]], largest:
     done: list[Change] = []
     lit: list[tuple[Change, bool]] = []  # and whether a click did it
     gone: list[Change] = []
+    whole_page = {e.at for e in events if e.width * e.height > largest}  # what came and went with these was only covered by them
 
     def same(a: Change, b: Change) -> bool:
         sizes = sorted((a.width * a.height, b.width * b.height))  # a letter that vanished there before is another thing
@@ -272,7 +275,7 @@ def flashed(events: list[Change], clicks: list[tuple[float, int, int]], largest:
         if back:
             lit = [o for o in lit if o not in here]
             gone.append(e)
-            shown = [o for o, mine in back if not mine]
+            shown = [o for o, mine in back if not mine and not {o.at, e.at} <= whole_page]
             if shown and len(shown) == len(back):
                 whole = max((*shown, e), key=lambda o: o.width * o.height)
                 done.append(replace(shown[0], x=whole.x, y=whole.y, width=whole.width, height=whole.height, at=min(o.at for o in shown)))
@@ -280,7 +283,7 @@ def flashed(events: list[Change], clicks: list[tuple[float, int, int]], largest:
             continue  # the rest of what just went back
         else:
             reach = max(e.width, e.height) / 2 + 4
-            mine = any(0 <= e.at - at < OWN and abs(x - e.x) <= reach and abs(y - e.y) <= reach for at, x, y in clicks)
+            mine = any(0 <= (e.began or e.at) - at < OWN and abs(x - e.x) <= reach and abs(y - e.y) <= reach for at, x, y in clicks)
             lit = [o for o in lit if o not in here or e.at - o[0].at < PIECES]  # it must have gone back unseen
             lit.append((e, mine))
     now = events[-1].at if events else 0
@@ -311,6 +314,7 @@ class Onlooker:
         self.page, self.done = page, threading.Event()
         self.pulses: Counter[tuple[int, int]] = Counter()  # how often a place changed while nothing was done
         self.clicks = 0
+        self.began: dict[tuple[int, int], float] = {}  # when each place that is not told yet left its colour
         self.thread = threading.Thread(target=self._watch, daemon=True)
 
     def __enter__(self) -> Self:
@@ -330,6 +334,7 @@ class Onlooker:
         was: list[tuple[bytes, bytes, bytes]] = []  # what each place had before it took the colour that was told
         now: list[tuple[bytes, bytes, bytes]] = []
         looks: deque[tuple[float, list[tuple[bytes, bytes, bytes]]]] = deque()
+        calm = 0.0  # when the page last moved
         since, seen = 0.0, 0.0  # when the changes that are not told yet began, and which picture it is
         try:
             while not self.done.wait(GLANCE):
@@ -347,7 +352,14 @@ class Onlooker:
                 if looks[0][0] > at - LOOK:
                     continue
                 before = looks[0][1]
+                # Small differences that stay are not worth telling, but later changes are measured from there. In
+                # the middle of a fade they are a part of it, even if the picture stands still for a moment.
+                calm = at if now != before else calm
+                if at - calm > LATE and now != told and (faint := {
+                        (x, y) for y, (new, old) in enumerate(zip(now, told)) if new != old for x in range(len(new[0])) if 0 < self._apart(new, old, x) <= 60}):
+                    was, told = self._mixed(faint, now, was), self._mixed(faint, now, told)
                 other = [(y, x) for y, (new, old) in enumerate(zip(now, told)) if new != old for x in range(len(new[0])) if self._apart(new, old, x) > 60]
+                self.began = {(x, y): self.began.get((x, y), at) for y, x in other}
                 # If all of it is back at the colour it had, no fade is under way, and it may leave it again at once.
                 back = all(self._apart(now[y], was[y], x) <= 12 for y, x in other)
                 cells = {(x, y) for y, x in other if back or self._apart(now[y], before[y], x) <= 12}
@@ -356,7 +368,7 @@ class Onlooker:
                 if not cells or moving and not back and at - since < LATE:  # a fade is not over everywhere at the same moment
                     continue
                 since = 0.0
-                self._tell(cells, now, told, real, area)
+                cells = self._tell(cells, now, told, real, area)
                 was, told = self._mixed(cells, told, was), self._mixed(cells, now, told)
         except (RuntimeError, OSError, IndexError, ValueError):
             return  # the timeline is a help, not a need
@@ -370,8 +382,10 @@ class Onlooker:
     def _apart(a: tuple[bytes, bytes, bytes], b: tuple[bytes, bytes, bytes], x: int) -> int:
         return sum(abs(p[x] - q[x]) for p, q in zip(a, b))
 
-    def _tell(self, cells: set[tuple[int, int]], now: list[tuple[bytes, bytes, bytes]], told: list[tuple[bytes, bytes, bytes]], real: float, area: Box) -> None:
+    def _tell(self, cells: set[tuple[int, int]], now: list[tuple[bytes, bytes, bytes]], told: list[tuple[bytes, bytes, bytes]], real: float, area: Box) -> set[tuple[int, int]]:
+        """Returns all that belongs to what changed: a page that lights up as a whole does so more in some places than in others."""
         found: list[Change] = []
+        covered: set[tuple[int, int]] = set()
         at = time.monotonic()
         if self.clicks != self.page.clicks:
             self.clicks = self.page.clicks
@@ -379,13 +393,17 @@ class Onlooker:
         left = set(cells)
         while left:
             group, edge = set(), [left.pop()]
+            covered.add(edge[0])
             first = tuple(now[edge[0][1]][c][edge[0][0]] for c in range(3))
             while edge:
                 x, y = edge.pop()
                 group.add((x, y))
                 for near in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
-                    if near in left and sum(abs(now[near[1]][c][near[0]] - first[c]) for c in range(3)) <= 60:
-                        left.remove(near)
+                    if near in covered or not (0 <= near[1] < len(now) and 0 <= near[0] < len(now[0][0])):
+                        continue
+                    if (near in left or self._apart(now[near[1]], told[near[1]], near[0]) > FAINT) and sum(abs(now[near[1]][c][near[0]] - first[c]) for c in range(3)) <= 60:
+                        left.discard(near)
+                        covered.add(near)
                         edge.append(near)
             xs, ys = [x for x, _ in group], [y for _, y in group]
             width, height = (round((max(v) - min(v) + 1) * FINE / real) for v in (xs, ys))
@@ -393,7 +411,8 @@ class Onlooker:
                       round(self.page.window.y + (area.y + (min(ys) + max(ys) + 1) * FINE / 2) / real))
             if min(width, height) >= PLACE and not self.page._foreign(*middle):
                 x, y = next(iter(group))
-                found.append(Change(*middle, width, height, list(first), at, [told[y][c][x] for c in range(3)]))
+                found.append(Change(*middle, width, height, list(first), at, [told[y][c][x] for c in range(3)],
+                                    min((self.began[c] for c in group if c in self.began), default=at)))
         found.sort(key=lambda c: (round(c.y / 20), c.x))
         self.page.changed.extend(found)
         self.pulses.update((c.x, c.y) for c in found)
@@ -401,6 +420,7 @@ class Onlooker:
         if news:
             more = f" and {len(news) - 12} more" if len(news) > 12 else ""
             self.page._tell("SEEN " + "; ".join(f"{c.width}x{c.height} at {c.x},{c.y} is now {c.colour}" for c in news[:12]) + more)
+        return covered
 
 
 def told(story: list[str]) -> str:
