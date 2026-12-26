@@ -11,13 +11,13 @@ from general_kit import hands
 from hyperdive.player import Player
 from player_adverts import Harmless, Silent, yes
 
-PAGE = """<title>Lights</title><body style="background:#2b87d1;margin:0;color:#fff"><h1>Level <b id=l>0</b></h1><p id=w></p><button onclick="go()">Start</button><div id=v></div>
+PAGE = """<title>Lights</title><body style="background:#2b87d1;margin:0;color:#fff"><h1>Level <b id=l>0</b></h1><h1 id=t style="position:absolute;left:500px;top:190px;font-size:64px;margin:0;white-space:nowrap">Lights that flash here</h1><p id=w></p><button onclick="go()">Start</button><div id=v></div>
 <div id=g style="display:grid;grid-template-columns:repeat(4,100px);gap:10px;margin:40px 500px"></div><script>
 const order = location.hash == '#order', all = [...Array(16)].map((_, i) => { const d = document.createElement('div');
  d.style = 'height:100px;border-radius:8px;background:#2573c1;transition:background .15s'; d.onclick = () => hit(i); g.append(d); return d });
 let level = 0, want = [], got = [], open = false; const on = i => all[i].style.background = '#fff', off = i => all[i].style.background = '#2573c1';
 const later = (f, t) => setTimeout(f, t);
-function go() { v.innerHTML = '<i style="display:inline-block;width:30px;height:30px;margin:5px;background:#fff"></i>'.repeat(3); next() }
+function go() { t.remove(); v.innerHTML = '<i style="display:inline-block;width:30px;height:30px;margin:5px;background:#fff"></i>'.repeat(3); next() }
 function next() { level++; l.textContent = level; got = []; open = false; all.forEach((_, i) => off(i));
  if (order) want.push(Math.floor(Math.random() * 16)); else { want = []; while (want.length < level + 2) { const i = Math.floor(Math.random() * 16); want.includes(i) || want.push(i) } }
  if (order) want.forEach((i, n) => { later(() => on(i), 700 + n * 500); later(() => off(i), 1050 + n * 500) });
