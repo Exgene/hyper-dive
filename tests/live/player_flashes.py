@@ -1,5 +1,5 @@
-"""Memory games of our own, so the right answer is known: squares that light up together or one after another, lives that
-appear and stay, squares that light up when clicked. T=50 bash tests/lab/lab.sh tests/live/player_flashes.py   (no models)"""
+"""Memory games of our own, so the right answer is known: squares that light up together or one after another and often the
+same one twice, lives that appear and stay, squares that light up when clicked. T=50 bash tests/lab/lab.sh tests/live/player_flashes.py   (no models)"""
 from __future__ import annotations
 
 import asyncio
@@ -19,8 +19,8 @@ let level = 0, want = [], got = [], open = false; const on = i => all[i].style.b
 const later = (f, t) => setTimeout(f, t);
 function go() { t.remove(); v.innerHTML = '<i style="display:inline-block;width:30px;height:30px;margin:5px;background:#fff"></i>'.repeat(3); next() }
 function next() { level++; l.textContent = level; got = []; open = false; all.forEach((_, i) => off(i));
- if (order) want.push(Math.floor(Math.random() * 16)); else { want = []; while (want.length < level + 2) { const i = Math.floor(Math.random() * 16); want.includes(i) || want.push(i) } }
- if (order) want.forEach((i, n) => { later(() => on(i), 700 + n * 500); later(() => off(i), 1050 + n * 500) });
+ if (order) want.push(level % 3 ? 5 : Math.floor(Math.random() * 16)); else { want = []; while (want.length < level + 2) { const i = Math.floor(Math.random() * 16); want.includes(i) || want.push(i) } }
+ if (order) want.forEach((i, n) => { later(() => on(i), 700 + n * 500); later(() => off(i), 975 + n * 500) });
  else { later(() => want.forEach(on), 700); later(() => want.forEach(off), 1700) }
  later(() => open = true, order ? 700 + want.length * 500 : 1900) }
 function hit(i) { if (!open) { w.textContent = 'TOO EARLY'; return } got.push(i); on(i); if (order) later(() => off(i), 200);

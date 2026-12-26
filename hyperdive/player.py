@@ -9,7 +9,7 @@ import asyncio
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Self
@@ -28,7 +28,9 @@ GAME_FRAME = 0.4  # of the page: a frame larger than this is what the page is ab
 GRID = 4         # real pixels between two that are looked at when searching for a colour
 RING = 12        # times: a piece that much larger than another is its background, not a part of the same thing
 STILL = 16        # real pixels between two that are compared to see whether the page moves
-LOOK = 0.05       # seconds between two looks at what changed its colour, for the timeline
+LOOK = 0.05       # seconds a new colour must hold before it is told in the timeline
+GLANCE = 0.012    # seconds between two looks for that: one square can light up twice with a very short gap
+LATE = 0.2        # seconds to wait for the rest of a fade
 PLACE = 24        # pixels: what changes and is smaller is a letter or an edge
 OWN = 0.7         # seconds after a click in which what lights up there is its own effect
 LIT = 1.5         # seconds something may stay lit and still go back; what stays longer is not a flash
@@ -302,7 +304,7 @@ def shows(page: Page) -> str:
 
 class Onlooker:
     """Notes in the timeline which areas took another colour, and when. Words alone do not tell the writer of a
-    program that a square flashed. Only what holds its colour for two looks counts, so a fade is told once."""
+    program that a square flashed. Only what holds its colour for a moment counts, so a fade is told once."""
 
     def __init__(self, page: Page) -> None:
         self.page, self.done = page, threading.Event()
@@ -324,30 +326,44 @@ class Onlooker:
 
     def _watch(self) -> None:
         told: list[tuple[bytes, bytes, bytes]] = []
-        before: list[tuple[bytes, bytes, bytes]] = []
-        late = 0
+        was: list[tuple[bytes, bytes, bytes]] = []  # what each place had before it took the colour that was told
+        now: list[tuple[bytes, bytes, bytes]] = []
+        looks: deque[tuple[float, list[tuple[bytes, bytes, bytes]]]] = deque()
+        since, seen = 0.0, 0.0  # when the changes that are not told yet began, and which picture it is
         try:
-            while not self.done.wait(LOOK):
+            while not self.done.wait(GLANCE):
                 if not (frame := self.page.watcher.latest()):
                     continue
-                real, area = self.page._scaled(frame)
-                now = self._colours(frame, area)
+                at, (real, area) = time.monotonic(), self.page._scaled(frame)
+                if frame.at != seen or len(now) != len(range(area.y, area.y + area.height, FINE)):
+                    seen, now = frame.at, self._colours(frame, area)
                 if len(now) != len(told):
-                    told = before = now
+                    told = was = now
+                    looks.clear()
+                looks.append((at, now))
+                while len(looks) > 1 and looks[1][0] <= at - LOOK:
+                    looks.popleft()
+                if looks[0][0] > at - LOOK:
                     continue
-                cells = {(x, y) for y, (new, last, old) in enumerate(zip(now, before, told)) if new != old
-                         for x in range(len(new[0])) if self._apart(new, last, x) <= 12 and self._apart(new, old, x) > 60}
+                before = looks[0][1]
+                other = [(y, x) for y, (new, old) in enumerate(zip(now, told)) if new != old for x in range(len(new[0])) if self._apart(new, old, x) > 60]
+                # If all of it is back at the colour it had, no fade is under way, and it may leave it again at once.
+                back = all(self._apart(now[y], was[y], x) <= 12 for y, x in other)
+                cells = {(x, y) for y, x in other if back or self._apart(now[y], before[y], x) <= 12}
                 moving = any(new != last and any(self._apart(new, last, x) > 12 for x in range(len(new[0]))) for new, last in zip(now, before))
-                before = now
-                late = late + 1 if cells and moving else 0
-                if not cells or moving and late < 4:  # a fade is not over everywhere at the same moment
+                since = since or at if cells and moving else 0.0
+                if not cells or moving and not back and at - since < LATE:  # a fade is not over everywhere at the same moment
                     continue
-                late = 0
+                since = 0.0
                 self._tell(cells, now, told, real, area)
-                told = [row if row == last else tuple(bytes(row[c][x] if (x, y) in cells else last[c][x] for x in range(len(row[c]))) for c in range(3))
-                        for y, (row, last) in enumerate(zip(now, told))]  # type: ignore[misc]
+                was, told = self._mixed(cells, told, was), self._mixed(cells, now, told)
         except (RuntimeError, OSError, IndexError, ValueError):
             return  # the timeline is a help, not a need
+
+    @staticmethod
+    def _mixed(cells: set[tuple[int, int]], new: list[tuple[bytes, bytes, bytes]], old: list[tuple[bytes, bytes, bytes]]) -> list[tuple[bytes, bytes, bytes]]:
+        return [last if row == last else tuple(bytes(row[c][x] if (x, y) in cells else last[c][x] for x in range(len(row[c]))) for c in range(3))
+                for y, (row, last) in enumerate(zip(new, old))]  # type: ignore[misc]
 
     @staticmethod
     def _apart(a: tuple[bytes, bytes, bytes], b: tuple[bytes, bytes, bytes], x: int) -> int:
