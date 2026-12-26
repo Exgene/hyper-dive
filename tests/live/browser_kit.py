@@ -66,6 +66,17 @@ def install() -> None:
             (entries / f"{other}.desktop").write_text("[Desktop Entry]\nType=Application\nName=x\nExec=true\nHidden=true\n")
 
 
+def portal() -> None:
+    """File dialogs then come from the desktop portal, a process of its own, as on most desktops. Otherwise the browser makes them."""
+    settings = Path(os.environ["XDG_CONFIG_HOME"]) / "xdg-desktop-portal"
+    settings.mkdir(parents=True, exist_ok=True)
+    (settings / "portals.conf").write_text("[preferred]\ndefault=gtk\n")
+    for part in ("xdg-desktop-portal-gtk", "xdg-desktop-portal"):
+        STARTS.append(subprocess.Popen([f"/usr/libexec/{part}"], env=without_keys(os.environ) | {"XDG_CURRENT_DESKTOP": "Hyprland"},
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
+        time.sleep(1.2)
+
+
 def browse(*urls: str, new_window: bool = False) -> None:
     log = open(ISO / "browser.log", "a")
     STARTS.append(subprocess.Popen([*ARGS, "--force-renderer-accessibility", *(["--new-window"] if new_window else []), *urls],

@@ -8,8 +8,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from dataclasses import dataclass, replace
 from statistics import median
 from datetime import datetime
+from pathlib import Path
 
-from . import apps as programs, guard, hypr, picture, shortcuts, skills, web
+from . import apps as programs, files, guard, hypr, picture, shortcuts, skills, web
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
@@ -34,6 +35,8 @@ tab tN | close tN               go to an open browser tab from TABS, or close it
 media ACTION                    control the music or video that is on, without its window: play, pause, stop, next, \
 previous, seek +10, seek -10, seek 1:30, restart, volume 40, volume +10, mute, unmute, shuffle on|off, repeat off|one|all
 set N VALUE                     set a slider from ELEMENTS
+file open NAME or PATH          in a file dialog: choose this file of the user. No need to look for it in the lists
+file save NAME                  in a file dialog: save under this name, with its ending, or a whole path
 run COMMAND                     run a shell command in a new terminal window. You cannot read its output
 type TEXT                       type into the focused field, in the language the user wants
 key COMBO                       e.g. key ctrl+l, key enter
@@ -72,7 +75,7 @@ SEE = "\nsee                             use this if what you need is not in ELE
 KEYS_KNOWN = 1.5  # seconds to find out the user's own keys: with the usual ones instead, something else would happen
 
 # Doing one of these twice can send, buy or open twice. Scrolling and keys may need repeating.
-ONCE = CLICKS | {"drag", "type", "open", "web", "run", "close", "float", "fullscreen", "move"}
+ONCE = CLICKS | {"drag", "file", "type", "open", "web", "run", "close", "float", "fullscreen", "move"}
 
 # Several of these in turns can lead back to where they began.
 ROUND_TRIP = CLICKS | {"web", "tab", "open"}
@@ -81,7 +84,9 @@ ROUND_TRIP = CLICKS | {"web", "tab", "open"}
 SWITCHES = {"focus", "tab", "open", "workspace"}
 
 # These go to whatever window is in front, so it must still be the expected one.
-TO_FRONT = CLICKS | {"type", "key", "scroll", "hover", "drag"}
+TO_FRONT = CLICKS | {"type", "file", "key", "scroll", "hover", "drag"}
+
+ANSWERED = " / user answered: "
 
 NOTCH = 80  # pixels a page moves for one notch of the wheel
 
@@ -164,6 +169,7 @@ class Draft:
         self.photo: asyncio.Task[bytes | None] | None = None
         self.talk = talk
         self.recent = tuple(recent)
+        self.history = tuple(history)
         self.goal, self.created = goal, time.monotonic()
         self.screen: Screen | None = None
         self.checker: guard.Checker | None = None
@@ -194,6 +200,7 @@ class Draft:
                 self.skill = "\n\n".join(filter(None, (self.skill, await _soon(lambda: shortcuts.told(screen.active), "", KEYS_KNOWN))))
             self.site = next((s.sites[0] for s in found if s.learned and s.here and s.sites), "")
             self.checker = guard.Checker(screen, self.goal, judge, self.recent, self.tabs)
+            self.checker.said = self._answers()
             view = "(a private app is in front; its contents are hidden)" if screen.blocked \
                 else screen.text()
             view += f"\nPLAYER\n{player}" if player else ""
@@ -219,8 +226,8 @@ class Draft:
                  + ("\n".join([*(clean(h, 160) for h in history[-20:-3]), *history[-3:]]) or "nothing") + f"\n\nSCREEN:\n{view}", image)]
             parser = LineParser()
             async for delta in (self.eyes.planner if image else planner).stream(messages):
-                self._add(parser.feed(delta))
-            self._add(parser.close())
+                await self._add(parser.feed(delta))
+            await self._add(parser.close())
             self.items.put_nowait(None)
         except Exception as e:  # handed to whoever reads the draft
             self.items.put_nowait(e)
@@ -275,8 +282,24 @@ class Draft:
             place = found
         return picture.to_desktop(window, *place)
 
-    def _add(self, commands: list[Command]) -> None:
+    def _answers(self) -> str:
+        return "\n".join(h.rpartition(ANSWERED)[2] for h in self.history if h.startswith("asked: "))
+
+    def _file(self, command: Command) -> Command:
+        """The whole path of the file that is meant, so that every check is about that one."""
+        how, _, name = command.arg.partition(" ")
+        listed = next((i for i, h in enumerate(self.history) if files.ASKED in h), len(self.history))
+        told = any(h.startswith("asked: ") for h in self.history[listed:])
+        try:
+            path = files.to_open(name, f"{self.goal}\n{self._answers()}", told) if how == "open" else files.to_save(name)
+        except files.Unclear as e:
+            raise CommandError(str(e)) from None
+        return Command("file", f"{how} {path}")
+
+    async def _add(self, commands: list[Command]) -> None:
         for command in commands:
+            if command.verb == "file":
+                command = await asyncio.to_thread(self._file, command)
             if command.verb == "tab" and command.tab is None:
                 command = self._beside(command.arg)
             if command.verb == "tap":
@@ -314,6 +337,9 @@ def _label(cmd: Command, screen: Screen, target: Element | None, tabs: Sequence[
     """What the user reads while it happens, and before approving it."""
     if cmd.tab is not None and cmd.tab < len(tabs):
         return " ".join(filter(None, [cmd.verb if not cmd.step else "", cmd.step, "tab"])) + f" “{clean(tabs[cmd.tab].title, 60)}”"
+    if cmd.verb == "file":
+        how, _, path = cmd.arg.partition(" ")
+        return f"{'choose the file' if how == 'open' else 'save as'} “{clean(files.short(Path(path)), 200)}”"
     if target:
         onto = f" onto “{clean(guard.drop_target(cmd, screen), 60)}”" if cmd.verb == "drag" else ""
         return f"{cmd.verb} “{target.name or target.role}”{_whose(target, screen)}{onto}"
@@ -375,6 +401,8 @@ class Agent:
     NO_USE = 2       # after this many of them, what was learned about the site is left out: it may have changed
     WATCH = 2.0      # seconds a look waits for something to change
     CONTENT = 1.5    # seconds a tab may take to show what is in it, once it is marked as selected
+    DIALOG = 1.5     # seconds a file dialog may take to close
+    WRITTEN = 8.0    # seconds until a saved file is there
     PASTE = 2.0      # seconds an app may take to fetch pasted text
     ANSWER = 3.0     # seconds a search may take
     OPENS = 1.0      # seconds after which a list of suggestions is there, if there is one
@@ -677,7 +705,7 @@ class Agent:
             self._note(str(cmd))
             return "next"
         if cmd.verb == "ask":
-            self._note(f"asked: {cmd.arg} / user answered: {await self.reply(cmd.arg)}")
+            self._note(f"asked: {cmd.arg} {ANSWERED}{await self.reply(cmd.arg)}")
             self.idle = 0
             return "look"
 
@@ -716,6 +744,9 @@ class Agent:
                 return f"stopped: I was only switching back and forth. {self._account()}"
             self._note(f"{label}: not done, that would only go back to what was shown before. "
                        "What you went to is in front: go on there, or use done")
+            return "look"
+        if cmd.verb == "file" and not files.can_ask(screen):
+            self._note(f"{label}: not yet, there was no file dialog when this was planned. What opens it comes first, then look")
             return "look"
         if target and "disabled" in target.states and await self._disabled(target, screen):  # nobody needs to approve that
             self._record(label, "skipped", self.DISABLED, barred=True)
@@ -1056,6 +1087,8 @@ class Agent:
                     raise RuntimeError("nobody gave you this password: use ask to get it from the user, or say that you need it")
                 await asyncio.to_thread(h.type, cmd.arg, guard.is_terminal(screen.active))
                 await self._arrive(cmd.arg, before)
+            case "file":
+                return await self._give_file(cmd.arg, label, screen)
             case "open":
                 name = cmd.arg.removesuffix(" new")
                 # Twice in one plan is on purpose: "a terminal here and one there".
@@ -1271,6 +1304,58 @@ class Agent:
         end = time.monotonic() + self.PASTE
         while time.monotonic() < end and typed(text, before, await asyncio.to_thread(self.senses.see)) is False:
             await asyncio.sleep(0.03)
+
+    async def _give_file(self, arg: str, label: str, screen: Screen) -> Outcome:
+        """Write the whole path into the dialog and confirm it. Then the dialog has to go, and a file that is saved has to be there."""
+        h, dialog = self.hands, screen.active
+        how, _, name = arg.partition(" ")
+        path = Path(name)
+        if how == "save" and not path.suffix and (there := files.field(self.now or screen)):
+            path = path.with_name(path.name + Path(there.value).suffix)
+            if path.exists():
+                return self._record(label, "skipped", f"not saved: {files.short(path)} is there already. Use its whole name if it is to be replaced")
+        elif how == "save" and not path.suffix and not screen.elements:
+            raise ValueError("nothing here tells what kind of file it will be: give the name with its ending, such as .pdf")
+        old = files.Stamp.of(path)
+        if not files.field(self.now or screen):
+            await asyncio.to_thread(h.to_file_name)
+        await asyncio.to_thread(h.key, "ctrl+a")
+        await asyncio.to_thread(h.type, str(path))
+        end = time.monotonic() + self.PASTE
+        while True:
+            self.now = await asyncio.to_thread(self.senses.see)
+            if not self._in_front(screen):
+                raise RuntimeError("a different window came to the front")
+            held = files.field(self.now)
+            if held and files.holds(held, path) or not self.now.elements:
+                break
+            if time.monotonic() > end:
+                return self._record(label, "unchanged", "this window did not take the path, so nothing was confirmed")
+            await asyncio.sleep(0.05)
+        for key in ("enter", files.accept_key(how)):
+            await asyncio.to_thread(h.key, key)
+            end = time.monotonic() + self.DIALOG
+            while (open_ := any(w.address == dialog.address for w in self.now.windows)) and self._in_front(screen) and time.monotonic() < end:
+                await asyncio.sleep(0.05)
+                self.now = await asyncio.to_thread(self.senses.see)
+            if open_ and not self._in_front(screen):  # it is just closing, or something else has opened over it
+                await self._watch(0.5, stubborn=True)
+                open_ = any(w.address == dialog.address for w in self.now.windows)
+                break
+            if not open_:
+                break
+        if open_:  # it may ask something first, such as whether to replace a file
+            asks = self.senses.changes(screen, self.now)
+            return self._record(label, "unchanged" if self._in_front(screen) else "changed", f"the dialog is still open: {asks or 'it did not take this'}")
+        end = time.monotonic() + self.WRITTEN
+        while how == "save" and (files.Stamp.of(path) in (old, files.Stamp()) or files.Stamp.of(path).size == 0) and time.monotonic() < end:
+            await asyncio.sleep(0.05)
+        await self._watch(PATIENCE["click"] if how == "open" else 0.4)
+        if how == "open":
+            return self._record(label, "confirmed", f"it was chosen and the dialog has closed. {self.senses.changes(screen, self.now)}")
+        if files.Stamp.of(path) in (old, files.Stamp()):
+            return self._record(label, "unseen", "the dialog has closed, but the file is not there yet")
+        return self._record(label, "confirmed", f"it is saved: the file {files.short(path)} is there now")
 
     async def _slide(self, label: str, screen: Screen, slider: Element, value: float) -> Outcome:
         h = self.hands

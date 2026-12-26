@@ -16,6 +16,7 @@ ARITY = {
     "workspace": 1, "move": 1, "place": 1, "float": 1, "fullscreen": 1, "close": 1,  # windows
     "tap": 1, "see": 0, "media": 1,
     "web": 1, "tab": 1, "read": 0,                                 # pages and tabs of the user's browser
+    "file": 1,                                          # in a file dialog: open or save, and which
     "run": 1,                                           # a command in a visible terminal
     "say": 1, "ask": 1, "done": 0, "look": 0,
 }
@@ -112,6 +113,12 @@ def parse_line(line: str) -> Command | None:
         arg = " ".join(words)
     if verb == "tab" and not TAB.fullmatch(arg := arg.lower()) and arg not in {"next", "previous"}:
         raise CommandError("tab needs a number from TABS, such as t2, or next or previous")
+    if verb == "file":
+        how, _, name = arg.partition(" ")
+        name = re.sub(r"^as ", "", name.strip()).strip('"“”')
+        if (how := how.lower()) not in {"open", "save"} or not name:
+            raise CommandError("file needs open or save, and the name or path of the file")
+        arg = f"{how} {name}"
     if verb == "tap":
         words = arg.replace(",", " ").split(maxsplit=2)
         try:

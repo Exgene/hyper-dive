@@ -57,7 +57,7 @@ SUITES = (
           0.75, seconds=34),
     Suite("browser-actions", "every everyday action: scroll, go back, right-click, drag, zoom, copy, tabs", "evals/cases/browser_actions.py",
           _c("down pointer_away up little ends sideways panel history reload context native_menu double hover drag background next_tab duplicate window private "
-             "copy copy_address clear replace paste dropdown zoom find full_screen escape bookmark browser_pages printing upload"), 0.85, seconds=26),
+             "copy copy_address clear replace paste dropdown zoom find full_screen escape bookmark browser_pages printing pdf upload attach"), 0.85, seconds=26),
     Suite("browser-more", "harder errands: across tabs, in Indian languages, menus, sliders, editors, sign-in pages", "evals/cases/browser_more.py",
           _c("across slider edit hover password seats correct kannada hinglish news_hindi survey tidy"), 0.7, seconds=34),
     Suite("music", "what people say to a music app", "evals/cases/music_scenarios.py",

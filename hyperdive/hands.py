@@ -216,6 +216,7 @@ class DryHands:
             key_names(one)
     def type(self, text: str, terminal: bool = False) -> None: pass
     def press_all(self, combos: list[str]) -> None: pass
+    def to_file_name(self) -> None: pass
     def focus(self, address: str) -> None: pass
     def open(self, app: str, new: bool = False) -> apps.Opened | None: return None
     def run(self, command: str, terminal: str) -> None: pass
@@ -358,6 +359,10 @@ class RealHands(DryHands):
         for combo in combos:
             self.key(combo)
             time.sleep(self.HOLD)
+
+    def to_file_name(self) -> None:
+        """Let a file dialog take a path. In GTK a slash opens the field for it, elsewhere the field has the keyboard already."""
+        self.key("/" if us_keyboard() else "ctrl+l")
 
     def focus(self, address: str) -> None:
         hypr.focus(address)

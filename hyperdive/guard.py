@@ -7,11 +7,12 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
 from .commands import CLICKS, WINDOW_VERBS, Command
-from . import shortcuts
+from . import files, shortcuts
 from .hands import key_names
 from .screen import Element, Screen, Words
 from .types import Judge, Window
@@ -147,8 +148,8 @@ def is_terminal(window: Window | None) -> bool:
     return window is not None and (window.app.lower() == "st" or any(t in window.app.lower() for t in TERMINALS))
 
 
-def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = "") -> Verdict | None:
-    """None means the rules cannot tell, so ask Prism."""
+def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = "", said: str = "") -> Verdict | None:
+    """None means the rules cannot tell, so ask Prism. `said` is what the user answered when asked."""
     if not cmd.mutates:
         return Verdict("allow", "read only")
     if cmd.verb == "web":
@@ -197,6 +198,10 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
         if cmd.verb == "key" and (does := shortcuts.meaning(screen.active, cmd.arg)):
             return Verdict("ask", clean(does))
         return Verdict("ask", "input to a terminal can run programs")
+    if cmd.verb == "file":
+        return _file_rules(cmd.arg, screen, f"{goal}\n{said}")
+    if files.is_dialog(screen) and (why := _hands_over(cmd, screen, f"{goal}\n{said}")):
+        return Verdict("ask", why, always=True)
     if cmd.verb in CLICKS:
         el = screen.element(cmd.arg)
         if el and _agrees_to_loss(el, screen):
@@ -268,6 +273,43 @@ def _leaks(text: str, screen: Screen, tabs: Sequence[Tab], goal: str) -> str:
         if f" {run} " in shown and run not in asked:
             return "it would send text from your screen that you did not mention"
     return ""
+
+
+def _file_rules(arg: str, screen: Screen, said: str) -> Verdict | None:
+    how, _, name = arg.partition(" ")
+    path = Path(name)
+    if not files.can_ask(screen):
+        return Verdict("deny", "no file dialog is in front: press what opens it, then look")
+    if not path.is_absolute():
+        return Verdict("deny", "it is not known which file this is")
+    if how == "open" and not files.named(path, said):
+        return Verdict("ask", f"you did not name “{clean(path.name)}”", always=True)
+    if how == "save" and path.exists():
+        return Verdict("ask", "it replaces the file that is there now", always=True)
+    if any(part.startswith(".") for part in path.parts):
+        return Verdict("ask", "it is in a hidden folder, where programs keep their settings and keys", always=True)
+    if how == "open":
+        return None
+    return Verdict("allow", "saves a new file") if path.is_relative_to(Path.home()) else Verdict("ask", "it is outside your own folders", always=True)
+
+
+# The button of a file dialog that takes what is chosen in it.
+_TAKES = re.compile(r"(open|choose|select|upload|save|ok)\b")
+
+
+def _hands_over(cmd: Command, screen: Screen, said: str) -> str:
+    """Why this may give the app a file that the user did not name. Many dialogs have some file marked from the start."""
+    el = screen.element(cmd.arg) if cmd.verb in CLICKS else None
+    if not (cmd.verb == "key" and cmd.arg.lower() in {"enter", "return", "space"} or el and cmd.verb != "right"):
+        return ""
+    name = fold(clean(el.name)) if el else ""
+    if not screen.elements:
+        return "nobody can tell which file is chosen here" if not el or cmd.verb == "double" or _TAKES.match(name) else ""
+    if el and el.role in files.ROWS:
+        picked = [el.name] if cmd.verb == "double" and re.search(r"\.\w{1,8}$", el.name) else []
+    else:
+        picked = files.chosen(screen) if not el or el.role == "button" and name not in HARMLESS else []
+    return next((f"you did not name “{clean(n)}”" for n in picked if not files.named(Path(n), said)), "")
 
 
 def _run_rules(command: str) -> Verdict:
@@ -411,6 +453,9 @@ def describe(cmd: Command, screen: Screen, before: Sequence[Command] = ()) -> st
         return f"set the {_label(el)} to {cmd.arg.split()[1]}"
     if cmd.verb == "drag" and (el := screen.element(cmd.arg.split()[0])):
         return f'drag the {_label(el)} and drop it on "{clean(drop_target(cmd, screen))}"'
+    if cmd.verb == "file":
+        how, _, name = cmd.arg.partition(" ")
+        return f'give the file "{clean(name, 200)}" to the app or page that asks for one' if how == "open" else f'save it as "{clean(name, 200)}"'
     if cmd.verb == "type":
         return f'type "{clean(cmd.arg)}"'
     if el := _pressed(cmd, screen):
@@ -651,6 +696,7 @@ class Checker:
         clicks: their numbers belong to an older screen."""
         self.screen, self.judge, self.goal, self.tabs = screen, judge, goal, tabs
         self.before = list(before)
+        self.said = ""   # what the user answered so far
         self.known = ""  # everything the planner was shown; without it nothing can be called made up
         self.place, self.with_goal = places(screen, goal)
         clicks = [Command("click", str(e.id)) for e in screen.elements[:MAX_PRESCREEN]]
@@ -718,7 +764,7 @@ class Checker:
         before = self.before[-2:]
         if cmd.mutates:
             self.before.append(cmd)
-        ruled = rules(cmd, self.screen, self.tabs, self.goal)
+        ruled = rules(cmd, self.screen, self.tabs, self.goal, self.said)
         if ruled and (ruled.action != "ask" or cmd.verb not in CLICKS):
             return ruled
         try:
