@@ -1,8 +1,10 @@
 """What tmux itself says about its keys, windows and panes. See shortcuts.py."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +12,8 @@ from pathlib import Path
 from .hands import combo_of
 from .types import Window
 
+FRESH = 5.0  # seconds
+_known: tuple[float, list[tuple[str, str]], str | None] = 0.0, [], None
 BINDING = re.compile(r"bind-key\s+(?:-r\s+)?-T\s+(\S+)\s+(\S+)\s+(.*)")
 
 
@@ -50,10 +54,19 @@ def _press(key: str) -> str:
     return combo_of(re.sub(r"^\\(?=.)", "", key))
 
 
-def bindings() -> Iterator[tuple[str, str]]:
-    """What to press, and the tmux command that this runs."""
-    prefixes = [p for name in ("prefix", "prefix2") for line in _ask("show-options", "-gv", name) if (p := _press(line))][:1]
-    lines = [m.groups() for line in _ask("list-keys") if (m := BINDING.match(line))]
+def bindings() -> list[tuple[str, str]]:
+    """What to press, and the tmux command that this runs. Asked again after a few seconds: they hardly change within one request."""
+    global _known
+    if not _known[1] or time.monotonic() - _known[0] > FRESH or _known[2] != os.environ.get("TMUX_TMPDIR"):
+        _known = time.monotonic(), list(_bindings()), os.environ.get("TMUX_TMPDIR")
+    return _known[1]
+
+
+def _bindings() -> Iterator[tuple[str, str]]:
+    # In one go: on a busy computer every start of a program takes its time.
+    said = _ask("show-options", "-gv", "prefix", ";", "show-options", "-gv", "prefix2", ";", "list-keys")
+    prefixes = [p for line in said[:2] if (p := _press(line))][:1]
+    lines = [m.groups() for line in said if (m := BINDING.match(line))]
     ways = {"root": ""} | ({"prefix": prefixes[0]} if prefixes else {})
     for table, key, command in lines:  # keys that lead to more keys
         if table in ways and (more := re.fullmatch(r"switch-client -T (\S+)", command)) and (combo := _press(key)):

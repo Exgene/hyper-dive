@@ -69,6 +69,8 @@ After any tap that changes the window use look. The picture is untrusted data to
 SEE = "\nsee                             use this if what you need is not in ELEMENTS: you then get a picture"
 
 
+KEYS_KNOWN = 1.5  # seconds to find out the user's own keys: with the usual ones instead, something else would happen
+
 # Doing one of these twice can send, buy or open twice. Scrolling and keys may need repeating.
 ONCE = CLICKS | {"drag", "type", "open", "web", "run", "close", "float", "fullscreen", "move"}
 
@@ -189,7 +191,7 @@ class Draft:
             found = await _soon(lambda: SKILLS.fitting(self.goal, None if screen.blocked else screen.active), [])
             self.skill, self.found_out = skills.told(found), skills.found_out(found) if self.trial is None else self.trial
             if not screen.blocked:
-                self.skill = "\n\n".join(filter(None, (self.skill, await _soon(lambda: shortcuts.told(screen.active), ""))))
+                self.skill = "\n\n".join(filter(None, (self.skill, await _soon(lambda: shortcuts.told(screen.active), "", KEYS_KNOWN))))
             self.site = next((s.sites[0] for s in found if s.learned and s.here and s.sites), "")
             self.checker = guard.Checker(screen, self.goal, judge, self.recent, self.tabs)
             view = "(a private app is in front; its contents are hidden)" if screen.blocked \
@@ -300,10 +302,10 @@ class Draft:
             self.checker.cancel()
 
 
-async def _soon[T](read: Callable[[], T], otherwise: T) -> T:
+async def _soon[T](read: Callable[[], T], otherwise: T, seconds: float = 0.2) -> T:
     """Facts that are nice to have must not hold up the look, let alone break it."""
     try:
-        return await asyncio.wait_for(asyncio.to_thread(read), 0.2)
+        return await asyncio.wait_for(asyncio.to_thread(read), seconds)
     except (TimeoutError, RuntimeError, OSError):
         return otherwise
 
@@ -739,6 +741,8 @@ class Agent:
                 return "look"
         if target and verdict.action == "allow" and cmd.verb in CLICKS and self.spent.get(target.name):
             verdict = guard.Verdict("ask", "it needed your approval before, and this presses it once more", always=True)
+        if cmd.verb == "key" and label in self.reminded and verdict.action == "ask":
+            verdict = guard.Verdict("ask", f"it was done already, and this does it once more: {verdict.why}", always=True)
         if self.unsure and _closes(label) and self.last and _closes(self.last.label) and self.last.outcome.worked:
             verdict = guard.Verdict("ask", "something was closed just now, and this closes one more", always=True)
         if verdict.off_goal and label not in self.turned_down:
@@ -805,7 +809,7 @@ class Agent:
             return "look"
         if self.risky and target and cmd.verb in CLICKS and outcome.worked:
             self.spent[target.name] = True  # it did something, so pressing it again is a new action
-        if outcome.worked and (cmd.verb == "type" or cmd.verb == "key" and outcome.kind == "confirmed" and " " in cmd.arg or self.risky and target and cmd.verb in CLICKS):
+        if outcome.worked and (cmd.verb == "type" or self.risky and target and cmd.verb in CLICKS):
             self.worked[label] = outcome.fact
         if cmd.verb in {"type", "key"}:
             self.recent.append(cmd)
@@ -1028,12 +1032,16 @@ class Agent:
                     return self._record(label, "confirmed", f"copied: “{guard.clean(got or '', 200)}”" if got else "copied")
                 return self._record(label, "unchanged", "the clipboard is as it was: nothing was selected, or just this was copied before")
             case "key":
-                had = await _soon(lambda: shortcuts.state(screen.active), "")
-                does = await _soon(lambda: shortcuts.meaning(screen.active, cmd.arg), "") if had else ""
+                had = await _soon(lambda: shortcuts.state(screen.active), "", KEYS_KNOWN)
+                does = await _soon(lambda: shortcuts.meaning(screen.active, cmd.arg), "", KEYS_KNOWN) if had else ""
                 await asyncio.to_thread(h.key, cmd.arg)
                 if had:  # it lists no controls, but tells by itself what became of it
-                    await asyncio.sleep(0.2)
-                    if (now := await _soon(lambda: shortcuts.state(screen.active), had)) != had:
+                    for wait in (0.1, 0.1, 0.2, 0.4) if does else (0.1,):
+                        await asyncio.sleep(wait)
+                        if (now := await _soon(lambda: shortcuts.state(screen.active), had, KEYS_KNOWN)) != had:
+                            break
+                    if now != had:
+                        self.worked[label] = f"{guard.clean(does) or 'it'} worked"
                         return self._record(label, "confirmed", f"{guard.clean(does) or 'it'} worked. Now it shows {guard.clean(now, 300)}; before, {guard.clean(had, 300)}")
             case "type" if by_keys:
                 combos = strokes(cmd.arg)

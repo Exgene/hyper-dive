@@ -568,10 +568,16 @@ def _vouched(el: Element, screen: Screen) -> Verdict | None:
     return None
 
 
+# In the words that programs use for what their keys do: these end something, or run or send what is not known here.
+LOSES = re.compile(r"kill|close|quit|exit|delete|discard|clear|reset|revert|restore|respawn|detach|suspend|run|exec|shell|send|paste|push|commit|save|submit|command|%%", re.IGNORECASE)
+
+
 async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Sequence[Command] = ()) -> bool:
     """Whether data or money could be gone for good, or private things be sent away. Not knowing is yes."""
     if cmd.verb == "run":
         return not SAFE_SHELL.fullmatch(cmd.arg.strip())
+    if cmd.verb == "key" and (does := shortcuts.meaning(screen.active, cmd.arg)):
+        return bool(LOSES.search(does))  # one that the user has set, so it is known
     if is_terminal(screen.active) or any(e.role == "terminal" for e in screen.elements):
         return True  # what the line already holds, and what it will be when Enter comes, cannot be known here
     if cmd.verb == "key" and frozenset(key_names(cmd.arg)) in LOST_KEYS:

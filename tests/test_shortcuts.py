@@ -1,4 +1,5 @@
 """The user's own keys: against a real tmux that is not theirs, and settings files as people write them."""
+import asyncio
 import os
 import pty
 import shutil
@@ -41,7 +42,7 @@ def terminal(tmp_path, monkeypatch):
     os.close(ours), os.close(theirs)
 
 
-def test_the_users_keys_are_known_and_work(terminal):
+def test_the_users_keys_are_known_and_work(terminal, monkeypatch):
     window, press = terminal
     said = shortcuts.told(window)
     assert "key ctrl+a shift+\\: split-window -h" in said and "key ctrl+a shift+': split-window -v" in said
@@ -52,6 +53,7 @@ def test_the_users_keys_are_known_and_work(terminal):
     press(b"\x01gw")
     assert until(lambda: tmux.state(shown) != before) and "“made” (in front" in tmux.state(shown)
     subprocess.run(["tmux", "set", "-g", "prefix", "C-s"], check=True)  # changed while we run
+    monkeypatch.setattr(tmux, "FRESH", 0.0)
     assert "key ctrl+s g w: new-window" in shortcuts.told(window) and "key ctrl+a g" not in shortcuts.told(window)
 
 
@@ -60,6 +62,9 @@ def test_a_prefix_and_its_key_are_asked_about_once_and_only_in_a_terminal(termin
     cmd = parse_line("key ctrl+a g w")
     asked = guard.rules(cmd, Screen([window], []), [], "new tmux window")
     assert asked.action == "ask" and "new-window" in asked.why
+    assert not asyncio.run(guard.irreversible(cmd, Screen([window], []), None))  # so not even asked about in automatic mode
+    assert asyncio.run(guard.irreversible(parse_line("key ctrl+a x"), Screen([window], []), None))  # it ends a pane
+    assert asyncio.run(guard.irreversible(parse_line("key enter"), Screen([window], []), None))
     editor = Window("0x2", "org.gnome.TextEditor", "t", 1, 0, 0, 800, 600, active=True)
     assert guard.rules(cmd, Screen([editor], []), [], "").action == "deny"
     assert parse_line("key ctrl + s").arg == "ctrl+s"
