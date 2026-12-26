@@ -125,7 +125,7 @@ def _keys(*combos: str) -> set[frozenset[str]]:
 SAFE_KEYS = _keys("tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "esc",
                   "ctrl+c", "ctrl+plus", "ctrl+f", "ctrl+l", "ctrl+t", "ctrl+a", "ctrl+home", "ctrl+end", "ctrl+tab",
                   "ctrl+shift+tab", "ctrl+z", "alt+left", "alt+right", "f5", "f11", "ctrl+=", "ctrl+-", "ctrl+0")
-RISKY_KEYS = _keys("shift+delete", "ctrl+enter", "alt+f4", "ctrl+q", "ctrl+shift+delete", "ctrl+alt+delete")
+RISKY_KEYS = _keys("shift+delete", "ctrl+enter", "alt+f4", "ctrl+q", "ctrl+w", "ctrl+f4", "ctrl+shift+w", "ctrl+shift+delete", "ctrl+alt+delete")
 
 
 def is_terminal(window: Window | None) -> bool:
