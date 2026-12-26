@@ -42,6 +42,7 @@ REACT = 0.2       # seconds a page gets to show what a click did, before a pictu
 USELESS = 9       # clicks in a row that change nothing: more will not help
 RELOAD_BUTTON = re.compile(r"reload|refresh", re.IGNORECASE)
 RELOAD, TO_TOP = "load the page again", "go to its top"
+BACK = 2          # pages to go back at most, before the right one is opened anew
 MOVED = 8         # pixels a page may have moved since a program worked there
 WRITING = 5.0     # seconds it takes at least to write the next program
 MANY = 300       # pieces: more than this is a picture, not things to tell apart
@@ -411,6 +412,10 @@ class Stalled(BaseException):
     """Programs cannot catch this either."""
 
 
+def page_path(address: str) -> str:
+    return re.split(r"[?#]", address)[0].rstrip("/")
+
+
 def site_of(window: Window) -> str:
     """The host of the page it shows, or the title of a window that is no browser."""
     pages = web.pages([window]) if web.browser_of(window) else []
@@ -431,7 +436,9 @@ class Page:
         self.watcher, self.hands, self.goal, self.judge = watcher, hands, goal, judge
         self.confirm, self.loop, self.stop, self.act = confirm, loop, stop, act
         self.site = self._site()
-        self.cleared: set[tuple[str, str]] = set()  # controls that were found harmless
+        self.cleared: set[tuple[str, str, str, str]] = set()  # controls that were found harmless, and where they were
+        self.eyed = 0.0  # when the program last looked at the page
+        self.known, self.known_at = screen, 0.0  # the first look at the controls after that
         self.keys_cleared = False
         self.log: list[str] = []
         self.shown: set[str] = set()
@@ -483,6 +490,8 @@ class Page:
         """The controls and words now. A program that has wandered off to another site is stopped."""
         self._here()
         self.screen = observe(brief=True, places=True)
+        if self.known_at < self.eyed:
+            self.known, self.known_at = self.screen, time.monotonic()
         if self.screen.blocked or not self.screen.active or self.screen.active.address != self.window.address:
             raise ScriptError("another window came to the front")
         self.area = area_of(self.screen) or self.area
@@ -516,6 +525,7 @@ class Page:
             screen = self.look()
             if last == self.pieces != self.said:
                 break
+        self.eyed = time.monotonic()
         return screen
 
     def _foreign(self, x: float, y: float) -> bool:
@@ -556,6 +566,7 @@ class Page:
             frame = self.watcher.latest()
         if not frame:
             raise ScriptError(f"there is no picture of the page: {self.watcher.problem or 'it is not shown'}")
+        self.eyed = time.monotonic()
         return frame
 
     def _scaled(self, frame: Frame) -> tuple[float, Box]:
@@ -586,6 +597,7 @@ class Page:
         self._alive()
         new = self.changed[self.told_changes:]
         self.told_changes += len(new)
+        self.eyed = time.monotonic()
         return new
 
     def flashes(self, seconds: float = 15) -> list[Change]:
@@ -598,7 +610,7 @@ class Page:
             if found and now - events[-1].at > (LIT if lit else CALM) or now > end:
                 self.shows += len(events)
                 self.told_changes = max(self.told_changes, self.shows)
-                self.awaited = now
+                self.awaited = self.eyed = now
                 return found
             if found:
                 end = max(end, now + 2 * LIT)  # it has begun, so it is seen to its end
@@ -686,17 +698,34 @@ class Page:
                     raise Stopped from None
 
     async def _verdict(self, screen: Screen, command: Command) -> guard.Verdict:
-        checker = guard.Checker(screen, self.goal, self.judge)
+        checker, where = guard.Checker(screen, self.goal, self.judge), await asyncio.to_thread(self._where)
         try:
             verdict = await checker.check(command)
             if checker.ready and checker.ready.done() and not checker.ready.exception():  # the others were judged along the way
                 for number, slot in checker.slot.items():
                     e = screen.element(number)
                     if e and e.role and checker.ready.result()[slot].verdict().action == "allow":
-                        self.cleared.add((e.role, guard.fold(e.name)))
+                        self.cleared.add(self._whose(screen, e, where))
             return verdict
         finally:
             checker.cancel()
+
+    def _where(self) -> str:
+        """The page it is on. Numbers do not count, as they change from round to round."""
+        window = next((w for w in hypr.windows() if w.address == self.window.address), self.window)
+        pages = web.pages([window]) if web.browser_of(window) else []
+        return re.sub(r"\d+", "", pages[0].address if pages else window.title)
+
+    @staticmethod
+    def _whose(screen: Screen, e: Element, where: str) -> tuple[str, str, str, str]:
+        """A “Continue” that was judged says nothing about the one on another page or in another dialog."""
+        dialog = " ".join(w.text for w in screen.words if w.dialog == e.dialog) if e.dialog else ""
+        return where, re.sub(r"\d+", "", dialog), e.role, guard.fold(e.name)
+
+    def _blind(self, target: Element) -> bool:
+        """Whether this came up after the program had last looked, so that it means what was there before."""
+        there = any(e.box and target.box and all(abs(a - b) <= MOVED for a, b in zip(e.box, target.box)) for e in self.known.elements)
+        return not there and self.eyed < self.known_at
 
     def _allowed(self, screen: Screen, command: Command, label: str) -> None:
         verdict = self._wait_for(self._verdict(screen, command))
@@ -714,6 +743,7 @@ class Page:
             self.acted = time.monotonic()
 
     def click(self, x: Any, y: float | None = None) -> None:
+        named = isinstance(x, Control)
         if isinstance(x, Item):
             x, y = x.x, x.y  # type: ignore[attr-defined]
         if y is None:
@@ -723,14 +753,20 @@ class Page:
         # A reaction to what the program waited for must not wait for another look at the controls.
         quick = now - self.awaited < 0.1 and now - self.screen.taken < 30
         screen = self.screen if quick or now - self.screen.taken < FRESH else self.look()
+        if not quick and self.known_at < self.eyed:
+            self.known, self.known_at = screen, now
         if self._foreign(*place):
             raise ScriptError(f"{place} is in a frame of another site, probably an advert; keep away from it")
         under = [e for e in screen.elements if e.box and e.box.holds(place) and self._in_page(e)]
         target = min(under, key=lambda e: e.box.width * e.box.height) if under else None
-        if target and (target.role, guard.fold(target.name)) not in self.cleared:
+        if target and target.name and not named and self._blind(target):
+            self._tell(f"SKIPPED a click on {place[0]}, {place[1]}: “{target.name[:60]}” came up there after the program had last looked at the page")
+            return
+        whose = self._whose(screen, target, self._where()) if target else None
+        if target and whose not in self.cleared:
             label = f"click “{target.name or target.role}”"
             self._allowed(screen, Command("click", str(target.id)), label)
-            self.cleared.add((target.role, guard.fold(target.name)))
+            self.cleared.add(whose)
             self._here()
         # Quick clicks come before the words and the timeline have caught up, so the picture counts as well.
         frame = self.watcher.latest()
@@ -909,6 +945,7 @@ class Player:
                 break  # too little time to do better, and starting again would wipe the score off the page
             if number and not await asyncio.to_thread(self._back_to, tab):
                 return "stopped: the page went somewhere else, and I could not get back"
+            tab = await asyncio.to_thread(self._tab) if number else tab
             again = known if not number else None
             self.show("Playing it the way that worked before" if again else "Writing a program for this" if not number else "Improving the program")
             source: str | None = again.source if again else ""
@@ -952,7 +989,8 @@ class Player:
     def _back_to(self, before: tuple[web.Tab, str] | None) -> bool:
         """A stray click can have opened something else. Nothing is played there."""
         def there() -> bool:
-            return (now := self._tab()) is not None and now[0].node == tab.node and now[1] == site
+            return (now := self._tab()) is not None and now[0].node == tab.node and now[1] == site and (
+                not self.address or page_path(self._address()) == page_path(self.address))
         if not before:
             return True
         tab, site = before
@@ -962,10 +1000,15 @@ class Player:
             now = self._tab()
             if not now or now[0].node != tab.node:
                 self.hands.switch_tab(tab)
-            if not there():
+            for _ in range(BACK):
+                if there():
+                    return True
                 self.hands.key("alt+left")
                 time.sleep(1.5)
-        except (RuntimeError, OSError):
+            if self.address and not there():
+                self.hands.web(self.address)
+                return (now := self._tab()) is not None and now[1] == site
+        except (RuntimeError, OSError, ValueError):
             return False
         return there()
 
