@@ -343,6 +343,7 @@ class Agent:
     CONTENT = 1.5    # seconds a tab may take to show what is in it, once it is marked as selected
     PASTE = 2.0      # seconds an app may take to fetch pasted text
     ANSWER = 3.0     # seconds a search may take
+    OPENS = 1.0      # seconds after which a list of suggestions is there, if there is one
     LOOK_AGAIN = 0.2 # between two pictures that are compared
     PICTURES = 3     # looks at a picture of an app that does list controls, for one request
     CHALLENGES = 2   # how often the planner may be told that its claim does not hold
@@ -370,6 +371,7 @@ class Agent:
         self.began = self.acted = time.monotonic()
         self.toggled: dict[tuple[str, str, str], bool] = {}  # switches that were pressed for this request, and what they are since
         self.entered: tuple[str, Screen] | None = None  # text that has just arrived in a field, and the screen before that
+        self.entered_at = 0.0
         self.last: Done | None = None
         self.recent: list[Command] = []  # typed or pressed since the last change of window
         self.outcomes: list[Outcome] = []
@@ -642,6 +644,8 @@ class Agent:
                 and self.last.screen is not screen):  # twice within one plan is on purpose
             self._note(f"{label}: not repeated, it has worked. Use done, unless the user asked for it more than once")
             return "look"
+        if cmd.verb != "key":
+            self.entered = None
         here = self._place(self.now or screen, draft.tabs)
         if cmd.verb in SWITCHES and self._leads_back(cmd, screen, draft.tabs, here) and not await means(
                 self.judge, goal, await asyncio.to_thread(self.senses.playing), THERE_AND_BACK):
@@ -798,13 +802,19 @@ class Agent:
         return bool(target.node and self.undo.get(target.node) == target.name) \
             or target.role in TOGGLES and self.toggled.get(_known_as(target)) == is_on(target)
 
-    async def _must_choose(self) -> bool:
+    async def _must_choose(self, ending: bool = False) -> bool:
         """Suggestions often open half a second after the text is there. Ending or going on would leave the field without a choice."""
         entered, self.entered = self.entered, None
         if not entered:
             return False
         now = await asyncio.to_thread(self.senses.see)
+        # Nothing more is lost by waiting at the end, and a field with a list of choices is there for them.
+        waits = ending or any(e.role == "combo box" and "focused" in e.states for e in now.elements)
+        while waits and not suggested(*entered, now) and not answered(*entered, now) and time.monotonic() < self.entered_at + self.OPENS:
+            await asyncio.sleep(0.05)
+            now = await asyncio.to_thread(self.senses.see)
         if answered(*entered, now) or not (opened := suggested(*entered, now)):
+            self.entered = None if waits else entered  # if this turns out to be the end, it is worth another look
             return False
         self.now, self.checked = now, None
         self._note(f"then{opened.removeprefix(', and')}")
@@ -824,7 +834,9 @@ class Agent:
             return None
         renamed = target and last.target and target.node and target.node == last.target.node and target.name != last.target.name
         if not renamed:
-            return f"Done: {gist(last.outcome.fact)}" if found.met >= MET else None
+            if found.met < MET:
+                return None
+            return "look" if await self._must_choose(ending=True) else f"Done: {gist(last.outcome.fact)}"
         # A button that goes through several choices ("Repeat off", "Repeat all") may need another press.
         self.names.setdefault(target.node, []).append(last.target.name)
         if target.name in self.names[target.node]:
@@ -942,8 +954,8 @@ class Agent:
             while typed(cmd.arg, before, self.now) is False and (left := end - time.monotonic()) > 0:
                 await self._watch(left, stubborn=True)  # the first change is often only the keyboard arriving in the field
         if cmd.verb == "type" and (there := typed(cmd.arg, before, self.now)) is not None:
-            self.entered = (cmd.arg, before) if there else None
-            return self._record(label, *(("confirmed", "a field now holds it" + suggested(cmd.arg, before, self.now)) if there
+            self.entered, self.entered_at = (cmd.arg, before) if there else None, time.monotonic()
+            return self._record(label, *(("confirmed", held(cmd.arg, before, self.now) + suggested(cmd.arg, before, self.now)) if there
                                          else ("unchanged", "the text did not arrive in the field with the keyboard")))
         if cmd.verb == "click" and target.role not in WRITABLE and only_focus(seen):
             seen = ""
@@ -1097,7 +1109,7 @@ class Agent:
     async def _finish(self, claim: str, goal: str, draft: Draft) -> str:
         """`done` is a claim. It reaches the user as a success only if the facts agree."""
         self._remember(draft.screen, draft.tabs)
-        if await self._must_choose():
+        if await self._must_choose(ending=True):
             return await self._not_finished("choices have opened under the field, and none is chosen yet", draft, look=True)
         if invented := await self._invented(claim, goal):
             self.said.clear()
