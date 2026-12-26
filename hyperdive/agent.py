@@ -16,7 +16,7 @@ from .errand import Notes, Remembering
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
-from .outcome import menu_closed, Tabs, SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, report, review, numbers, same_control, typed, window_done, written
+from .outcome import menu_closed, Tabs, SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, one_too_many, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, report, review, numbers, same_control, typed, window_done, written
 from .screen import Box, Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -513,6 +513,8 @@ class Agent:
         self.stepped = ""                # which way the last action went from tab to tab
         self.returns = 0                 # switches back that were not made
         self.worked: dict[str, str] = {}  # what was entered or pressed with approval, and what came of it
+        self.pressed: dict[str, str] = {}  # shortcuts that have worked, and what they do
+        self.insisted = 0                # how often a shortcut was planned again that had done all that was asked for
         self.reminded: set[str] = set()  # those of them that were planned once more
         self.warned = False              # that a press would undo the one before it
         self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
@@ -856,6 +858,13 @@ class Agent:
         if target and "disabled" in target.states and await self._disabled(target, screen):  # nobody needs to approve that
             self._record(label, "skipped", self.DISABLED, barred=True)
             return "look"
+        extra = await one_too_many(self.judge, goal, self.pressed[label]) if cmd.verb == "key" and label in self.pressed else False
+        if extra:
+            self.insisted += 1
+            if self.insisted > self.CHALLENGES:
+                return self._account()
+            self._note(f"{label}: not done a second time, only one was asked for, and that has worked → {self.worked[label]}. Go on with what is still missing, or use done")
+            return "look"
         if self._worked_already(cmd, target, label, screen):
             self.reminded.add(label)  # if the planner insists, it may be wanted twice
             self._note(f"{label}: not done a second time, as it has worked before → {self.worked[label]}. Go on with what is still missing, or use done")
@@ -882,7 +891,7 @@ class Agent:
                 return "look"
         if target and verdict.action == "allow" and cmd.verb in CLICKS and (self.spent.get(target.name) or self.errand and target.name in self.spent):
             verdict = guard.Verdict("ask", "it needed your approval before, and this presses it once more", always=True)
-        if cmd.verb == "key" and label in self.reminded and verdict.action == "ask":
+        if extra is None and verdict.action == "ask":
             verdict = guard.Verdict("ask", f"it was done already, and this does it once more: {verdict.why}", always=True)
         if self.unsure and _closes(label) and self.last and _closes(self.last.label) and self.last.outcome.worked:
             verdict = guard.Verdict("ask", "something was closed just now, and this closes one more", always=True)
@@ -1201,6 +1210,8 @@ class Agent:
                             break
                     if now != had:
                         self.worked[label] = f"{guard.clean(does) or 'it'} worked"
+                        if does:
+                            self.pressed[label] = does
                         return self._record(label, "confirmed", f"{guard.clean(does) or 'it'} worked. Now it shows {guard.clean(now, 300)}; before, {guard.clean(had, 300)}")
             case "type" if by_keys:
                 combos = strokes(cmd.arg)

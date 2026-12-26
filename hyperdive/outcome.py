@@ -272,6 +272,19 @@ async def means(judge: Judge, goal: str, player: str, questions: Sequence[str]) 
     return sum(answers) / len(questions) >= SURE
 
 
+async def one_too_many(judge: Judge, goal: str, does: str) -> bool | None:
+    """Whether a shortcut that has worked would now do more than was asked for. None: nobody can tell."""
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            several, extra = await judge.judge(f"Request to an assistant: “{guard.clean(goal, 500)}”\nKeyboard shortcut: {guard.clean(does, 200)}\n"
+                                               "It was pressed once and has worked.",
+                                               ["Does this request ask for more than one of what the shortcut does?",
+                                                "Would a second press leave the user with one more than they asked for?"])
+    except Exception:  # whatever went wrong, it is not known
+        return None
+    return several < 0.5 and extra > 0.92  # one tab: 0.11 or less and 0.94 or more. Two tabs, or two steps on: 0.86 and 0.90
+
+
 # --- Is the request met? -------------------------------------------------------------------------
 
 MET = 0.76  # finished requests scored 0.78 or more, unfinished ones 0.72 or less

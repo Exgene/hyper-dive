@@ -8,10 +8,12 @@ import time
 
 import pytest
 
+from hyperdive.agent import Agent
+from hyperdive.hands import DryHands
 from hyperdive import guard, shortcuts, tmux
 from hyperdive.commands import parse_line
 from hyperdive.screen import Screen
-from hyperdive.types import Window
+from hyperdive.types import ProviderError, Window
 
 KEYS = 'set -g prefix C-a\nunbind C-b\nunbind %\nbind | split-window -h\nbind \\" split-window -v\nbind g switch-client -T go\nbind -T go w new-window -n made\nbind -n M-Right next-window\n'
 
@@ -69,6 +71,44 @@ def test_a_prefix_and_its_key_are_asked_about_once_and_only_in_a_terminal(termin
     assert guard.rules(cmd, Screen([editor], []), [], "").action == "deny"
     assert parse_line("key ctrl + s").arg == "ctrl+s"
     assert not shortcuts.told(Window("0x3", "kitty", "sh", 1, 0, 0, 1, 1, active=True))
+
+
+@pytest.mark.parametrize("goal, says, made, questions", [
+    ("open a new tmux tab", (0.04, 0.96), 1, 0),
+    ("open two tmux tabs", (0.9, 0.5), 2, 0),
+    ("open a new tmux tab", None, 1, 1),  # nobody can tell, so the user is asked, also in automatic mode
+])
+@pytest.mark.parametrize("plan", ["key ctrl+a g w\nkey ctrl+a g w", "key ctrl+a g w\nlook"])
+def test_a_planner_that_presses_it_again_and_again_opens_no_more_than_asked_for(terminal, goal, says, made, questions, plan):
+    window, press = terminal
+
+    class Hands(DryHands):
+        def key(self, combo): press(b"\x01gw")
+
+    class Insists:
+        looks = 0
+
+        async def stream(self, messages):
+            self.looks += 1
+            yield plan if made == 1 or tmux.state(tmux.client(window)).count("“made”") < made else "done"
+
+        async def judge(self, state, questions):
+            if "Keyboard shortcut" in state and says is None:
+                raise ProviderError("down")
+            return list(says) if "Keyboard shortcut" in state else [0.0] * len(questions)
+
+    asked = []
+
+    async def confirm(label, why):
+        asked.append(why)
+        return False
+
+    async def reply(question): return ""
+    model = Insists()
+    run = Agent(model, model, Hands(), lambda *_: None, confirm, reply, see=lambda: Screen([window], []), active=lambda: "0x1", auto=True)
+    asyncio.run(asyncio.wait_for(run.run(goal), 25))
+    assert tmux.state(tmux.client(window)).count("“made”") == made
+    assert len(asked) == questions and all("done already" in why for why in asked)
 
 
 ZED = """// mine

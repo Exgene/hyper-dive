@@ -80,7 +80,7 @@ def state(shown: Client) -> str:
     """Which windows and panes there are. Never what is in them."""
     windows = _ask("list-windows", "-t", f"={shown.session}", "-F",
                    "#{window_index} “#{window_name}”#{?window_active, (in front#{?window_zoomed_flag,#, zoomed,}#, pane #{pane_index} of #{window_panes}),}")
-    return f"session “{shown.session}”, windows: {', '.join(windows)}"
+    return f"session “{shown.session}”, windows (its tabs): {', '.join(windows)}"
 
 
 def program(shown: Client) -> str:
