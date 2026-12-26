@@ -86,6 +86,7 @@ class Providers:
     transcriber: Transcriber
     speaker: Speaker | None
     vision: Planner | None = None  # a planner that also understands ChatMessage.image
+    aim: Planner | None = None  # the same, asked before each click in a picture whether the right thing is there
     thinker: Planner | None = None  # works out long tasks; may be slower than the planner. Its text is not commands
     searcher: Searcher | None = None  # looks things up for long tasks
     embedder: Embedder | None = None  # finds facts about the user by meaning

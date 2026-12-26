@@ -494,3 +494,13 @@ async def test_nothing_is_typed_into_a_terminal_without_asking():
     a = still(f, h, lambda: screen("com.mitchellh.ghostty"), yes=False, auto=True)
     await a.run("g")
     assert h.log == [] and a.asked
+
+
+def test_pictures_can_be_turned_off_and_need_no_second_provider():
+    from hyperdive.providers import load_providers
+    assert load_providers({"SARVAM_API_KEY": "x"}).vision and load_providers({"SARVAM_API_KEY": "x"}).aim
+    off = load_providers({"SARVAM_API_KEY": "x", "HYPERDIVE_VISION": "off"})
+    assert off.vision is None and off.aim is None
+    local = "ollama:any"
+    s = load_providers({"HYPERDIVE_VISION": local, "HYPERDIVE_PLANNERS": local, "HYPERDIVE_JUDGE": local, "HYPERDIVE_THINKERS": local, "SARVAM_API_KEY": "x"})
+    assert s.aim.endpoint == s.vision.endpoint

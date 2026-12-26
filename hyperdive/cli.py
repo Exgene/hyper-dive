@@ -95,7 +95,7 @@ async def do(args) -> int:
             print("Live. Press Esc twice or move the mouse to stop.")
         agent = Agent(ai.planner, ai.judge, hands, emit, approve, reply, max_steps=1 if hands.dry else 15,
                       talk=Talk(config.answers_in), terminal=config.terminal,
-                      eyes=Eyes(ai.vision, aim=ai.vision, fps=config.vision_fps,
+                      eyes=Eyes(ai.vision, aim=ai.aim, fps=config.vision_fps,
                                 pixels=config.vision_coordinates == "pixels")
                       if ai.vision else None)
         task = asyncio.create_task(agent.run(goal))
@@ -114,7 +114,7 @@ async def do(args) -> int:
         if watcher:
             watcher.cancel()
         hands.close()
-        for p in (ai.planner, ai.judge, ai.transcriber, ai.speaker, ai.vision):
+        for p in (ai.planner, ai.judge, ai.transcriber, ai.speaker, ai.vision, ai.aim):
             if p:
                 await p.aclose()
 

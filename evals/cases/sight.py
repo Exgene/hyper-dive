@@ -1,7 +1,7 @@
 """How well the vision model reads pictures of windows. No desktop is needed: a headless browser draws them.
 
 find    which place it taps for a request, through the same prompt as in the app. Right is inside the control
-aim     whether it knows that a place shows the control that was named, and that another place does not
+aim     whether the model for that (HYPERDIVE_AIM) knows that a place shows the control that was named, and that another place does not
 read    whether a number is written there, and whether a picture shows that a request is met
 """
 from __future__ import annotations
@@ -159,9 +159,9 @@ async def first_tap(vision: Planner, judge: Judge, view: View, image: bytes, goa
 
 async def main(wanted: list[str]) -> None:
     ai = load_providers()
-    if not ai.vision:
-        raise SystemExit("HYPERDIVE_VISION names no model")
-    gate, inner = asyncio.Semaphore(2), ai.vision
+    if not ai.vision or not ai.aim:
+        raise SystemExit("HYPERDIVE_VISION is off")
+    gate, models = asyncio.Semaphore(2), {"find": ai.vision, "aim": ai.aim, "read": ai.vision}
     with tempfile.TemporaryDirectory() as made:
         folder = Path(made)
         views = (*VIEWS, View("Ticket", (), (), extra=NUMBERS))
@@ -169,7 +169,7 @@ async def main(wanted: list[str]) -> None:
 
     async def one(case: str, name: str, ask: Ask) -> None:
         for wait in (2, 5, 12, 0):  # a busy service says nothing about the model
-            vision = Timed(inner)
+            vision = Timed(models[case])
             async with gate:
                 try:
                     ok, note = await ask(vision)
@@ -214,7 +214,6 @@ async def main(wanted: list[str]) -> None:
         work += [one("read", text, lambda v, a=(text, right): number(v, *a)) for text, right in WRITTEN]
         work += [one("read", f"{goal}: {reply}", lambda v, a=(images[n], goal, reply, right): met(v, *a)) for n, goal, reply, right in MET]
     await asyncio.gather(*work)
-    await inner.aclose()
 
 
 if __name__ == "__main__":

@@ -102,7 +102,7 @@ class Core:
 
     def _providers(self):
         ai = self.ai
-        return [p for p in (ai.planner, ai.judge, ai.transcriber, ai.speaker, ai.vision, ai.thinker, ai.searcher, ai.embedder) if p]
+        return [p for p in (ai.planner, ai.judge, ai.transcriber, ai.speaker, ai.vision, ai.aim, ai.thinker, ai.searcher, ai.embedder) if p]
 
     async def _warm(self) -> None:
         await asyncio.gather(*(p.warm() for p in self._providers() if p is not self.ai.searcher), return_exceptions=True)
@@ -319,7 +319,7 @@ class Core:
     def _eyes(self) -> Eyes | None:
         if not self.ai.vision:
             return None
-        return Eyes(self.ai.vision, aim=self.ai.vision, fps=self.config.vision_fps,
+        return Eyes(self.ai.vision, aim=self.ai.aim, fps=self.config.vision_fps,
                     pixels=self.config.vision_coordinates == "pixels")
 
     def _talk(self) -> Talk:

@@ -32,6 +32,7 @@ def load_providers(env: Env = os.environ) -> Providers:
                         "speaker", s.speaker)(s.speaker, env) if s.speak else None,
         vision=require(find(s.vision.provider, env).vision,
                        "vision", s.vision)(s.vision, env) if s.vision else None,
+        aim=require(find(s.aim.provider, env).vision, "vision", s.aim)(s.aim, env) if s.aim else None,
         thinker=Council([require(find(c.provider, env).planner, "planner", c)(c, env) for c in s.thinkers]),
         searcher=InTurn([require(find(c.provider, env).searcher, "searcher", c)(c, env) for c in s.search])
         if s.search else None,

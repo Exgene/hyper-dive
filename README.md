@@ -27,6 +27,13 @@ It is read only for that app, site or name, and again as soon as you save it. Up
 used. A file with the same name as one in `hyperdive/skills/` replaces it. A skill gives advice, not
 permission: every action is still checked. Read skills from other people before you use them.
 
+## Pictures of windows
+
+Some apps do not tell what is on their screen, or their buttons do nothing. Then hyper-dive takes a picture of that
+one window and sends it to the vision model (Sarvam, unless you chose another), asks a second model before each click
+whether that is the right button, and checks the action like any other. It never takes one of a terminal or a password
+manager. `HYPERDIVE_VISION=off` turns pictures off altogether; what such apps show is then out of reach.
+
 ## Remembering you
 
 Off by default. With `remember_me = true` in `~/.config/hyper-dive/config.toml` and `uv sync --extra memory`,

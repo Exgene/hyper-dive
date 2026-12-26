@@ -10,8 +10,11 @@ HYPERDIVE_TRANSCRIBER  speech to text. Default sarvam
 HYPERDIVE_SPEAKER      spoken replies. Default sarvam
 HYPERDIVE_SPEAK        0 turns spoken replies off
 HYPERDIVE_TTS_MODEL    voice model used when HYPERDIVE_SPEAKER names none
-HYPERDIVE_VISION       planner used when an app does not list its controls. It gets a picture of
-                       that window, so the model must accept images. Off unless set.
+HYPERDIVE_VISION       planner used when an app does not list its controls, or clicking them does not help. It gets
+                       a picture of that window, never of a terminal or password manager, so the model must accept
+                       images. Default sarvam:qwen38-27b. off: no picture ever leaves this computer
+HYPERDIVE_AIM          asked before each click in a picture whether the right control is there. Default sarvam:gemma4,
+                       or the model in HYPERDIVE_VISION if that is from another provider
 HYPERDIVE_THINKERS     work out long tasks and write programs for them. All are asked, the first counts most.
                        Default sarvam:glm5.3-flash@low,sarvam:deepseekv4.1-flash-1214
 HYPERDIVE_SEARCH       web search for long tasks, in order of preference, or off.
@@ -47,6 +50,10 @@ from .registry import Choice, Env
 # Fastest pair measured: Qwen usually wins, Gemma covers its occasional long stalls.
 DEFAULT_PLANNERS = "sarvam:qwen38-27b,sarvam:gemma4"
 
+# Qwen found 61 of 72 controls in pictures, DeepSeek 57, Gemma 47. But whether a place shows the named control
+# Gemma knew 132 of 132 times, Qwen 114 of 124 (evals/cases/sight.py), and it takes a third of the time.
+DEFAULT_VISION, DEFAULT_AIM = "sarvam:qwen38-27b", "sarvam:gemma4"
+
 DEFAULT_THINKERS = "sarvam:glm5.3-flash@low,sarvam:deepseekv4.1-flash-1214"
 
 
@@ -57,6 +64,7 @@ class Settings(BaseModel):
     transcriber: Choice
     speaker: Choice
     vision: Choice | None = None
+    aim: Choice | None = None
     thinkers: tuple[Choice, ...] = Field(min_length=1)
     search: tuple[Choice, ...] = ()
     embedder: Choice
@@ -66,7 +74,9 @@ class Settings(BaseModel):
     def from_env(cls, env: Env) -> Self:
         def value(name: str, default: str = "") -> str:
             return env.get(f"HYPERDIVE_{name}", "").strip() or default  # empty counts as unset
-        vision, search = value("VISION"), value("SEARCH", "firecrawl,tavily")
+        vision, search = value("VISION", DEFAULT_VISION), value("SEARCH", "firecrawl,tavily")
+        aim = value("AIM", DEFAULT_AIM if vision.startswith("sarvam:") else vision)
+        sees = vision.lower() != "off"
         try:
             return cls.model_validate({
                 "planners": tuple(Choice.parse(s) for s in value("PLANNERS", DEFAULT_PLANNERS).split(",")
@@ -74,7 +84,8 @@ class Settings(BaseModel):
                 "judge": Choice.parse(value("JUDGE", "sarvam")),
                 "transcriber": Choice.parse(value("TRANSCRIBER", "sarvam")),
                 "speaker": Choice.parse(value("SPEAKER", "sarvam")),
-                "vision": Choice.parse(vision) if vision else None,
+                "vision": Choice.parse(vision) if sees else None,
+                "aim": Choice.parse(aim) if sees else None,
                 "thinkers": tuple(Choice.parse(s) for s in value("THINKERS", DEFAULT_THINKERS).split(",") if s.strip()),
                 "search": tuple(Choice.parse(s) for s in search.split(",") if s.strip() and search.lower() != "off"),
                 "embedder": Choice.parse(value("EMBEDDER", "sarvam")),

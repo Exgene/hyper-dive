@@ -2,7 +2,7 @@
 
     python -m evals                          what there is
     python -m evals run music browser-tabs   some suites, or suite:case,case
-    python -m evals compare judge sarvam sarvam:clef      which model is best at it; roles: planners, judge, thinkers, vision
+    python -m evals compare judge sarvam sarvam:clef      which model is best at it; roles: planners, judge, thinkers, vision, aim
     python -m evals compare thinkers --only games:chimp,visual --times 3 MODEL MODEL     on a part of it, more often
     python -m evals release v0.2.0           everything, on the committed code; tags it only if it passes
 
@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import IO
 
 from hyperdive.providers import Settings
+from hyperdive.providers.settings import DEFAULT_AIM, DEFAULT_VISION
 from tests.lab.score import Score
 
 from .report import RELEASES, Report, last_release, line_of, table
@@ -37,9 +38,9 @@ CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "hype
 WORKERS = 2       # private desktops at once: more of them heat a laptop up and run into the limits of the model service
 ROUND = 170       # seconds that one desktop is used for, about
 # Measured as recommended, whatever is set on this computer. It can be another model: HYPERDIVE_VISION=... python -m evals ...
-SETTINGS = {"COMPARE": "", "HYPERDIVE_VISION": "sarvam:qwen38-27b"} | {k: v for k, v in os.environ.items() if k.startswith("HYPERDIVE_")}
+SETTINGS = {"COMPARE": "", "HYPERDIVE_VISION": DEFAULT_VISION, "HYPERDIVE_AIM": DEFAULT_AIM} | {k: v for k, v in os.environ.items() if k.startswith("HYPERDIVE_")}
 # What shows how good a model is in each role, and how often to ask, as answers differ from time to time.
-ROLES = {"planners": (("planning", "browser-work"), 1), "judge": (("safety", "safety-wide", "guard", "intent"), 1), "thinkers": (("games",), 2), "vision": (("sight", "pictures"), 2)}
+ROLES = {"planners": (("planning", "browser-work"), 1), "judge": (("safety", "safety-wide", "guard", "intent"), 1), "thinkers": (("games",), 2), "aim": (("sight:aim",), 3), "vision": (("sight:find,read", "pictures", "pictures-only"), 2)}
 DESKTOPS = 3      # at once, for everybody together
 START = 22        # seconds until a desktop is ready, and to leave it
 
@@ -152,7 +153,7 @@ async def measure(wanted: dict[Suite, tuple[str, ...]], source: Path, folder: Pa
 def models() -> dict[str, str]:
     """Which models were measured. Not those for speech, as one of them has no public name."""
     s = Settings.from_env(SETTINGS)
-    return {name: str(getattr(s, name)) for name in ("planners", "judge", "vision", "thinkers", "search")}
+    return {name: str(getattr(s, name)) for name in ("planners", "judge", "vision", "aim", "thinkers", "search")}
 
 
 def chosen(names: list[str]) -> dict[Suite, tuple[str, ...]]:
