@@ -4,11 +4,11 @@ from __future__ import annotations
 import asyncio
 import re
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from . import guard, media, screen as screens, web
+from . import guard, hypr, media, screen as screens, web
 from .commands import Command
 from .screen import Element, Node, Screen
 from .types import ChatMessage, Judge, Planner, Window
@@ -53,12 +53,13 @@ class Senses:
     read: Callable[[Window, str], str] = web.read
     sizes: Callable[[Sequence[screens.Node]], list[screens.Box | None]] = screens.sizes
     locate: Callable[[str], screens.Box | None] = screens.locate
+    pages: Callable[[], Sequence[web.Page]] = lambda: web.pages(hypr.windows())
 
     @staticmethod
     def of(see: Callable[[], Screen]) -> Senses:
         """Everything read through one function, for a screen that is not the real one."""
         return Senses(see, lambda before, timeout: see(), lambda a, b: "" if a.text() == b.text() else "the screen changed",
-                      lambda element: "", lambda: "", lambda: [], lambda: [], lambda window, about: "", lambda nodes: [], lambda text: None)
+                      lambda element: "", lambda: "", lambda: [], lambda: [], lambda window, about: "", lambda nodes: [], lambda text: None, lambda: [])
 
     async def track(self) -> media.Playing | None:
         """The player that matters most. Playback never gets in the way of a task."""
@@ -201,6 +202,21 @@ def answered(text: str, before: Screen, after: Screen) -> bool:
                and any(w in guard.fold(e.name) for w in words) for e in after.elements)
 
 
+@dataclass(frozen=True)
+class Tabs:
+    """The tabs at one moment. A browser tells the address only of the tab it shows, so addresses are kept from earlier looks."""
+    open: frozenset[Node] = frozenset()
+    front: Node | None = None
+
+    def copies(self, first: Tabs, addresses: Mapping[Node, str]) -> str:
+        """Said if the page in front is open more often than when the request came. A copy looks like its original."""
+        address = addresses.get(self.front, "") if self.front else ""
+        now, before = (sum(addresses.get(n) == address for n in t.open) for t in (self, first))
+        if not address or now < 2 or now <= before:
+            return ""
+        return f"The page in front, {guard.clean(address, 200)}, is open in {now} browser tabs now; when the user asked it was open in {before}"
+
+
 def window_done(cmd: Command, window: Window | None, after: Screen) -> bool | None:
     """Whether the desktop now is as this window command wanted. None if that cannot be told."""
     where = cmd.arg.partition(" ")[2]
@@ -259,7 +275,7 @@ class Review:
 
 
 def facts_of(goal: str, reply: str, outcomes: Sequence[Outcome], player: str, screen: Screen,
-             at_first: str = "", text: str = "") -> str:
+             at_first: str = "", text: str = "", copies: str = "") -> str:
     window = screen.active
     marked = [e for e in screen.elements if {"selected", "focused", "on"} & set(e.states)][:8]
     filled = [e for e in screen.elements if e.role in WRITABLE and e.value and e.role != "password text"][:10]
@@ -273,6 +289,7 @@ def facts_of(goal: str, reply: str, outcomes: Sequence[Outcome], player: str, sc
         *(guard.clean(str(o), 300) for o in told[-14:]), *([] if told else ["nothing was done"]),
         f"Music or video player: {guard.clean(player, 300) or 'none'}",
         f"Window in front: “{guard.clean(window.title)}” ({guard.clean(window.app)})" if window else "No window in front",
+        *([copies] if copies else []),
         *(f"Workspace shown: {w.name}" for w in screen.workspaces if w.current),
         *(f"{e.role} “{guard.clean(e.name)}” is {', '.join(e.states)}" for e in marked),
         *(f"field “{guard.clean(e.name)}” holds “{guard.clean(e.value)}”" for e in filled),

@@ -152,6 +152,8 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
     """None means the rules cannot tell, so ask Prism. `said` is what the user answered when asked."""
     if not cmd.mutates:
         return Verdict("allow", "read only")
+    if cmd.verb == "web" and cmd.step == "copy":
+        return Verdict("allow", "the page in front once more")
     if cmd.verb == "web":
         return _web_rules(cmd.arg, screen, tabs, goal)
     if (number := cmd.tab) is not None:

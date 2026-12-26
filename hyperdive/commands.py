@@ -36,7 +36,7 @@ class CommandError(ValueError):
 class Command:
     verb: str
     arg: str = ""
-    step: str = ""  # "next" or "previous", if a tab was asked for that way
+    step: str = ""  # "next", "previous" or "copy", if a tab was asked for that way
 
     def __str__(self) -> str:
         return f"{self.verb} {self.arg}".strip()
@@ -111,8 +111,8 @@ def parse_line(line: str) -> Command | None:
         if verb != "place" and not WORKSPACE.fullmatch(words[-1]):
             raise CommandError(f"no workspace {words[-1]!r}")
         arg = " ".join(words)
-    if verb == "tab" and not TAB.fullmatch(arg := arg.lower()) and arg not in {"next", "previous"}:
-        raise CommandError("tab needs a number from TABS, such as t2, or next or previous")
+    if verb == "tab" and not TAB.fullmatch(arg := arg.lower()) and arg not in {"next", "previous", "copy"}:
+        raise CommandError("tab needs a number from TABS, such as t2, or next, previous or copy")
     if verb == "file":
         how, _, name = arg.partition(" ")
         name = re.sub(r"^as ", "", name.strip()).strip('"“”')

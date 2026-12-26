@@ -14,7 +14,7 @@ from . import apps as programs, files, guard, hypr, picture, shortcuts, skills, 
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
-from .outcome import SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
+from .outcome import Tabs, SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
 from .screen import Box, Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -31,7 +31,8 @@ place wN left|right|up|down     move a window within its workspace
 float wN | fullscreen wN        turn it on or off
 close wN                        close a window
 web ADDRESS or WORDS            open an address, or search the web, in a new browser tab
-tab tN | close tN               go to an open browser tab from TABS, or close it; also tab next, tab previous
+tab tN | close tN               go to an open browser tab from TABS, or close it; also tab next, tab previous, \
+tab copy (the page in front once more, in a new tab)
 media ACTION                    control the music or video that is on, without its window: play, pause, stop, next, \
 previous, seek +10, seek -10, seek 1:30, restart, volume 40, volume +10, mute, unmute, shuffle on|off, repeat off|one|all
 set N VALUE                     set a slider from ELEMENTS
@@ -257,6 +258,17 @@ class Draft:
             raise CommandError("there is no browser tab in front")
         return Command("tab", f"t{mine[(at + (1 if way == 'next' else -1)) % len(mine)] + 1}", way)
 
+    def _copy_tab(self) -> Command:
+        front = self.screen.active
+        page = next((p for p in web.pages(hypr.windows()) if front and p.window.address == front.address), None)
+        try:
+            known = page and page.address and address(page.address)
+        except ValueError:
+            known = None
+        if not known:
+            raise CommandError("the address of the page in front is not known, or cannot be opened from outside")
+        return Command("web", known, "copy")
+
     def _spot(self, command: Command) -> Command:
         """Turn a position in the picture into a control like any other, so every check applies."""
         window = self.screen.active
@@ -300,6 +312,8 @@ class Draft:
         for command in commands:
             if command.verb == "file":
                 command = await asyncio.to_thread(self._file, command)
+            if command.verb == "tab" and command.arg == "copy":
+                command = await asyncio.to_thread(self._copy_tab)
             if command.verb == "tab" and command.tab is None:
                 command = self._beside(command.arg)
             if command.verb == "tap":
@@ -447,6 +461,8 @@ class Agent:
         self.now: Screen | None = None   # the newest look
         self.track: Playing | None = None
         self.tracking = False
+        self.tabs, self.tabs_first = Tabs(), Tabs()  # now, and before the first action
+        self.addresses: dict[Node, str] = {}  # of the tabs that were in front at some time
         self.photo: asyncio.Task[bytes | None] | None = None  # of the window before the first action of a step
         self.picture: bytes | None = None  # of the window in front, if it lists no controls
         self.idle = self.challenges = self.pictures = 0
@@ -989,6 +1005,7 @@ class Agent:
         h, before = self.hands, self.now or screen
         if not self.tracking:
             self.track, self.tracking = await self.senses.track(), True
+            self.tabs_first = await self._look_at_tabs() if tabs else Tabs()
         drawn = await self._drawn(before) if cmd.verb in {"key", "click"} else {}
         match cmd.verb:
             case "media":
@@ -1357,6 +1374,16 @@ class Agent:
             return self._record(label, "unseen", "the dialog has closed, but the file is not there yet")
         return self._record(label, "confirmed", f"it is saved: the file {files.short(path)} is there now")
 
+    async def _look_at_tabs(self) -> Tabs:
+        """Which tabs there are. The address of a page is known once it has been in front."""
+        tabs, shown = await asyncio.gather(_soon(self.senses.tabs, []), _soon(self.senses.pages, []))
+        for page in shown:
+            tab = next((t for t in tabs if t.selected and t.window.address == page.window.address), None)
+            if tab and page.address:
+                self.addresses[tab.node] = page.address
+        front = next((t.node for t in tabs if t.selected and t.window.active), None)
+        return Tabs(frozenset(t.node for t in tabs), front)
+
     async def _slide(self, label: str, screen: Screen, slider: Element, value: float) -> Outcome:
         h = self.hands
         if not await asyncio.to_thread(h.set_value, slider, value):
@@ -1487,11 +1514,13 @@ class Agent:
         except (RuntimeError, OSError):
             player = ""
         screen = self.now or await asyncio.to_thread(self.senses.see)
+        self.tabs = await self._look_at_tabs() if self.tabs_first.open else Tabs()
         reply = " ".join([*self.said[-3:], claim])
         front = guard.clean(screen.active.title) if screen.active else ""
         seen = "; ".join(f"“{at}” said: {said[:350]}" for at, said in list(self.seen.items())[-3:] if said and at not in front)
         return facts_of(goal, reply, self.outcomes, player, screen,
-                        self.history[0] if self.situated else "", "; ".join(filter(None, (seen, self.text))))
+                        self.history[0] if self.situated else "", "; ".join(filter(None, (seen, self.text))),
+                        self.tabs.copies(self.tabs_first, self.addresses))
 
     async def _doubt(self, claim: str, goal: str) -> tuple[str, bool]:
         """Why the claim does not hold, or nothing, and whether it admits that it was not done."""
