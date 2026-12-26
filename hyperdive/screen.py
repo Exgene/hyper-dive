@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import hypr
+from .apps import ROLES as APP_ROLES
 from .types import Window, Workspace
 
 try:  # first use from two threads at once would load GLib twice, and its types would not match
@@ -266,7 +267,9 @@ def apps() -> str:
         return "(unknown)"
     found = {a.get_id().removesuffix(".desktop"): clean(a.get_name(), 40)
              for a in Gio.AppInfo.get_all() if a.should_show() and a.get_id()}
-    return "\n".join(f"{i} ({n})" for i, n in sorted(found.items()) if not _private(i))
+    # Which app that is may change, so it is looked up when it is opened.
+    own = [f"{role} (the user's own {role}, whichever it is)" for role in APP_ROLES]
+    return "\n".join([*own, *(f"{i} ({n})" for i, n in sorted(found.items()) if not _private(i))])
 
 
 def observe(active: str | None = None, brief: bool = False, places: bool = False) -> Screen:
