@@ -32,7 +32,7 @@ def screen(cls="org.gnome.TextEditor", **kw):
 
 class Hands(DryHands):
     def __init__(self): self.log = []
-    def click(self, x, y, button="left", count=1): self.log.append(("click", x, y))
+    def click(self, x, y, button="left", count=1, held=""): self.log.append(("click", x, y))
     def type(self, text, terminal=False): self.log.append(("type", text))
     def key(self, combo): self.log.append(("key", combo))
     def open(self, app, new=False): self.log.append(("open", app, "new") if new else ("open", app))

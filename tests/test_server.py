@@ -15,7 +15,7 @@ from hyperdive.types import Providers, Transcript, UiEvent, Window
 
 class Hands(DryHands):
     def __init__(self): self.log = []
-    def click(self, x, y, button="left", count=1): self.log.append((x, y))
+    def click(self, x, y, button="left", count=1, held=""): self.log.append((x, y))
 
 
 class Planner:

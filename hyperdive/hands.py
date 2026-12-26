@@ -204,7 +204,7 @@ class DryHands:
     dry = True
     down_at = 0.0  # when a key or button last went down
 
-    def click(self, x: int, y: int, button: Button = "left", count: int = 1) -> None: pass
+    def click(self, x: int, y: int, button: Button = "left", count: int = 1, held: str = "") -> None: pass
     def point(self, x: int, y: int) -> None: pass
     def scroll(self, direction: str, amount: int = 3) -> None: pass
     def pointer(self) -> tuple[int, int] | None: return None
@@ -282,14 +282,19 @@ class RealHands(DryHands):
         for c in self.held[::-1]:
             self._set(c, False)
 
-    def click(self, x: int, y: int, button: Button = "left", count: int = 1) -> None:
+    def click(self, x: int, y: int, button: Button = "left", count: int = 1, held: str = "") -> None:
+        """held: keys that are down meanwhile, such as ctrl+shift."""
         self._wait_ready()
+        if held:
+            self._wake()
         hypr.move_cursor(x, y)
         time.sleep(self.SETTLE)
         for i in range(count):
             if i:
                 time.sleep(self.BETWEEN_CLICKS)
-            self._tap([self.e.BTN_LEFT if button == "left" else self.e.BTN_RIGHT])
+            self._tap([*(getattr(self.e, k) for k in (key_names(held) if held else [])), self.e.BTN_LEFT if button == "left" else self.e.BTN_RIGHT])
+        if held:
+            self.pressed_at = time.monotonic()
 
     def point(self, x: int, y: int) -> None:
         """Only move there. Some controls show up when the pointer comes near."""
@@ -333,13 +338,16 @@ class RealHands(DryHands):
         for one in combo.split():  # tmux takes a prefix and then a key
             self._press_keys(one)
 
-    def _press_keys(self, combo: str) -> None:
-        codes = [getattr(self.e, n) for n in key_names(combo)]
+    def _wake(self) -> None:
         if time.monotonic() - self.pressed_at > self.ALONE:
             # When another keyboard takes over, the app is told its layout, and of the first two keys the second is lost:
             # ctrl+a selected nothing, and the text was added instead of replacing what was there. Shift alone does nothing.
             self._tap([self.e.KEY_LEFTSHIFT])
             time.sleep(self.AWAKE)
+
+    def _press_keys(self, combo: str) -> None:
+        codes = [getattr(self.e, n) for n in key_names(combo)]
+        self._wake()
         self._tap(codes)
         self.pressed_at = time.monotonic()
 

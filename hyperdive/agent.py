@@ -34,7 +34,7 @@ float wN | fullscreen wN        turn it on or off
 close wN                        close a window
 web ADDRESS or WORDS            open an address, or search the web, in a new browser tab
 tab tN | close tN               go to an open browser tab from TABS, or close it; also tab next, tab previous, \
-tab copy (the page in front once more, in a new tab)
+tab copy (the page in front once more, in a new tab), tab open N (the link N from ELEMENTS, in a new tab)
 media ACTION                    control the music or video that is on, without its window: play, pause, stop, next, \
 previous, seek +10, seek -10, seek 1:30, restart, volume 40, volume +10, mute, unmute, shuffle on|off, repeat off|one|all
 set N VALUE                     set a slider from ELEMENTS
@@ -365,7 +365,7 @@ def _label(cmd: Command, screen: Screen, target: Element | None, tabs: Sequence[
         return f"{'choose the file' if how == 'open' else 'save as'} “{clean(files.short(Path(path)), 200)}”"
     if target:
         onto = f" onto “{clean(guard.drop_target(cmd, screen), 60)}”" if cmd.verb == "drag" else ""
-        return f"{cmd.verb} “{target.name or target.role}”{_whose(target, screen)}{onto}"
+        return f"{cmd.verb} “{target.name or target.role}”{_whose(target, screen)}{onto}{' in a new tab' if cmd.aside else ''}"
     ref, _, where = cmd.arg.partition(" ")
     if cmd.verb in WINDOW_VERBS and (window := screen.window(ref)):
         to = f" to workspace {where}" if cmd.verb == "move" else f" {where}" if where else ""
@@ -1122,7 +1122,9 @@ class Agent:
                 came = f", tab {cmd.tab + 1} of {len(tabs)}" + (f"; before, “{guard.clean(was.title)}” was selected" if was and was is not tabs[cmd.tab] else "")
                 return self._record(label, "confirmed", f"it is in front now{came}" if cmd.verb == "tab" else "closed")
             case "click":
-                if not by_pointer and target.role not in WRITABLE:
+                if cmd.aside and target.role != "link":
+                    raise RuntimeError("only a link can be opened in a new tab; use click")
+                if not by_pointer and not cmd.aside and target.role not in WRITABLE:
                     self.native = await asyncio.to_thread(h.activate, target)
                 if not self.native:
                     if target.offscreen:
@@ -1130,7 +1132,7 @@ class Agent:
                             raise RuntimeError("it is out of view and cannot be scrolled to")
                         await self._watch(0.5)
                         return self._record(label, "unchanged", "not clicked yet, only scrolled into view")
-                    await self._press(screen, target)
+                    await self._press(screen, target, held="ctrl+shift" if cmd.aside else "")  # so browsers bring the new tab to the front
             case "double": await self._press(screen, target, count=2)
             case "right": await self._press(screen, target, "right")
             case "set":
@@ -1413,13 +1415,13 @@ class Agent:
         return bool(fields) and not led and not guard.is_terminal(screen.active) and not any("focused" in e.states for e in screen.elements)
 
     async def _press(self, screen: Screen, target: Element, button: Button = "left", count: int = 1,
-                     at: tuple[int, int] | None = None) -> None:
+                     at: tuple[int, int] | None = None, held: str = "") -> None:
         """With the real pointer, so whatever is at that place gets it. Ask the app about it last."""
         if why := await asyncio.to_thread(self.senses.verify, target):
             raise RuntimeError(f"not clicked: {why}")
         if not self._in_front(screen):
             raise RuntimeError("a different window came to the front")
-        await asyncio.to_thread(self.hands.click, *(at or (target.x, target.y)), button, count)
+        await asyncio.to_thread(self.hands.click, *(at or (target.x, target.y)), button, count, held)
 
     async def _arrive(self, text: str, before: Screen) -> None:
         """Pasted text comes when the app gets to it, and Enter must not overtake it."""
