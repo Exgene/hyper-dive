@@ -20,6 +20,7 @@ OPENS = {"open", "web"}
 BUTTONS = {"button", "toggle button"}
 WRITABLE = guard.FIELDS | {"combo box"}
 TOGGLES = frozenset({"check box", "switch", "toggle button", "check menu item"})
+MENU = frozenset({"menu item", "check menu item", "radio menu item"})
 CHOICES = frozenset({"list item", "option", "menu item"})
 
 
@@ -135,6 +136,16 @@ def numbers(text: str) -> set[str]:
     """Those of two digits or more, in any script, without separators between thousands."""
     plain = "".join(str(d) if (d := unicodedata.digit(c, None)) is not None else c for c in text)
     return set(re.findall(r"\d{2,}", re.sub(r"(?<=\d),(?=\d)", "", plain)))
+
+
+def menu_closed(target: Element, before: Screen, after: Screen) -> bool:
+    """Whether a menu went away because something in it was chosen. Often nothing else shows that it worked."""
+    offered, there = ({(e.role, e.name) for e in s.elements if e.role in MENU and not e.offscreen} for s in (before, after))
+    return target.role in MENU and (target.role, target.name) in offered and not offered & there and not window_left(before, after)
+
+
+def window_left(before: Screen, after: Screen) -> bool:
+    return (before.active.address if before.active else "") != (after.active.address if after.active else "")
 
 
 def only_focus(seen: str) -> bool:

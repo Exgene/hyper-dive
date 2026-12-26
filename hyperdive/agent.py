@@ -16,7 +16,7 @@ from .errand import GUIDE, Notes, Remembering
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
-from .outcome import Tabs, SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, report, review, numbers, same_control, typed, window_done, written
+from .outcome import menu_closed, Tabs, SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, report, review, numbers, same_control, typed, window_done, written
 from .screen import Box, Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -38,8 +38,8 @@ tab copy (the page in front once more, in a new tab)
 media ACTION                    control the music or video that is on, without its window: play, pause, stop, next, \
 previous, seek +10, seek -10, seek 1:30, restart, volume 40, volume +10, mute, unmute, shuffle on|off, repeat off|one|all
 set N VALUE                     set a slider from ELEMENTS
-file open NAME or PATH          in a file dialog: choose this file of the user. No need to look for it in the lists
-file save NAME                  in a file dialog: save under this name, with its ending, or a whole path
+file open NAME or PATH          in a file dialog: choose this file of the user, instead of clicking or typing there
+file save NAME                  in a file dialog: save under this name, with its ending, or a whole path, instead of typing there
 run COMMAND                     run a shell command in a new terminal window. You cannot read its output
 type TEXT                       type into the focused field, in the language the user wants
 key COMBO                       e.g. key ctrl+l, key enter
@@ -940,7 +940,7 @@ class Agent:
         self.filled = self.filled or outcome.worked and (cmd.verb in {"type", "set"} or bool(target and target.role in CHOICES | TOGGLES))
         if self.risky and target and cmd.verb in CLICKS and outcome.worked:
             self.spent[target.name] = True  # it did something, so pressing it again is a new action
-        if outcome.worked and (cmd.verb == "type" or self.risky and target and cmd.verb in CLICKS):
+        if outcome.worked and (cmd.verb in {"type", "file"} or self.risky and target and cmd.verb in CLICKS):
             self.worked[label] = outcome.fact
         if cmd.verb in {"type", "key"}:
             self.recent.append(cmd)
@@ -1024,6 +1024,8 @@ class Agent:
             return False
         if label not in self.worked or label in self.reminded or self.notes or self.last and self.last.label == label:
             return False
+        if cmd.verb == "file":
+            return True
         if cmd.verb != "type":
             return target is not None and len(target.name) > 2  # not the keys of a calculator
         now, text = self.now, guard.fold(cmd.arg)
@@ -1246,6 +1248,10 @@ class Agent:
                 seen = f"“{old}” took effect. The same button now says “{new}”, and pressing it again may undo that"
             else:
                 seen = seen.replace(f"“{flip.old}” became “{flip.new}”", f"it took effect: the button “{old}” is now “{new}”, which would undo it")
+        if cmd.verb == "click" and self.now and menu_closed(target, before, self.now):
+            rest = [p for p in seen.split("; ") if p and not p.startswith(("gone: ", "the keyboard is in", "no longer"))]
+            self.worked[label] = "; ".join([f"“{guard.clean(target.name)}” was chosen, and its menu has closed", *rest])
+            return self._record(label, "changed", self.worked[label])
         if cmd.verb == "drag" and (told := self._moved(target)):
             return self._record(label, "changed", "; ".join(filter(None, [told, seen])))
         if seen:
@@ -1466,9 +1472,13 @@ class Agent:
         end = time.monotonic() + self.WRITTEN
         while how == "save" and (files.Stamp.of(path) in (old, files.Stamp()) or files.Stamp.of(path).size == 0) and time.monotonic() < end:
             await asyncio.sleep(0.05)
-        await self._watch(PATIENCE["click"] if how == "open" else 0.4)
-        if how == "open":
-            return self._record(label, "confirmed", f"it was chosen and the dialog has closed. {self.senses.changes(screen, self.now)}")
+        await self._watch(0.4)
+        if how == "open":  # most apps then show its name, a moment later
+            end = time.monotonic() + self.CONTENT
+            while path.name not in self.now.text() and time.monotonic() < end:
+                await self._watch(0.2)
+            to = f"“{guard.clean(self.now.active.title)}”" if self.now.active else "the app"
+            return self._record(label, "confirmed", f"the file was handed over and is attached now: {to} has received “{guard.clean(path.name)}”, and the dialog has closed")
         if files.Stamp.of(path) in (old, files.Stamp()):
             return self._record(label, "unseen", "the dialog has closed, but the file is not there yet")
         return self._record(label, "confirmed", f"it is saved: the file {files.short(path)} is there now")
