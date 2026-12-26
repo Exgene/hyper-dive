@@ -1,6 +1,7 @@
 """Sarvam: planner models, Prism decisions and Bulbul speech."""
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
@@ -56,6 +57,8 @@ class JudgeReply(BaseModel):
 
 
 class SarvamJudge:
+    BUSY = (0.15, 0.3, 0.6)  # seconds until it is asked again
+
     def __init__(self, key: str, model: str = JUDGE_MODEL,
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.model = model
@@ -70,8 +73,12 @@ class SarvamJudge:
         request = JudgeRequest(model=self.model, state=state, questions={
             n: YesNoQuestion(instructions=q) for n, q in zip(names, questions, strict=True)})
         with self.net.request():
-            r = await self.net.http.post("systemone", content=request.model_dump_json(),
-                                         headers=JSON)
+            # Too many at once are refused within 0.1 s. Whoever asks has a time limit of their own.
+            for wait in (*self.BUSY, None):
+                r = await self.net.http.post("systemone", content=request.model_dump_json(), headers=JSON)
+                if wait is None or r.status_code not in (429, 503):
+                    break
+                await asyncio.sleep(wait)
             await self.net.check(r)
             answers = JudgeReply.model_validate_json(r.content).answers
         if not answers.keys() >= set(names):
