@@ -9,10 +9,11 @@ from urllib.parse import urlencode
 
 from pydantic import BaseModel, ValidationError
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed, WebSocketException
+from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
 from ..types import ProviderError, Transcript
 from ..voice import Reply, SessionLost, SpeechSession, Turn
+from .meter import Meter, meter
 
 URL = "wss://api.sarvam.ai/speech-to-text-realtime/ws"
 MODEL = "saaras:v4"
@@ -37,8 +38,8 @@ class ServerEvent(BaseModel):
 
 
 class SarvamSession:
-    def __init__(self, ws: ClientConnection, language: str) -> None:
-        self._ws, self._language = ws, language
+    def __init__(self, ws: ClientConnection, language: str, count: Meter | None = None) -> None:
+        self._ws, self._language, self._count = ws, language, count
         self._started = 0   # utterances so far; the server numbers them from 0
 
     async def _send(self, data: bytes | ClientEvent) -> None:
@@ -48,6 +49,8 @@ class SarvamSession:
             raise SessionLost(str(e)) from e
 
     async def start(self, language: str) -> int:
+        if self._count:
+            self._count.ask()
         if language != self._language:
             await self._send(ClientEvent(event="config.update", language_code=language))
             self._language = language
@@ -69,9 +72,13 @@ class SarvamSession:
                 if event.event == "transcript.partial":
                     yield Reply(event.utterance_idx, "partial", event.text)
                 elif event.event == "transcript.final":
+                    if self._count:
+                        self._count.answered()
                     yield Reply(event.utterance_idx, "finished", event.text)
                 elif event.event == "error" and event.is_fatal:
                     reason = event.message or event.code
+                    if self._count:
+                        self._count.refused(0, f"{event.code} {event.message}")
                     if event.code.startswith("invalid"):
                         raise ProviderError(f"speech recognition refused: {reason}")
                     raise SessionLost(reason)
@@ -96,7 +103,7 @@ class SarvamSession:
 
 class SarvamTranscriber:
     def __init__(self, api_key: str, model: str = MODEL) -> None:
-        self._key, self._model = api_key, model
+        self._key, self._model, self._count = api_key, model, meter(f"Sarvam {model}")
         self._language = "auto"
         self._ready: asyncio.Task[SarvamSession] | None = None
         self._keeper: asyncio.Task[None] | None = None
@@ -170,5 +177,7 @@ class SarvamTranscriber:
             ws = await connect(f"{URL}?{query}", additional_headers={"api-subscription-key": self._key},
                                open_timeout=CONNECT_TIMEOUT, close_timeout=1)
         except (OSError, WebSocketException) as e:  # TimeoutError is an OSError
+            if self._count and isinstance(e, InvalidStatus):
+                self._count.refused(e.response.status_code, (e.response.body or b"").decode(errors="replace"))
             raise ProviderError(f"speech recognition is unreachable: {str(e) or type(e).__name__}") from e
-        return SarvamSession(ws, language)
+        return SarvamSession(ws, language, self._count)

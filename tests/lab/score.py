@@ -6,8 +6,11 @@ import os
 import re
 import time
 
+from hyperdive.providers.meter import ledger
 from hyperdive.types import Judge
 from pydantic import BaseModel
+
+SERVICE = (os.environ.get("EVAL_HOST", "api.sarvam.ai"), int(os.environ.get("EVAL_PORT", "443")))  # who has to answer before anything is measured
 
 
 class Score(BaseModel):
@@ -66,7 +69,7 @@ async def online(patience: float = 40) -> None:
     end = time.monotonic() + patience
     while time.monotonic() < end:
         try:
-            _, out = await asyncio.wait_for(asyncio.open_connection("api.sarvam.ai", 443), 4)
+            _, out = await asyncio.wait_for(asyncio.open_connection(*SERVICE), 4)
             return out.close()
         except OSError:
             await asyncio.sleep(2)
@@ -77,6 +80,8 @@ count = 0
 
 def record(score: Score) -> None:
     global count
+    if (calls := ledger()) and calls.stopped:  # it may have failed for that reason alone, so it says nothing
+        return
     count += 1
     if path := os.environ.get("EVAL_OUT"):
         with open(path, "a") as out:

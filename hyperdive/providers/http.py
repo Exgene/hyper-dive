@@ -4,11 +4,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from functools import partial
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
 from ..types import ProviderError
+from .meter import CountedClient, meter
 
 JSON = {"content-type": "application/json"}
 KEEP_IDLE = 600  # seconds; a new connection costs about 160 ms
@@ -35,7 +37,8 @@ class Connections:
                  read_timeout: float, warm_path: str = "models",
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.name, self.size, self.warm_path = name, size, warm_path
-        self.http = httpx.AsyncClient(
+        count = meter(name)
+        self.http = (partial(CountedClient, count, warm_path) if count else httpx.AsyncClient)(
             base_url=base_url, headers=headers, transport=transport,
             timeout=httpx.Timeout(read_timeout, connect=5),
             limits=httpx.Limits(max_keepalive_connections=size, keepalive_expiry=KEEP_IDLE))

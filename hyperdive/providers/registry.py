@@ -1,7 +1,8 @@
 """Which providers exist and what each can do.
 
 To add one: write a class that implements a protocol from hyperdive/types.py, then call
-register(Provider("name", planner=..., judge=...)) with a function that builds it.
+register(Provider("name", planner=..., judge=...)) with a function that builds it. Send requests through
+http.Connections, or evals cannot count them (see meter.py).
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 from typing import Literal, Self, TypeVar, get_args
 
 from ..types import Embedder, Judge, Planner, ProviderError, Searcher, Speaker, Transcriber
+from .meter import serving
 
 T = TypeVar("T")
 Env = Mapping[str, str]
@@ -59,11 +61,16 @@ def register(provider: Provider) -> None:
     REGISTRY[provider.name] = provider
 
 
-def require(factory: Callable[[Choice, Env], T] | None, role: Role, choice: Choice) -> Callable[[Choice, Env], T]:
+def require(factory: Callable[[Choice, Env], T] | None, role: Role, choice: Choice, use: str = "") -> Callable[[Choice, Env], T]:
+    """use: what it is counted as in evals, if several uses share a role."""
     if factory is None:
         able = ", ".join(sorted(p.name for p in REGISTRY.values() if getattr(p, role)))
         raise ProviderError(f"{choice.provider or 'an empty name'} cannot be used as {role}. Available: {able}")
-    return factory
+
+    def build(choice: Choice, env: Env) -> T:
+        with serving(use or role):
+            return factory(choice, env)
+    return build
 
 
 def api_key(variable: str, env: Env, where: str = "") -> str:
