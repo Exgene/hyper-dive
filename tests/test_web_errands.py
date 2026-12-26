@@ -40,3 +40,11 @@ def test_a_box_in_a_list_drawn_anew_is_the_same_box():
         return Screen([Window("0x1", "helium", "My list", 1, 0, 0, 900, 900, active=True)], boxes, nodes=frozenset(b.node for b in boxes if b.node))
     assert changes(drawn("a"), drawn("b", "Buy rice")) == "“Buy rice” is now checked"
     assert changes(drawn("a"), drawn("b")) == ""
+
+
+def test_one_more_of_the_same_in_a_list_drawn_anew_is_told_as_that():
+    def drawn(turn: str, *names: str) -> Screen:
+        rows = [Element(n, "button", name, 5, 20 * n, node=(turn, str(n))) for n, name in enumerate(names, 1)]
+        return Screen([Window("0x1", "helium", "My list", 1, 0, 0, 900, 900, active=True)], rows, nodes=frozenset(r.node for r in rows if r.node))
+    assert changes(drawn("a", "Rent", "Rice"), drawn("b", "Rent", "Rice", "Rent")) == "new: “Rent”"
+    assert changes(drawn("a", "Rent", "Rice", "Rent"), drawn("b", "Rent", "Rice")) == "gone: “Rent”"

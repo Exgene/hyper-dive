@@ -125,7 +125,7 @@ class Element:
 
 @dataclass(frozen=True)
 class Words:
-    """Text that is not a control. It comes after the element with this id (0: before all)."""
+    """Text that is not a control. It comes after so many elements (0: before all)."""
     text: str
     after: int
     heading: bool = False
@@ -203,8 +203,8 @@ class Screen:
                 lines.append("  not visible now: " + " | ".join(unseen))
                 unseen.clear()
 
-        for e in [*self.elements, None]:
-            while word and (e is None or word.after < e.id):
+        for at, e in enumerate([*self.elements, None]):
+            while word and (e is None or word.after <= at):
                 flush()
                 lines.append(f"# {word.text}" if word.heading else f'  "{word.text}"')
                 word = next(words)
@@ -434,12 +434,13 @@ def changes(before: Screen, after: Screen, focus: bool = True) -> str:
     went = [e for k, e in old.items() if k not in new and e.node not in after.nodes]
     kept = [(old[k], e) for k, e in new.items() if k in old]
     # Many pages draw a whole list anew when one thing in it changes. What is there under the same name is the same.
-    for name in [n for n, many in Counter((e.role, e.name) for e in came).items() if many == 1 and n[1]]:
-        if len(same := [e for e in went if (e.role, e.name) == name]) == 1:
-            b = next(e for e in came if (e.role, e.name) == name)
-            kept.append((same[0], b))
-            came.remove(b)
-            went.remove(same[0])
+    for name in {(e.role, e.name) for e in came if e.name}:
+        mine, others = ([e for e in some if (e.role, e.name) == name] for some in (went, came))
+        if len(mine) == len(others):
+            kept += zip(mine, others)
+        both = min(len(mine), len(others))  # if there is one more or less of them now, nobody can tell which is which
+        came = [e for e in came if e not in others[:both]]
+        went = [e for e in went if e not in mine[:both]]
     counted: list[str] = []
     for a, b in kept:
         if a.name != b.name and _still(_bare(a.name)) == _still(_bare(b.name)):
@@ -957,7 +958,7 @@ class Tree:
                 facts = next(answers) or {}
                 item = replace(item, range=_range(facts), value=clean(str(facts.get("valuetext", ""))))
             if role in HAS_TEXT:
-                item = replace(item, value=clean((next(answers) or "").replace("\ufffc", " ")) or item.value)
+                item = replace(item, value=clean(self._with_parts(n, next(answers) or "")) or item.value)
             items.append(item)
         above: Item | None = None
         for i in items:
@@ -966,6 +967,16 @@ class Tree:
             elif above and _repeats(i.name, above.name) or i.name and not any(c.isalnum() for c in i.name):
                 self.labels.add(i.node)
         return self._place(self._name_all(items), window, scale)
+
+    def _with_parts(self, node: Node, text: str, deep: int = 3) -> str:
+        """An editor keeps each line in an object of its own, and its text only has a mark where that is."""
+        if "\ufffc" not in text or not deep:
+            return text.replace("\ufffc", " ")
+        parts = [Node(*c) for c in self._ask([Call(node, ACCESSIBLE, "GetChildren")])[0] or []][:20]
+        self._learn(parts)
+        parts = [p for p in parts if self.roles.get(p) != STATIC]  # plain words are in the text already
+        inner = iter([self._with_parts(p, said or "", deep - 1) for p, said in zip(parts, self._ask([_text(p) for p in parts]))])
+        return re.sub("\ufffc", lambda _: f" {next(inner, '')} ", text)
 
     def _learn(self, nodes: list[Node]) -> None:
         if len(self.roles) > 50_000:
@@ -1316,6 +1327,11 @@ def _number(out: list[_Found | Words], titles: list[str]) -> View:
         gone = {id(f) for f in found[MAX_ELEMENTS * 2 // 3:-MAX_ELEMENTS // 3]}
         out = [f for f in out if id(f) not in gone]
     alike = Counter((f.section, f.element.role, f.element.name) for f in found)
+    # On a keypad or a calendar, "click 3" must not mean the third control when there is a key "3". So that one is number 3.
+    own = {n for n, times in Counter(f.element.name for f in out if isinstance(f, _Found)).items()
+           if times == 1 and n.isascii() and n.isdecimal() and str(int(n)) == n and int(n) <= 1000}
+    first = next((first for first in range(1, 802, 200) if not {int(n) for n in own} & {*range(first, first + MAX_ELEMENTS)}), 0)
+    first, own = (first, own) if first else (1, set())
     elements: list[Element] = []
     words: list[Words] = []
     previous: _Found | None = None  # the last name that is there only once
@@ -1345,6 +1361,6 @@ def _number(out: list[_Found | Words], titles: list[str]) -> View:
             elif isinstance(following, Words) and not following.heading:
                 context, beside = f"before {following.text}", following.read_from
         said = None
-        elements.append(replace(e, id=len(elements) + 1, context=clean(context),
+        elements.append(replace(e, id=int(e.name) if e.name in own else first + len(elements), context=clean(context),
                                 beside=tuple(b for b in beside if b[0] != e.node)[:4]))
     return View(elements, words, cut or texts > MAX_WORDS)
