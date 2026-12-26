@@ -32,7 +32,7 @@ KEYS |= {f"f{i}": f"F{i}" for i in range(1, 13)}
 
 
 def key_names(combo: str) -> list[str]:
-    names = [KEYS.get(k.strip().lower()) for k in combo.split("+")]
+    names = [KEYS.get(k.strip().lower()) for k in re.sub(r"\+\+$", "+plus", combo).split("+")]
     if not names or None in names:
         raise ValueError(f"unknown key: {combo}")
     return ["KEY_" + n for n in names]
@@ -116,6 +116,22 @@ class Clipboard:
             else:
                 _run(["wl-copy", "--clear"])
 
+    def settled(self) -> None:
+        """Give it back now: what is copied or pasted next must be the user's, and must not be replaced a moment later."""
+        with self.lock:
+            if timer := self.timer:
+                timer.cancel()
+                self._restore(timer)
+
+    def text(self) -> str | None:
+        """What was copied, if it is text."""
+        clip = self._read()
+        return clip.data.decode(errors="replace") if clip and clip.kind.startswith(("text/", "UTF8")) and not clip.sensitive else None
+
+    def put(self, text: str) -> None:
+        self.settled()
+        self._write(Clip("text/plain;charset=utf-8", text.encode()))
+
     def close(self) -> None:
         if timer := self.timer:
             timer.join()
@@ -169,6 +185,10 @@ class DryHands:
     def click(self, x: int, y: int, button: Button = "left", count: int = 1) -> None: pass
     def point(self, x: int, y: int) -> None: pass
     def scroll(self, direction: str, amount: int = 3) -> None: pass
+    def pointer(self) -> tuple[int, int] | None: return None
+    def drag(self, start: tuple[int, int], end: tuple[int, int]) -> None: pass
+    def copied(self) -> str | None: return None
+    def copy(self, text: str) -> None: pass
     def key(self, combo: str) -> None: key_names(combo)
     def type(self, text: str, terminal: bool = False) -> None: pass
     def press_all(self, combos: list[str]) -> None: pass
@@ -184,6 +204,7 @@ class DryHands:
     def set_value(self, element: screen.Element, value: float) -> bool: return False
     def scroll_to(self, element: screen.Element) -> bool: return False
     def keyboard_to(self, element: screen.Element) -> bool: return False
+    def scroll_to_text(self, text: str) -> bool: return False
     def arrange(self, verb: str, address: str, where: str = "") -> None: pass
     def release(self) -> None: pass
     def close(self) -> None: pass
@@ -196,6 +217,7 @@ class RealHands(DryHands):
     SETTLE = 0.01  # let the app see the pointer arrive before the button goes down
     HOLD = 0.008
     BETWEEN_CLICKS = 0.04
+    STEPS, PER_STEP, PICK_UP = 20, 0.015, 0.12  # of a drag
     ALONE, AWAKE = 2.0, 0.04  # seconds after which someone may have used the real keyboard, and that an app needs to turn to ours
     AFTER_PASTE = 0.05  # apps fetch pasted text asynchronously: a following Enter must not overtake it
 
@@ -204,7 +226,7 @@ class RealHands(DryHands):
         self.e = e
         keys = [getattr(e, "KEY_" + n) for n in set(KEYS.values())]
         self.ui = UInput({e.EV_KEY: keys + [e.BTN_LEFT, e.BTN_RIGHT],
-                          e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL]}, name=self.NAME)
+                          e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL, e.REL_HWHEEL]}, name=self.NAME)
         self.ready_at = time.monotonic() + self.ADOPT
         self.held: list[int] = []
         self.pressed_at = 0.0
@@ -250,11 +272,41 @@ class RealHands(DryHands):
     def scroll(self, direction: str, amount: int = 3) -> None:
         self._wait_ready()
         for _ in range(max(1, min(amount, 20))):
-            self.ui.write(self.e.EV_REL, self.e.REL_WHEEL, 1 if direction == "up" else -1)
+            self.ui.write(self.e.EV_REL, self.e.REL_HWHEEL if direction in {"left", "right"} else self.e.REL_WHEEL,
+                          1 if direction in {"up", "right"} else -1)
             self.ui.syn()
             time.sleep(0.005)
 
+    def pointer(self) -> tuple[int, int] | None:
+        return hypr.cursor()
+
+    def drag(self, start: tuple[int, int], end: tuple[int, int]) -> None:
+        """Slowly and in steps: apps start a drag only after some way, and look for a target on every move."""
+        self._wait_ready()
+        hypr.move_cursor(*start)
+        time.sleep(self.SETTLE)
+        try:
+            self._set(self.e.BTN_LEFT, True)
+            time.sleep(self.PICK_UP)
+            for i in range(1, self.STEPS + 1):
+                hypr.move_cursor(*(round(a + (b - a) * i / self.STEPS) for a, b in zip(start, end)))
+                time.sleep(self.PER_STEP)
+            time.sleep(self.PICK_UP)
+        finally:
+            self.release()
+
+    def copied(self) -> str | None:
+        return self.clipboard.text()
+
+    def copy(self, text: str) -> None:
+        self.clipboard.put(text)
+
     def key(self, combo: str) -> None:
+        if combo.lower().replace("shift+", "") in {"ctrl+c", "ctrl+x", "ctrl+v"}:
+            self.clipboard.settled()
+        self._press_keys(combo)
+
+    def _press_keys(self, combo: str) -> None:
         codes = [getattr(self.e, n) for n in key_names(combo)]
         if time.monotonic() - self.pressed_at > self.ALONE:
             # When another keyboard takes over, the app is told its layout, and of the first two keys the second is lost:
@@ -268,7 +320,7 @@ class RealHands(DryHands):
         # Paste, so Devanagari, Kannada, Tamil etc. work under any keyboard layout.
         try:
             self.clipboard.lend(text)
-            self.key("ctrl+shift+v" if terminal else "ctrl+v")
+            self._press_keys("ctrl+shift+v" if terminal else "ctrl+v")
             time.sleep(self.AFTER_PASTE)
         finally:
             self.clipboard.give_back_soon()
@@ -324,6 +376,9 @@ class RealHands(DryHands):
 
     def keyboard_to(self, element: screen.Element) -> bool:
         return screen.focus(element)
+
+    def scroll_to_text(self, text: str) -> bool:
+        return screen.locate(text, bring=True) is not None
 
     def workspace(self, target: str) -> None:
         hypr.go_to(target)

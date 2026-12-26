@@ -10,7 +10,7 @@ _I = "org.gnome.Mutter.RemoteDesktop.Session"; _call(_path, _I, "Start")
 class _FakeUInput:  # input goes to the private desktop only
     def __init__(s, *a, **k): pass
     def write(s, t, c, v):
-        if t == 2: _call(_path, _I, "NotifyPointerAxisDiscrete", GLib.Variant("(ui)", (0, -v)))
+        if t == 2: _call(_path, _I, "NotifyPointerAxisDiscrete", GLib.Variant("(ui)", (1, v) if c == 6 else (0, -v)))
         elif c in (0x110, 0x111): _call(_path, _I, "NotifyPointerButton", GLib.Variant("(ib)", (c, bool(v))))
         else: _call(_path, _I, "NotifyKeyboardKeycode", GLib.Variant("(ub)", (c, bool(v))))
     def syn(s): pass

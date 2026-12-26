@@ -51,12 +51,14 @@ class Senses:
     players: Callable[[], Sequence[media.Playing]] = media.players
     tabs: Callable[[], Sequence[web.Tab]] = web.tabs
     read: Callable[[Window, str], str] = web.read
+    sizes: Callable[[Sequence[screens.Node]], list[screens.Box | None]] = screens.sizes
+    locate: Callable[[str], screens.Box | None] = screens.locate
 
     @staticmethod
     def of(see: Callable[[], Screen]) -> Senses:
         """Everything read through one function, for a screen that is not the real one."""
         return Senses(see, lambda before, timeout: see(), lambda a, b: "" if a.text() == b.text() else "the screen changed",
-                      lambda element: "", lambda: "", lambda: [], lambda: [], lambda window, about: "")
+                      lambda element: "", lambda: "", lambda: [], lambda: [], lambda window, about: "", lambda nodes: [], lambda text: None)
 
     async def track(self) -> media.Playing | None:
         """The player that matters most. Playback never gets in the way of a task."""
@@ -227,6 +229,8 @@ ASKS_TO_ACT = ("Does this request ask to do, open, show or change something on t
                "Is this request an instruction to carry out, and not a question to answer?")
 THERE_AND_BACK = ("Does the user want to end up at a window, tab or workspace that was shown before, after going to another one?",
                   "Does this request ask to return or go back to a window, tab or workspace?")
+SEVERAL_STEPS = ("Does the user want to go further than one tab, such as two tabs on or to the last one?",
+                 "Does this request ask to move more than one step?")
 SURE = 0.8  # requests that meant it scored 0.86 or more, others 0.75 or less
 
 

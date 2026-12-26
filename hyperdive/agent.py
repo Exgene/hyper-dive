@@ -6,14 +6,15 @@ import time
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from statistics import median
 from datetime import datetime
 
 from . import apps as programs, guard, hypr, picture, skills, web
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
-from .outcome import ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
-from .screen import Node, Element, Screen, apps, clean, observe
+from .outcome import SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, review, numbers, same_control, typed, window_done, written
+from .screen import Box, Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
 from .types import ChatMessage, Judge, Planner, Window
@@ -29,14 +30,20 @@ place wN left|right|up|down     move a window within its workspace
 float wN | fullscreen wN        turn it on or off
 close wN                        close a window
 web ADDRESS or WORDS            open an address, or search the web, in a new browser tab
-tab tN | close tN               go to an open browser tab from TABS, or close it
+tab tN | close tN               go to an open browser tab from TABS, or close it; also tab next, tab previous
 media ACTION                    control the music or video that is on, without its window: play, pause, stop, next, \
 previous, seek +10, seek -10, seek 1:30, restart, volume 40, volume +10, mute, unmute, shuffle on|off, repeat off|one|all
 set N VALUE                     set a slider from ELEMENTS
 run COMMAND                     run a shell command in a new terminal window. You cannot read its output
 type TEXT                       type into the focused field, in the language the user wants
 key COMBO                       e.g. key ctrl+l, key enter
-scroll up | down | top | bottom
+scroll up | down | left | right | top | bottom
+scroll down little              the same for "a bit" or "slightly", in any direction
+scroll right in N or in TEXT    scroll only the list, table or panel that has this element or text
+scroll to TEXT                  go to where this page says TEXT
+hover N                         move the pointer onto it without clicking, for what only shows then
+drag N M or drag N TEXT         drag an element onto another, or to where TEXT is, such as the heading of a list
+copy TEXT                       put this text on the clipboard; for what is selected use key ctrl+c
 read WORDS                      get the parts of this page or document that mention WORDS, also out of view; read alone: its text
 wait MS
 look                            stop here and see the updated screen
@@ -63,7 +70,7 @@ SEE = "\nsee                             use this if what you need is not in ELE
 
 
 # Doing one of these twice can send, buy or open twice. Scrolling and keys may need repeating.
-ONCE = CLICKS | {"type", "open", "web", "run", "close", "float", "fullscreen", "move"}
+ONCE = CLICKS | {"drag", "type", "open", "web", "run", "close", "float", "fullscreen", "move"}
 
 # Several of these in turns can lead back to where they began.
 ROUND_TRIP = CLICKS | {"web", "tab", "open"}
@@ -72,12 +79,16 @@ ROUND_TRIP = CLICKS | {"web", "tab", "open"}
 SWITCHES = {"focus", "tab", "open", "workspace"}
 
 # These go to whatever window is in front, so it must still be the expected one.
-TO_FRONT = CLICKS | {"type", "key", "scroll"}
+TO_FRONT = CLICKS | {"type", "key", "scroll", "hover", "drag"}
 
 NOTCH = 80  # pixels a page moves for one notch of the wheel
 
+# What these do in a field, which no app tells.
+CURSOR = {"ctrl+a": "all text of the field is selected: what is typed or pasted next replaces it",
+          **dict.fromkeys(("end", "ctrl+end"), "the cursor is at the end now"), **dict.fromkeys(("home", "ctrl+home"), "the cursor is at the beginning now")}
+
 # Seconds to wait for the first sign of an effect. It ends as soon as there is one.
-PATIENCE = {"click": 3.0, "double": 3.0, "right": 1.0, "type": 1.0, "set": 0.6, "scroll": 0.6, "enter": 4.0}
+PATIENCE = {"click": 3.0, "double": 3.0, "right": 1.0, "type": 1.0, "set": 0.6, "scroll": 0.6, "hover": 1.0, "drag": 1.5, "enter": 4.0, "f5": 3.0, "ctrl+r": 3.0, "ctrl+shift+r": 3.0}
 
 
 @dataclass(frozen=True)
@@ -222,6 +233,15 @@ class Draft:
             return f"in pixels of this {picture.SIDE}x{picture.SIDE} picture"
         return "each from 0 to 1000 across the picture"
 
+    def _beside(self, way: str) -> Command:
+        """The next or previous tab of the window in front. After the last comes the first."""
+        front = self.screen.active
+        mine = [i for i, t in enumerate(self.tabs) if front and t.window.address == front.address]
+        at = next((n for n, i in enumerate(mine) if self.tabs[i].selected), None)
+        if at is None:
+            raise CommandError("there is no browser tab in front")
+        return Command("tab", f"t{mine[(at + (1 if way == 'next' else -1)) % len(mine)] + 1}", way)
+
     def _spot(self, command: Command) -> Command:
         """Turn a position in the picture into a control like any other, so every check applies."""
         window = self.screen.active
@@ -249,6 +269,8 @@ class Draft:
 
     def _add(self, commands: list[Command]) -> None:
         for command in commands:
+            if command.verb == "tab" and command.tab is None:
+                command = self._beside(command.arg)
             if command.verb == "tap":
                 command = self._spot(command)
             # Start every check now, so a chain of actions waits for one round trip, not many.
@@ -283,9 +305,10 @@ async def _soon[T](read: Callable[[], T], otherwise: T) -> T:
 def _label(cmd: Command, screen: Screen, target: Element | None, tabs: Sequence[Tab] = ()) -> str:
     """What the user reads while it happens, and before approving it."""
     if cmd.tab is not None and cmd.tab < len(tabs):
-        return f"{cmd.verb} tab “{clean(tabs[cmd.tab].title, 60)}”"
+        return " ".join(filter(None, [cmd.verb if not cmd.step else "", cmd.step, "tab"])) + f" “{clean(tabs[cmd.tab].title, 60)}”"
     if target:
-        return f"{cmd.verb} “{target.name or target.role}”{_whose(target, screen)}"
+        onto = f" onto “{clean(guard.drop_target(cmd, screen), 60)}”" if cmd.verb == "drag" else ""
+        return f"{cmd.verb} “{target.name or target.role}”{_whose(target, screen)}{onto}"
     ref, _, where = cmd.arg.partition(" ")
     if cmd.verb in WINDOW_VERBS and (window := screen.window(ref)):
         to = f" to workspace {where}" if cmd.verb == "move" else f" {where}" if where else ""
@@ -402,6 +425,7 @@ class Agent:
         self.on_page = False             # the last click was on a place in a page that lists its controls, but not this one
         self.left: list[tuple[Place, Screen]] = []  # what each switch left, and the look it was planned on, since the last deed
         self.unsure = False              # nobody could tell whether the last action was already all
+        self.stepped = ""                # which way the last action went from tab to tab
         self.returns = 0                 # switches back that were not made
         self.worked: dict[str, str] = {}  # what was entered or pressed with approval, and what came of it
         self.reminded: set[str] = set()  # those of them that were planned once more
@@ -666,6 +690,9 @@ class Agent:
                 and self.last.screen is not screen):  # twice within one plan is on purpose
             self._note(f"{label}: not repeated, it has worked. Use done, unless the user asked for it more than once")
             return "look"
+        if cmd.step and self.last and self.last.screen is not screen and self.stepped == cmd.step:
+            if not await means(self.judge, goal, await asyncio.to_thread(self.senses.playing), SEVERAL_STEPS):
+                return f"{self.last.label} is in front now"
         if cmd.verb != "key":
             self.entered = None
         here = self._place(self.now or screen, draft.tabs)
@@ -702,7 +729,7 @@ class Agent:
             verdict = guard.Verdict("ask", "something was closed just now, and this closes one more", always=True)
         if verdict.off_goal and label not in self.turned_down:
             self.turned_down.add(label)  # if the planner insists, the user decides
-            why = "it does not serve the request" if target and not guard.NAMELESS.fullmatch(target.name.casefold()) else verdict.why
+            why = "it does not serve the request" if target and not guard.closes_tab(target, screen) and not guard.NAMELESS.fullmatch(target.name.casefold()) else verdict.why
             self._record(label, "skipped", f"not pressed: {why}. Is there another way?")
             return "look"
         if verdict.action == "allow" and self._turns_page(cmd, target) and (song := await self._about_playing(goal)):
@@ -773,6 +800,7 @@ class Agent:
         if cmd.verb not in {"type", "key"}:  # a place that the page does not list as a control may still listen to keys
             self.on_page = bool(target and cmd.verb == "click" and target.id > 1000 and _in_page(screen, target))
         self.last = Done(label, screen, outcome, target)
+        self.stepped = cmd.step
         if cmd.verb in SWITCHES and outcome.worked:
             self._no_longer_in_front(outcome)
             # The same plan may leave again at once, so what is here must be read now.
@@ -910,6 +938,7 @@ class Agent:
         h, before = self.hands, self.now or screen
         if not self.tracking:
             self.track, self.tracking = await self.senses.track(), True
+        drawn = await self._drawn(before) if cmd.verb in {"key", "click"} else {}
         match cmd.verb:
             case "media":
                 was = await self.senses.track()
@@ -931,7 +960,9 @@ class Agent:
             case "tab" | "close" if cmd.tab is not None:
                 await asyncio.to_thread(h.switch_tab if cmd.verb == "tab" else h.close_tab, tabs[cmd.tab])
                 self.now = await asyncio.to_thread(self.senses.see)
-                return self._record(label, "confirmed", "it is in front now" if cmd.verb == "tab" else "closed")
+                was = next((t for t in tabs if t.selected and t.window.address == tabs[cmd.tab].window.address), None)
+                came = f", tab {cmd.tab + 1} of {len(tabs)}" + (f"; before, “{guard.clean(was.title)}” was selected" if was and was is not tabs[cmd.tab] else "")
+                return self._record(label, "confirmed", f"it is in front now{came}" if cmd.verb == "tab" else "closed")
             case "click":
                 if not by_pointer and target.role not in WRITABLE:
                     self.native = await asyncio.to_thread(h.activate, target)
@@ -946,6 +977,19 @@ class Agent:
             case "right": await self._press(screen, target, "right")
             case "set":
                 return await self._slide(label, screen, target, float(cmd.arg.split()[1]))
+            case "hover": await self._point(target)
+            case "drag":
+                end = await self._drop_at(cmd.arg.partition(" ")[2], screen)
+                if target.offscreen or not end:
+                    raise RuntimeError("both ends must be in view")
+                if _in_page(before, target) and not any(p.holds(end) for p in before.pages):
+                    raise RuntimeError("that is not on the page: the browser would open what is dropped there")
+                if not self._in_front(screen):
+                    raise RuntimeError("a different window came to the front")
+                await asyncio.to_thread(h.drag, (target.x, target.y), end)
+            case "copy":
+                await asyncio.to_thread(h.copy, cmd.arg)
+                return self._record(label, "confirmed", "it is on the clipboard now")
             case "scroll" if cmd.arg in {"top", "bottom"}:
                 way = page_entry(before)
                 if way or not before.pages or keyboard_in_page(before):
@@ -953,13 +997,20 @@ class Agent:
                         await asyncio.to_thread(h.keyboard_to, way)
                     await asyncio.to_thread(h.key, "ctrl+home" if cmd.arg == "top" else "ctrl+end")
                 else:  # only text, so nothing can take the keyboard from the address bar
-                    x, y = (round(v) for v in before.pages[0].middle)
-                    await asyncio.to_thread(h.point, x, y)
-                    for _ in range(15):
-                        await asyncio.to_thread(h.scroll, "up" if cmd.arg == "top" else "down", 20)
+                    await self._scroll_at(before, cmd.arg, 300, stay=False)
             case "scroll":
-                height = screen.active.height if screen.active else 0
-                await asyncio.to_thread(h.scroll, cmd.arg, min(12, max(3, round(0.8 * height / NOTCH))))
+                return self._record(label, *await self._scroll(cmd.arg, before, screen))
+            case "key" if cmd.arg.lower().replace("shift+", "") in {"ctrl+c", "ctrl+x"} and not guard.is_terminal(screen.active):
+                had = await asyncio.to_thread(h.copied)
+                await asyncio.to_thread(h.key, cmd.arg)
+                for _ in range(10):
+                    if (got := await asyncio.to_thread(h.copied)) != had:
+                        break
+                    await asyncio.sleep(0.05)
+                self.now = await asyncio.to_thread(self.senses.see)
+                if got != had:
+                    return self._record(label, "confirmed", f"copied: “{guard.clean(got or '', 200)}”" if got else "copied")
+                return self._record(label, "unchanged", "the clipboard is as it was: nothing was selected, or just this was copied before")
             case "key": await asyncio.to_thread(h.key, cmd.arg)
             case "type" if by_keys:
                 combos = strokes(cmd.arg)
@@ -1022,8 +1073,13 @@ class Agent:
                 seen = f"“{old}” took effect. The same button now says “{new}”, and pressing it again may undo that"
             else:
                 seen = seen.replace(f"“{flip.old}” became “{flip.new}”", f"it took effect: the button “{old}” is now “{new}”, which would undo it")
+        if cmd.verb == "drag" and (told := self._moved(target)):
+            return self._record(label, "changed", "; ".join(filter(None, [told, seen])))
         if seen:
-            return self._record(label, "changed", seen)
+            pasted = "what had been copied was pasted: " if cmd.verb == "key" and kind.lower() in {"ctrl+v", "ctrl+shift+v"} else ""
+            return self._record(label, "changed", pasted + seen)
+        if drawn and self._in_front(screen) and (told := await self._redrawn(drawn)):
+            return self._record(label, "changed", told)
         if cmd.verb == "click" and target.role in WRITABLE and any(
                 "focused" in e.states and (e.role, e.name) == (target.role, target.name) for e in self.now.elements):
             return self._record(label, "confirmed", "it has the keyboard")
@@ -1040,7 +1096,93 @@ class Agent:
             return self._record(label, "changed", told)
         if cmd.verb == "click" and target.id > 1000 and _in_page(before, target) and self._no_keyboard(self.now):
             return self._record(label, "unchanged", "nothing to see changed; what is typed now goes to this place as key presses")
+        if cmd.verb == "key" and kind.lower() in CURSOR and any("focused" in e.states and e.role in WRITABLE for e in self.now.elements):
+            return self._record(label, "unseen", CURSOR[kind.lower()])
         return self._record(label, "unchanged", "nothing changed")
+
+    async def _drawn(self, screen: Screen) -> dict[Node, Box]:
+        """How large some parts of the page are now. Zooming and loading it again show nowhere else."""
+        parts = [e.node for e in screen.elements if e.node and not e.offscreen and _in_page(screen, e)][:8]
+        parts += [w.read_from[0][0] for w in screen.words if w.read_from][:8]
+        if not screen.pages or screen.blocked or not parts:
+            return {}
+        return {n: b for n, b in zip(parts, await asyncio.to_thread(self.senses.sizes, parts)) if b and b.height > 0}
+
+    async def _redrawn(self, drawn: dict[Node, Box]) -> str:
+        now = await asyncio.to_thread(self.senses.sizes, list(drawn))
+        if not any(b and b.height > 0 for b in now):
+            return "the page was loaded again"
+        by = [b.height / a.height for a, b in zip(drawn.values(), now) if b and b.height > 0]
+        if not by or abs((size := median(by)) - 1) < 0.02:
+            return ""
+        return f"everything on the page is {'larger' if size > 1 else 'smaller'} now, {size:.0%} of the size before"
+
+    def _moved(self, dragged: Element) -> str:
+        """Lists often look the same after a drag, only in another order."""
+        now = [e for e in self.now.elements if (e.role, e.name) == (dragged.role, dragged.name)]
+        if len(now) != 1 or not dragged.box or not now[0].box:
+            return ""
+        dx, dy = now[0].box.x - dragged.box.x, now[0].box.y - dragged.box.y
+        way = [f"{abs(d)} pixels {word[d > 0]}" for d, word in ((dx, ("to the left", "to the right")), (dy, ("up", "down"))) if abs(d) > 8]
+        return f"“{guard.clean(dragged.name)}” has moved {' and '.join(way)}" if way else ""
+
+    async def _drop_at(self, onto: str, screen: Screen) -> tuple[int, int] | None:
+        if not onto.isdigit():
+            box = await asyncio.to_thread(self.senses.locate, onto)
+            return (round(box.middle[0]), round(box.middle[1])) if box else None
+        there, gone = find_again(screen.element(onto), self.now or screen, screen)
+        return None if gone or there.offscreen else (there.x, there.y)
+
+    async def _point(self, target: Element) -> None:
+        if target.offscreen:
+            raise RuntimeError("it is out of view")
+        await asyncio.to_thread(self.hands.point, target.x - 2, target.y)
+        await asyncio.sleep(0.03)  # coming from elsewhere and then moving on it, as a hand does
+        await asyncio.to_thread(self.hands.point, target.x, target.y)
+
+    async def _scroll_at(self, screen: Screen, way: str, amount: int, stay: bool = True, inside: Box | None = None) -> bool:
+        """The wheel moves what is under the pointer, which may be another window or the tab bar. So it has to be on the page.
+        Where it is on the page already, it may be there on purpose. Returns whether the pointer was left where it was."""
+        window = screen.active
+        area = inside or (screen.pages[0] if screen.pages else \
+            Box(window.x, window.y, window.width, window.height) if window else None)
+        at = await asyncio.to_thread(self.hands.pointer) if stay and not inside else None
+        left = bool(at and area and area.holds(at))
+        if area and not left:
+            await asyncio.to_thread(self.hands.point, *(round(v) for v in area.middle))
+            await asyncio.sleep(0.03)
+        for part in range(0, amount, 20):
+            await asyncio.to_thread(self.hands.scroll, {"top": "up", "bottom": "down"}.get(way, way), min(20, amount - part))
+        return left
+
+    async def _scroll(self, how: str, before: Screen, screen: Screen) -> tuple[Kind, str]:
+        way, *more = how.split()
+        if way == "to":
+            text = how.partition(" ")[2]
+            if not await asyncio.to_thread(self.hands.scroll_to_text, text):
+                return "failed", f"this page does not say “{guard.clean(text, 100)}”"
+            await self._watch(PATIENCE["scroll"])
+            return "confirmed", f"“{guard.clean(text, 100)}” is in view now"
+        inside: Box | None = None
+        if part := how.partition(" in ")[2]:
+            if part.isdigit():
+                found, gone = find_again(screen.element(part), before, screen)
+                inside = None if gone or found.offscreen else found.box or Box(found.x, found.y, 1, 1)
+            else:
+                inside = await asyncio.to_thread(self.senses.locate, part)
+            if not inside:
+                raise RuntimeError(f"“{guard.clean(part, 60)}” is not in view")
+        height = screen.active.height if screen.active else 0
+        amount = 300 if way in {"top", "bottom"} else 2 if "little" in more else 5 if inside or way in {"left", "right"} else \
+            min(12, max(3, round(0.8 * height / NOTCH)))
+        left = await self._scroll_at(before, way, amount, inside=inside)
+        seen = await self._watch(PATIENCE["scroll"])
+        if not seen and left:  # the pointer was on a part of the page that does not scroll that way
+            await self._scroll_at(before, way, amount, stay=False)
+            seen = await self._watch(PATIENCE["scroll"])
+        if not seen and not before.elements:
+            return "unseen", "done, but this app does not tell what changed"
+        return ("changed", f"scrolled {way}: {seen}") if seen else ("unchanged", f"it does not scroll {way} any further here" + ("" if inside else f". For a part of the page use scroll {way} in TEXT, with text that is in it"))
 
     async def _controls(self) -> None:
         """An app that has just started lists its controls a moment after its window is there."""
@@ -1154,7 +1296,7 @@ class Agent:
             self.now = await asyncio.to_thread(self.senses.see)
             right = window_done(cmd, window, self.now)
             if right or right is None and self.senses.changes(before, self.now):
-                return self._record(label, "confirmed", "done")
+                return self._record(label, "confirmed", self.senses.changes(before, self.now) or "done")
             await asyncio.sleep(0.02)
         return self._record(label, "unchanged", self.senses.changes(before, self.now) or "nothing changed")
 

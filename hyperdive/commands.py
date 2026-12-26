@@ -11,6 +11,7 @@ from . import media
 ARITY = {
     "click": 1, "double": 1, "right": 1, "focus": 1,   # element or window id
     "set": 1,                                           # a slider, to a value
+    "hover": 1, "drag": 1, "copy": 1,
     "scroll": 1, "key": 1, "type": 1, "open": 1, "wait": 1,
     "workspace": 1, "move": 1, "place": 1, "float": 1, "fullscreen": 1, "close": 1,  # windows
     "tap": 1, "see": 0, "media": 1,
@@ -20,7 +21,7 @@ ARITY = {
 }
 WINDOW_VERBS = {"focus", "move", "place", "float", "fullscreen", "close"}
 CLICKS = {"click", "double", "right"}
-BY_NUMBER = CLICKS | {"set"}  # these name an element of the latest look
+BY_NUMBER = CLICKS | {"set", "hover", "drag"}  # these name an element of the latest look
 READ_ONLY = {"say", "ask", "done", "look", "see", "wait", "read"}
 TAB = re.compile(r"t[1-9][0-9]{0,2}")
 WORKSPACE = re.compile(r"[1-9][0-9]{0,2}|next|previous|last|empty|special")
@@ -34,6 +35,7 @@ class CommandError(ValueError):
 class Command:
     verb: str
     arg: str = ""
+    step: str = ""  # "next" or "previous", if a tab was asked for that way
 
     def __str__(self) -> str:
         return f"{self.verb} {self.arg}".strip()
@@ -59,6 +61,8 @@ def _native(command: str) -> str | None:
         case ["xdotool", "key", *flags, combo] if all(f.startswith("--clear") for f in flags): return f"key {combo.lower()}"
         case ["xdg-open", url] if re.match(r"https?://", url): return f"web {url}"
         case ["gtk-launch", app]: return f"open {app}"
+        case ["lp" | "lpr", *_]: return "key ctrl+p"
+        case ["xclip" | "xsel" | "wl-copy", *_, "<<<", text] | ["wl-copy", text] if not text.startswith("-"): return f"copy {text}"
     return None
 
 
@@ -78,6 +82,14 @@ def parse_line(line: str) -> Command | None:
         arg = arg.split()[0].strip("[]")
         if not arg.isdigit():
             raise CommandError(f"{verb} needs an element number, got {arg!r}")
+    if verb == "hover" and not (arg := arg.split()[0].strip("[]")).isdigit():
+        raise CommandError(f"hover needs an element number, got {arg!r}")
+    if verb == "drag":
+        what, _, onto = arg.partition(" ")
+        what, onto = what.strip("[]"), re.sub(r"^(to|onto|into|on) ", "", onto.strip()).strip('"“”[]')
+        if not what.isdigit() or not onto:
+            raise CommandError("drag needs an element number, and the number or text of what to drop it on")
+        arg = f"{what} {onto}"
     if verb == "set":
         number, _, value = arg.replace("%", "").replace(" to ", " ").partition(" ")
         number = number.strip("[]")
@@ -98,8 +110,8 @@ def parse_line(line: str) -> Command | None:
         if verb != "place" and not WORKSPACE.fullmatch(words[-1]):
             raise CommandError(f"no workspace {words[-1]!r}")
         arg = " ".join(words)
-    if verb == "tab" and not TAB.fullmatch(arg := arg.lower()):
-        raise CommandError("tab needs a number from TABS, such as t2")
+    if verb == "tab" and not TAB.fullmatch(arg := arg.lower()) and arg not in {"next", "previous"}:
+        raise CommandError("tab needs a number from TABS, such as t2, or next or previous")
     if verb == "tap":
         words = arg.replace(",", " ").split(maxsplit=2)
         try:
@@ -119,10 +131,18 @@ def parse_line(line: str) -> Command | None:
             raise CommandError(f"media: {e}") from None
     if verb == "type" and re.fullmatch(r'"[^"]+"|“[^”]+”', arg):
         arg = arg[1:-1]  # quoted by the planner, not meant to be typed
+    if verb == "type" and not arg.strip(' "“”'):  # it would only wipe what is selected
+        raise CommandError("type needs text")
     if verb == "open":
         arg = " ".join(arg.split())
-    if verb == "scroll" and (arg := arg.lower().split()[0]) not in {"up", "down", "top", "bottom"}:
-        raise CommandError("scroll needs up, down, top or bottom")
+    if verb == "scroll":
+        way, *more = arg.lower().split()
+        if way == "to" and more:
+            return Command(verb, "to " + arg.split(" ", 1)[1].strip().strip('"“”'))
+        if way not in {"up", "down", "left", "right", "top", "bottom"}:
+            raise CommandError("scroll needs up, down, left, right, top or bottom")
+        inside = arg.partition(" in ")[2].strip().strip('"“”[]') or next((w for w in more if w.isdigit()), "")
+        arg = " ".join([way, *(["little"] if "little" in more[:2] else []), *(["in", inside] if inside else [])])
     if verb == "wait":
         try:
             ms = int(arg.removesuffix("ms"))

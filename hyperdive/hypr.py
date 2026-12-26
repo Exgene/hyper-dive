@@ -120,6 +120,11 @@ def active_address() -> str:
         raise RuntimeError("unexpected answer from Hyprland") from e
 
 
+def cursor() -> tuple[int, int]:
+    x, _, y = _request("cursorpos").partition(",")
+    return int(x), int(y)
+
+
 def move_cursor(x: int, y: int) -> None:
     dispatch(f"hl.dsp.cursor.move({{ x = {int(x)}, y = {int(y)} }})")
 

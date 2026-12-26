@@ -129,6 +129,19 @@ SAFE_KEYS = _keys("tab", "shift+tab", "up", "down", "left", "right", "home", "en
 RISKY_KEYS = _keys("shift+delete", "ctrl+enter", "alt+f4", "ctrl+q", "ctrl+w", "ctrl+f4", "ctrl+shift+w", "ctrl+shift+delete", "ctrl+alt+delete")
 
 
+def drop_target(cmd: Command, screen: Screen) -> str:
+    """The name of what something is dragged to: a control, or a text such as the heading of a list."""
+    onto = cmd.arg.partition(" ")[2]
+    if onto.isdigit():
+        return (el.name or el.role) if (el := screen.element(onto)) else ""
+    return onto if any(fold(onto) in fold(t) for t in (*(w.text for w in screen.words), *(e.name for e in screen.elements))) else ""
+
+
+def closes_tab(el: Element, screen: Screen) -> bool:
+    """The browser's own button on a tab or its window, not one of the page."""
+    return bool(screen.pages) and fold(clean(el.name)) in {"close", "close tab"} and not any(p.holds((el.x, el.y)) for p in screen.pages)
+
+
 def is_terminal(window: Window | None) -> bool:
     return window is not None and (window.app.lower() == "st" or any(t in window.app.lower() for t in TERMINALS))
 
@@ -151,7 +164,15 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
         return Verdict("ask", "unsaved work in it could be lost")
     if screen.blocked and cmd.verb not in {"focus", "workspace", "open", "media"}:
         return Verdict("deny", "a private app is in front")
-    if cmd.verb in {"scroll", "workspace", "media"} | WINDOW_VERBS:
+    if cmd.verb in {"hover", "drag"} and not screen.element(cmd.arg.split()[0]):
+        return Verdict("deny", f"no element {cmd.arg.split()[0]}")
+    if cmd.verb == "drag" and not drop_target(cmd, screen):
+        return Verdict("deny", f"nothing here is called “{clean(cmd.arg.partition(' ')[2])}”")
+    if cmd.verb == "scroll" and (part := cmd.arg.partition(" in ")[2]).isdigit() and not cmd.arg.startswith("to ") and not screen.element(part):
+        return Verdict("deny", f"no element {part}")
+    if cmd.verb == "copy":  # pasted into a terminal later, it would run
+        return Verdict("ask", "looks like a system command") if SHELL.search(cmd.arg) else Verdict("allow", "only copies")
+    if cmd.verb in {"scroll", "hover", "workspace", "media"} | WINDOW_VERBS:
         return Verdict("allow", "harmless")
     if cmd.verb == "open":
         name = cmd.arg.removesuffix(" new")
@@ -171,6 +192,9 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
         el = screen.element(cmd.arg)
         if el and _agrees_to_loss(el, screen):
             return Verdict("ask", f"“{clean(el.name)}” agrees to what the text here says")
+        if el and cmd.verb != "right" and closes_tab(el, screen):
+            # With a pop-up open, "close" is hardly about the whole tab.
+            return Verdict("ask", "it closes the whole tab, and what was entered in it could be lost; for a pop-up inside the page use its own button or key esc", off_goal=any(e.dialog for e in screen.elements))
         return _click_rules(cmd, el) or _vouched(el, screen) if el else Verdict("deny", f"no element {cmd.arg}")
     if cmd.verb == "set":
         number = cmd.arg.split()[0]
@@ -324,6 +348,8 @@ def describe(cmd: Command, screen: Screen, before: Sequence[Command] = ()) -> st
         return f"click the {_label(el)}"
     if cmd.verb == "set" and (el := screen.element(cmd.arg.split()[0])):
         return f"set the {_label(el)} to {cmd.arg.split()[1]}"
+    if cmd.verb == "drag" and (el := screen.element(cmd.arg.split()[0])):
+        return f'drag the {_label(el)} and drop it on "{clean(drop_target(cmd, screen))}"'
     if cmd.verb == "type":
         return f'type "{clean(cmd.arg)}"'
     if el := _pressed(cmd, screen):

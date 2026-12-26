@@ -14,7 +14,7 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -331,6 +331,30 @@ def scroll_to(element: Element) -> bool:
     return _try(lambda tree: tree.scroll_to(element))
 
 
+def locate(text: str, bring: bool = False) -> Box | None:
+    """Where this text of the page in front is on the desktop. `bring` scrolls to it first, if it is out of view."""
+    found: list[Box] = []
+
+    def look(tree: Tree) -> bool:
+        if box := tree.locate(text, bring):
+            found.append(box)
+        return bool(found)
+    return found[0] if _try(look) else None
+
+
+def sizes(nodes: Sequence[Node]) -> list[Box | None]:
+    """How large these are drawn, in the app's own measure. None for what is not there any more."""
+    found: list[Box | None] = [None] * len(nodes)
+
+    def look(tree: Tree) -> bool:
+        with tree._session(0.3):
+            for i, box in enumerate(tree._ask([_box(n) for n in nodes])):
+                found[i] = Box(*box) if box else None
+        return True
+    _try(look)
+    return found
+
+
 def _try(what: Callable[[Tree], bool]) -> bool:
     try:
         from gi.repository import GLib
@@ -433,6 +457,8 @@ def changes(before: Screen, after: Screen, focus: bool = True) -> str:
         return "; ".join(said)
     if _address(before) != _address(after):
         return "; ".join(said)
+    if any(e.dialog for e in before.elements) != (shown := any(e.dialog for e in after.elements)):
+        said.append("a pop-up has opened" if shown else "the pop-up is closed")
     old, new = _by_key(before), _by_key(after)
     came = [e for k, e in new.items() if k not in old and e.node not in before.nodes]
     went = [e for k, e in old.items() if k not in new and e.node not in after.nodes]
@@ -488,11 +514,11 @@ def _window_changes(before: Screen, after: Screen) -> list[str]:
     for a, w in new.items():
         was = old.get(a)
         if was and _still(was.title) != _still(w.title):
-            said.append(f"title of {clean(w.app, 40)} is now “{clean(w.title, 60)}”")
+            said.append(f"title of {clean(w.app, 40)} is now “{clean(w.title, 60)}”, before it was “{clean(was.title, 60)}”")
         if was and was.workspace != w.workspace:
             said.append(f"{clean(w.app, 40)} moved to workspace {clean(w.workspace, 30)}")
         if was and (was.floating, was.fullscreen) != (w.floating, w.fullscreen):
-            said.append(f"{clean(w.app, 40)} is now " + ("fullscreen" if w.fullscreen else "floating" if w.floating else "tiled"))
+            said.append(f"{clean(w.app, 40)} is now " + ("fullscreen" if w.fullscreen else "floating" if w.floating else "no longer fullscreen" if was.fullscreen else "tiled"))
     if _address(before) != _address(after) or before.blocked != after.blocked:
         front = after.active
         said.append(f"in front: {clean(front.app, 40)} “{clean(front.title, 50)}”" if front else
@@ -830,6 +856,28 @@ class Tree:
         with self._session(1.0):
             self._ask([Call(node, COMPONENT, "ScrollTo", GLib.Variant("(u)", (anywhere,)))])
             return self._until(lambda: (self._ask([_state(node)])[0] or [0])[0] & SHOWING)
+
+    def locate(self, text: str, bring: bool) -> Box | None:
+        from gi.repository import GLib
+        if not self.pages or not (wanted := " ".join(text.casefold().split())):
+            return None
+        page, area = self.pages[0]
+        with self._session(1.5):
+            nodes = self._search(page, 0, (HEADING, *WORDS)) or []
+            names = [" ".join((n or "").casefold().split()) for n in self._ask([_name(n) for n in nodes])]
+            # The whole text, else a whole word or number in it: "120" is not in "1200".
+            fits = [(name != wanted, len(name), i) for i, name in enumerate(names) if re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", name)]
+            if not fits:
+                return None
+            node = nodes[min(fits)[2]]
+            if bring:
+                self._ask([Call(node, COMPONENT, "ScrollTo", GLib.Variant("(u)", (6,)))])
+                self._until(lambda: (self._ask([_state(node)])[0] or [0])[0] & SHOWING)
+            whole, box, state = self._ask([_box(page), _box(node), _state(node)])
+            if not whole or not box or not state or not state[0] & SHOWING or whole[2] <= 0:
+                return None
+            by = whole[2] / area.width
+            return Box(area.x + round((box[0] - whole[0]) / by), area.y + round((box[1] - whole[1]) / by), round(box[2] / by), round(box[3] / by))
 
     @staticmethod
     def _until(true: Callable[[], object], seconds: float = 0.4) -> bool:
