@@ -29,6 +29,25 @@ It is read only for that app, site or name, and again as soon as you save it. Up
 used. A file with the same name as one in `hyperdive/skills/` replaces it. A skill gives advice, not
 permission: every action is still checked. Read skills from other people before you use them.
 
+### Teach it a website
+
+Give it the address: "learn how to use en.wikipedia.org". Or open the site and say "learn how this website works". It
+tries a few everyday things there, writes down how they are done, and tries them again with its notes, which takes some
+minutes. It keeps them only if they went at least as well. While it learns it only looks around: it does not sign in, send,
+buy or change anything, and fills in nothing but search fields.
+
+What it learned is in `~/.config/hyper-dive/skills/learned/`, one Markdown file for each site. After your requests on such
+a site, once the conversation is over, it corrects the file if it had to take a detour. The version before is kept beside it
+as `.previous`, and comes back if requests then go wrong. What you typed is left out. Notes that name a person, or make sense
+only for that one request, are sorted out by a model, so read the file now and then.
+
+A file that you change is yours, and is never overwritten. Delete it to have the site learned anew. To turn off the
+automatic corrections, add this to `~/.config/hyper-dive/config.toml`:
+
+```toml
+improve_skills = false
+```
+
 ## Pictures of windows
 
 Off unless you turn it on. Some apps do not tell what is on their screen, or their buttons do nothing; what they show is
