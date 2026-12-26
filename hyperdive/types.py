@@ -65,6 +65,14 @@ class Found:
     text: str
 
 
+class Embedder(Protocol):
+    async def embed(self, texts: list[str], query: bool) -> list[list[float]]:
+        """The meaning of each text as numbers. query: these look for something, rather than being looked for."""
+        ...
+    async def warm(self) -> None: ...
+    async def aclose(self) -> None: ...
+
+
 class Searcher(Protocol):
     async def search(self, query: str, limit: int = 4) -> list[Found]: ...
     async def aclose(self) -> None: ...
@@ -80,6 +88,7 @@ class Providers:
     vision: Planner | None = None  # a planner that also understands ChatMessage.image
     thinker: Planner | None = None  # works out long tasks; may be slower than the planner. Its text is not commands
     searcher: Searcher | None = None  # looks things up for long tasks
+    embedder: Embedder | None = None  # finds facts about the user by meaning
 
 
 @dataclass(frozen=True)

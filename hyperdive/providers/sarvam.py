@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from ..types import Judge, ProviderError, Transcriber
 from .http import JSON, Connections
-from .openai import ChatJudge, Endpoint, OpenAIPlanner
+from .openai import ChatJudge, Endpoint, OpenAIEmbedder, OpenAIPlanner
 from .registry import Choice, Effort, Env, Provider, api_key, register
 from .text import RATE, speakable
 
@@ -187,5 +187,9 @@ def _speaker(choice: Choice, env: Env) -> SarvamSpeaker:
     return SarvamSpeaker(_key(env), model)
 
 
+def _embedder(choice: Choice, env: Env) -> OpenAIEmbedder:
+    return OpenAIEmbedder(chat(_key(env), choice.model or "embeddinggemma-2"))
+
+
 register(Provider("sarvam", planner=_planner, judge=_judge, transcriber=_transcriber, speaker=_speaker,
-                  vision=_planner))
+                  vision=_planner, embedder=_embedder))

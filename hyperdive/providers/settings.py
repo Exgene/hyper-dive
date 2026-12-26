@@ -16,10 +16,11 @@ HYPERDIVE_THINKERS     work out long tasks and write programs for them. All are 
                        Default sarvam:glm5.3-flash@low,sarvam:deepseekv4.1-flash-1214
 HYPERDIVE_SEARCH       web search for long tasks, in order of preference, or off.
                        Default firecrawl,tavily. Both work without a key, a limited number of times a day
+HYPERDIVE_EMBEDDER     finds facts about you by their meaning, if remember_me is on. Default sarvam
 
 Providers and their keys (a key is only needed if a role uses that provider):
   sarvam      SARVAM_API_KEY      every role
-  openai      OPENAI_API_KEY      planner, judge, speaker, vision
+  openai      OPENAI_API_KEY      planner, judge, speaker, vision, embedder
   groq        GROQ_API_KEY        same
   openrouter  OPENROUTER_API_KEY  same
   ollama      no key              same
@@ -58,6 +59,7 @@ class Settings(BaseModel):
     vision: Choice | None = None
     thinkers: tuple[Choice, ...] = Field(min_length=1)
     search: tuple[Choice, ...] = ()
+    embedder: Choice
     speak: bool = True
 
     @classmethod
@@ -75,6 +77,7 @@ class Settings(BaseModel):
                 "vision": Choice.parse(vision) if vision else None,
                 "thinkers": tuple(Choice.parse(s) for s in value("THINKERS", DEFAULT_THINKERS).split(",") if s.strip()),
                 "search": tuple(Choice.parse(s) for s in search.split(",") if s.strip() and search.lower() != "off"),
+                "embedder": Choice.parse(value("EMBEDDER", "sarvam")),
                 "speak": value("SPEAK", "1")})
         except ValidationError as e:
             problems = "; ".join(f"HYPERDIVE_{str(p['loc'][0]).upper()}: {p['msg']}" for p in e.errors())

@@ -26,3 +26,12 @@ words: yt music                # also read when a request has one of these
 It is read only for that app, site or name, and again as soon as you save it. Up to 4000 characters are
 used. A file with the same name as one in `hyperdive/skills/` replaces it. A skill gives advice, not
 permission: every action is still checked. Read skills from other people before you use them.
+
+## Remembering you
+
+Off by default. With `remember_me = true` in `~/.config/hyper-dive/config.toml` and `uv sync --extra memory`,
+hyper-dive learns lasting facts from what you ask ("Beast Mode is my gym playlist") and uses them later, in any
+language. [Mem0](https://github.com/mem0ai/mem0) keeps them on your computer, in
+`~/.local/share/hyper-dive/facts`; delete that folder and they are gone. Your requests go to the models you chose,
+as they do anyway. Requests with long numbers or words such as "password" are never learned from, and neither is
+anything on the screen. It takes about 100 MB of memory while it is on.

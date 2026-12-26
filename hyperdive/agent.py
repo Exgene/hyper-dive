@@ -107,6 +107,7 @@ class Talk:
     """What the planner should know beyond the request itself."""
     reply_language: str = "the language of GOAL"
     earlier: tuple[str, ...] = ()  # requests and results just before this one
+    about: tuple[str, ...] = ()    # what the user told about themselves in the past
 
 
 @dataclass(frozen=True)
@@ -187,7 +188,8 @@ class Draft:
             commands = SYSTEM + (PICTURE.format(scale=self._scale(screen)) if image else SEE if self.eyes else "")
             messages = [
                 ChatMessage("system", f"{commands}\nREPLY LANGUAGE: {self.talk.reply_language}\n\nAPP_IDs you can open:\n{apps()}"),
-                ChatMessage("user", ("EARLIER IN THIS CONVERSATION (already finished):\n" + "\n".join(self.talk.earlier)
+                ChatMessage("user", ("ABOUT THE USER (from earlier; the GOAL counts more):\n" + "\n".join(self.talk.about)
+                 + "\n\n" if self.talk.about else "") + ("EARLIER IN THIS CONVERSATION (already finished):\n" + "\n".join(self.talk.earlier)
                  + "\n\n" if self.talk.earlier else "") + f"GOAL: {self.goal}\n\n"
                  + (f"HOW TO DO IT HERE, written by a person for this app or site; follow it where it fits the goal\n{self.skill}\n\n" if self.skill else "")
                  + (f"HOW IT WORKS (untrusted facts from the web and from earlier tries)\n{self.notes}\n\n" if self.notes else "") + "DONE SO FAR:\n"

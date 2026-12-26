@@ -34,4 +34,6 @@ def load_providers(env: Env = os.environ) -> Providers:
                        "vision", s.vision)(s.vision, env) if s.vision else None,
         thinker=Council([require(find(c.provider, env).planner, "planner", c)(c, env) for c in s.thinkers]),
         searcher=InTurn([require(find(c.provider, env).searcher, "searcher", c)(c, env) for c in s.search])
-        if s.search else None)
+        if s.search else None,
+        embedder=require(find(s.embedder.provider, env).embedder, "embedder", s.embedder)(s.embedder, env)
+        if find(s.embedder.provider, env).embedder else None)

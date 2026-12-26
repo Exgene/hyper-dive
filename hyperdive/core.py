@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 
 from . import hypr
 from .agent import Agent, Draft, Eyes, Talk, same_words
 from .audio import play
 from .config import Config
-from .ears import Microphone, Voice, interruption, only_stops
+from .ears import Microphone, Voice, asks_to_stop, interruption, only_stops
+from .facts import Facts
 from .hands import DryHands
 from .longtask import LongTask, Try, goes_on, is_long
 from .media import describe
@@ -47,6 +48,9 @@ class Core:
         self.draft: Draft | None = None
         self.long: LongTask | None = None    # interrupted, and can be gone on with
         self.memory = Memory()
+        self.facts = Facts(providers.embedder, providers.thinker) if providers.embedder and providers.thinker else None
+        self.requests: list[str] = []        # of this conversation, in the user's words
+        self.learning: set[asyncio.Task[None]] = set()
         self.player: Player | None = None    # remembers its programs from one try to the next
         self.heading: str | None = None      # of the long task that is being done
         self.front = ""
@@ -92,11 +96,13 @@ class Core:
             await asyncio.gather(self.task, return_exceptions=True)
         self._hush()
         self.hands.close()
+        if self.facts:
+            await self.facts.aclose()
         await asyncio.gather(*(p.aclose() for p in self._providers()), return_exceptions=True)
 
     def _providers(self):
         ai = self.ai
-        return [p for p in (ai.planner, ai.judge, ai.transcriber, ai.speaker, ai.vision, ai.thinker, ai.searcher) if p]
+        return [p for p in (ai.planner, ai.judge, ai.transcriber, ai.speaker, ai.vision, ai.thinker, ai.searcher, ai.embedder) if p]
 
     async def _warm(self) -> None:
         await asyncio.gather(*(p.warm() for p in self._providers() if p is not self.ai.searcher), return_exceptions=True)
@@ -134,11 +140,13 @@ class Core:
     async def _session(self) -> None:
         """A conversation: requests follow each other until the user is silent or stops it."""
         final = UiState.HIDDEN
-        self.earlier = []
+        self.earlier, self.requests = [], []
         warming = asyncio.create_task(self._warm())
         why = "nothing was said"
         try:
             self.config = Config.load()
+            if self.facts:
+                self._about(self.facts.load())
             result = ""
             since: int | None = None  # where in the sound the user began to speak
             self.mic = Microphone()
@@ -156,6 +164,7 @@ class Core:
                 if only_stops(goal) and self.earlier:
                     result = ""
                     continue
+                self.requests.append(goal)
                 result, since = await self._carry_out(goal)
                 if since is not None:
                     self.earlier.append(f"user: {goal}\nresult: the user interrupted before this was finished")
@@ -185,6 +194,8 @@ class Core:
         finally:
             print(f"closed: {why}", flush=True)
             self._disarm()
+            if self.facts and self.requests:
+                self._about(self._learn(self.facts, self.requests))
             self._draft_from("")
             warming.cancel()
             self.hands.release()
@@ -220,9 +231,9 @@ class Core:
                     t.cancel()
             await asyncio.gather(*(t for t in (spoken, heard) if t), return_exceptions=True)
 
-    def _watch_for_words(self, busy: Callable[[], bool]) -> asyncio.Task[int]:
+    def _watch_for_words(self, busy: Callable[[], bool], wanted: Callable[[str], bool] = lambda text: True) -> asyncio.Task[int]:
         assert self.mic
-        return asyncio.create_task(interruption(self.mic, self.ai.transcriber, self.config.language, self.saying, busy))
+        return asyncio.create_task(interruption(self.mic, self.ai.transcriber, self.config.language, self.saying, busy, wanted))
 
     def _occupied(self) -> bool:
         """While a question or an approval is open, the user's words belong to that."""
@@ -237,7 +248,7 @@ class Core:
         self.goal = goal
         self._arm()
         work = asyncio.create_task(self._work_long(long) if long else self._agent().run(goal, self.draft))
-        heard = self._watch_for_words(self._occupied) if self.config.interrupt != "off" else None
+        heard = self._watch_for_words(self._occupied, asks_to_stop if long else lambda text: True) if self.config.interrupt != "off" else None
         try:
             await asyncio.wait({work, heard} if heard else {work}, return_when=asyncio.FIRST_COMPLETED)
             if not work.done() and heard and not heard.exception():
@@ -312,7 +323,24 @@ class Core:
                     pixels=self.config.vision_coordinates == "pixels")
 
     def _talk(self) -> Talk:
-        return Talk(self.config.answers_in, tuple(self.earlier[-4:]))
+        return Talk(self.config.answers_in, tuple(self.earlier[-4:]), self.facts.known if self.facts and self.config.remember_me else ())
+
+    def _about(self, work: Coroutine[None, None, None]) -> None:
+        """Facts about the user come and go in the background: nobody waits for them, and no request fails without them."""
+        if not self.config.remember_me:
+            return work.close()
+
+        async def run() -> None:
+            try:
+                await work
+            except Exception as e:
+                print(f"facts: {type(e).__name__}: {e}"[:300], flush=True)
+        task = asyncio.create_task(run())
+        self.learning.add(task)
+        task.add_done_callback(self.learning.discard)
+
+    async def _learn(self, facts: Facts, said: list[str]) -> None:
+        print(f"facts: {len(await facts.learn(said))} new", flush=True)
 
     async def _focus_back(self) -> None:
         """Wait only as long as it takes for the app underneath to get the keyboard back."""
@@ -327,6 +355,8 @@ class Core:
             return
         if self.draft:
             self.draft.cancel()
+        if self.facts and self.facts.more and text:  # for the next draft, a few words later
+            self._about(self.facts.look_up(text))
         self.draft = Draft(self.ai.planner, self.ai.judge, lambda: observe(self.front), text, [],
                            talk=self._talk(), eyes=self._eyes(), playing=describe, open_tabs=tabs) if text else None
 

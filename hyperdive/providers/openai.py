@@ -209,6 +209,42 @@ class OpenAISpeaker:
         await self.net.aclose()
 
 
+class EmbeddingRequest(BaseModel):
+    model: str
+    input: list[str]
+
+
+class Embedding(BaseModel):
+    index: int
+    embedding: list[float]
+
+
+class EmbeddingReply(BaseModel):
+    data: list[Embedding]
+
+
+class OpenAIEmbedder:
+    def __init__(self, endpoint: Endpoint, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.model, self.net = endpoint.model, endpoint.connect(1, transport)
+
+    async def embed(self, texts: list[str], query: bool) -> list[list[float]]:
+        if "embeddinggemma" in self.model:  # trained with these; without them it finds less, above all across languages
+            texts = [f"task: search result | query: {t}" if query else f"title: none | text: {t}" for t in texts]
+        with self.net.request():
+            r = await self.net.http.post("embeddings", content=EmbeddingRequest(model=self.model, input=texts).model_dump_json(), headers=JSON)
+            await self.net.check(r)
+            found = sorted(EmbeddingReply.model_validate_json(r.content).data, key=lambda d: d.index)
+        if len(found) != len(texts):
+            raise ProviderError(f"{self.net.name} skipped a text")
+        return [d.embedding for d in found]
+
+    async def warm(self) -> None:
+        await self.net.warm()
+
+    async def aclose(self) -> None:
+        await self.net.aclose()
+
+
 @dataclass(frozen=True)
 class Service:
     """Builds every role for one OpenAI-compatible service. An empty key_env means no key."""
@@ -238,9 +274,12 @@ class Service:
     def speaker(self, choice: Choice, env: Env) -> Speaker:
         return OpenAISpeaker(self.endpoint(choice, env), self._setting("VOICE", env, "alloy"))
 
+    def embedder(self, choice: Choice, env: Env) -> OpenAIEmbedder:
+        return OpenAIEmbedder(self.endpoint(choice, env))
+
     def provider(self) -> Provider:
         return Provider(self.name, planner=self.planner, judge=self.judge, speaker=self.speaker,
-                        vision=self.planner)
+                        vision=self.planner, embedder=self.embedder)
 
 
 for service in (Service("openai", "https://api.openai.com/v1", "OPENAI_API_KEY", modern_limits=True),

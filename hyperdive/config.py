@@ -38,6 +38,7 @@ class Config(BaseModel):
 
     long_tasks: bool = Field(True, description="look things up, plan and try again for what takes many minutes")
     remember_plans: bool = Field(True, description="keep plans and programs that worked, on this computer, for the next time")
+    remember_me: bool = Field(False, description="learn lasting facts about you from what you ask, kept on this computer; needs Mem0")
     long_minutes: float = Field(20, ge=1, le=240, description="the most time a long task may take")
 
     vision_coordinates: Literal["thousand", "pixels"] = Field(
