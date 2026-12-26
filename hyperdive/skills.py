@@ -12,20 +12,22 @@ A skill is a Markdown file that begins with the places it is for:
 
 It is read only while such an app or site is in front, or when the request has its name or one of its words.
 It guides the planner, and allows nothing: every action is still checked and asked about as always.
-The user's own are in ~/.config/hyper-dive/skills, and one with the same file name replaces ours.
+The user's own are in ~/.config/hyper-dive/skills, and one with the same file name replaces ours. Those in its folder `learned` were written by learn.py.
 """
 from __future__ import annotations
 
 import os
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import web
 from .types import Window
 
 OURS = Path(__file__).parent / "skills"
+MINE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "hyper-dive" / "skills"
+LEARNED = MINE / "learned"  # found out by learn.py
 LONGEST = 4000  # characters: every one of them is read again at each step
 MOST = 2        # at a time
 
@@ -37,6 +39,8 @@ class Skill:
     apps: tuple[str, ...] = ()
     sites: tuple[str, ...] = ()
     words: tuple[str, ...] = ()
+    learned: bool = False  # by trying the site out, not written by a person
+    here: bool = False     # what is in front is its app or site
 
     def is_for(self, app: str, host: str) -> bool:
         return app.casefold() in self.apps or any(host == s or host.endswith("." + s) for s in self.sites)
@@ -50,7 +54,8 @@ def _plain(text: str) -> str:
     return " ".join(re.sub(r"[^\w\u0900-\u0dff]+", " ", text.casefold()).split())  # with the vowel signs of Indian scripts
 
 
-def _host(address: str) -> str:
+def site_of(address: str) -> str:
+    """The host, without its port: a skill is for all of them."""
     return re.split(r"[/?#]", address.casefold().split("//")[-1])[0].split("@")[-1].split(":")[0].removeprefix("www.")
 
 
@@ -63,8 +68,8 @@ def parse(source: str, name: str) -> Skill | None:
 
     def several(key: str) -> tuple[str, ...]:
         return tuple(w for v in fields.get(key, "").strip("[]").split(",") if (w := v.strip(" \"'").casefold()))
-    sites = tuple(host for s in several("sites") if (host := _host(s)))
-    skill = Skill(fields.get("name", "").strip("\"'") or name, found[2].strip()[:LONGEST], several("apps"), sites, several("words"))
+    sites = tuple(host for s in several("sites") if (host := site_of(s)))
+    skill = Skill(fields.get("name", "").strip("\"'") or name, found[2].strip()[:LONGEST], several("apps"), sites, several("words"), "learned" in fields)
     return skill if skill.text and (skill.apps or skill.sites or skill.words) else None
 
 
@@ -72,7 +77,7 @@ class Skills:
     """Read again when a file changes, so one can be written while it runs."""
 
     def __init__(self, *folders: Path) -> None:
-        self.folders = folders or (OURS, Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "hyper-dive" / "skills")
+        self.folders = folders or (OURS, LEARNED, MINE)
         self.read: dict[Path, tuple[int, Skill | None]] = {}
 
     def all(self) -> list[Skill]:
@@ -95,16 +100,20 @@ class Skills:
         return found
 
     def fitting(self, goal: str, window: Window | None) -> list[Skill]:
-        """Those for what is in front come first."""
+        """Those for what is in front come first, and what a person wrote before what was learned."""
         if not (skills := self.all()):
             return []
         host = ""
         if window and any(s.sites for s in skills) and web.browser_of(window):
             pages = web.pages([window])
-            host = _host(pages[0].address) if pages else ""
-        here = [s for s in skills if window and s.is_for(window.app, host)]
-        return [*here, *(s for s in skills if s not in here and s.is_named(goal))][:MOST]
+            host = site_of(pages[0].address) if pages else ""
+        found = [replace(s, here=here) for s in skills if (here := bool(window and s.is_for(window.app, host))) or s.is_named(goal)]
+        return sorted(found, key=lambda s: (not s.here, s.learned))[:MOST]
 
 
 def told(skills: Sequence[Skill]) -> str:
-    return "\n\n".join(f"{s.name}\n{s.text}" for s in skills)
+    return "\n\n".join(f"{s.name}\n{s.text}" for s in skills if not s.learned)
+
+
+def found_out(skills: Sequence[Skill]) -> str:
+    return "\n\n".join(f"{s.name}\n{s.text}" for s in skills if s.learned)

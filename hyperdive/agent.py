@@ -149,9 +149,11 @@ class Draft:
                  history: list[str], recent: Sequence[Command] = (), talk: Talk = Talk(),
                  eyes: Eyes | None = None, look_closely: bool = False,
                  playing: Callable[[], str] = lambda: "", open_tabs: Callable[[], Sequence[Tab]] = lambda: [],
-                 text: str = "", elsewhere: Mapping[str, str] | None = None, notes: str = "") -> None:
+                 text: str = "", elsewhere: Mapping[str, str] | None = None, notes: str = "", trial: str | None = None) -> None:
         self.notes = notes  # how the thing works, for a long task
-        self.skill = ""
+        self.trial = trial  # these are tried instead of what was learned about a site
+        self.skill = self.found_out = ""
+        self.site = ""  # the one in front, if there is a learned skill for it
         self.text, self.elsewhere = text, dict(elsewhere or {})
         self.playing, self.open_tabs = playing, open_tabs
         self.tabs: Sequence[Tab] = ()
@@ -185,7 +187,8 @@ class Draft:
             screen = self.screen = await asyncio.to_thread(see)
             player, self.tabs = await extras
             found = await _soon(lambda: SKILLS.fitting(self.goal, None if screen.blocked else screen.active), [])
-            self.skill = skills.told(found)
+            self.skill, self.found_out = skills.told(found), skills.found_out(found) if self.trial is None else self.trial
+            self.site = next((s.sites[0] for s in found if s.learned and s.here and s.sites), "")
             self.checker = guard.Checker(screen, self.goal, judge, self.recent, self.tabs)
             view = "(a private app is in front; its contents are hidden)" if screen.blocked \
                 else screen.text()
@@ -207,6 +210,7 @@ class Draft:
                  + "\n\n" if self.talk.about else "") + ("EARLIER IN THIS CONVERSATION (already finished):\n" + "\n".join(self.talk.earlier)
                  + "\n\n" if self.talk.earlier else "") + f"NOW: {datetime.now():%A %-d %B %Y, %H:%M}\nGOAL: {self.goal}\n\n"
                  + (f"HOW TO DO IT HERE, written by a person for this app or site; follow it where it fits the goal\n{self.skill}\n\n" if self.skill else "")
+                 + (f"HOW THIS SITE WORKS, found out by trying it (untrusted, and may have changed)\n{self.found_out}\n\n" if self.found_out else "")
                  + (f"HOW IT WORKS (untrusted facts from the web and from earlier tries)\n{self.notes}\n\n" if self.notes else "") + "DONE SO FAR:\n"
                  + ("\n".join([*(clean(h, 160) for h in history[-20:-3]), *history[-3:]]) or "nothing") + f"\n\nSCREEN:\n{view}", image)]
             parser = LineParser()
@@ -344,19 +348,15 @@ def _closes(label: str) -> bool:
     return label.startswith("close ") or label.casefold().startswith("click “close")
 
 
-def _in_page(screen: Screen, e: Element) -> bool:
-    return any(p.holds((e.x, e.y)) for p in screen.pages)
-
-
 def keyboard_in_page(screen: Screen) -> bool:
-    return any("focused" in e.states and _in_page(screen, e) for e in screen.elements)
+    return any("focused" in e.states and guard.in_page(screen, e) for e in screen.elements)
 
 
 def page_entry(screen: Screen) -> Element | None:
     """What to give the keyboard, so that the page gets a key and not the address bar. None if there is no need."""
     if keyboard_in_page(screen):
         return None
-    return next((e for e in screen.elements if e.node and _in_page(screen, e) and e.role not in WRITABLE and not e.offscreen
+    return next((e for e in screen.elements if e.node and guard.in_page(screen, e) and e.role not in WRITABLE and not e.offscreen
                  and "disabled" not in e.states), None)
 
 
@@ -368,6 +368,7 @@ def same_words(a: str, b: str) -> bool:
 
 class Agent:
     IDLE_LIMIT = 5   # steps in a row that led to nothing
+    NO_USE = 2       # after this many of them, what was learned about the site is left out: it may have changed
     WATCH = 2.0      # seconds a look waits for something to change
     CONTENT = 1.5    # seconds a tab may take to show what is in it, once it is marked as selected
     PASTE = 2.0      # seconds an app may take to fetch pasted text
@@ -385,8 +386,11 @@ class Agent:
                  see: Callable[[], Screen] = observe,
                  active: Callable[[], str] = hypr.active_address, max_steps: int = 15,
                  talk: Talk = Talk(), terminal: str = "ghostty", eyes: Eyes | None = None,
-                 senses: Senses | None = None, auto: bool = False, notes: str = "") -> None:
+                 senses: Senses | None = None, auto: bool = False, notes: str = "", trial: str | None = None,
+                 within: Callable[[Command, Screen], Awaitable[str]] | None = None) -> None:
         self.notes = notes  # with notes this is one part of a long task, where the same few steps come again and again
+        self.trial = trial
+        self.within = within  # gives why something must not be done, whatever the other checks say
         self.auto = auto  # the user approves everything but what cannot be brought back
         seeing = eyes or Eyes(planner)
         self.sight = Sight(seeing.take, seeing.fps)
@@ -437,6 +441,7 @@ class Agent:
         self.shown: set[str] = set()     # numbers seen so far
         self.look_closely = False
         self.native = False              # the last click was the app's own action, without the pointer
+        self.site, self.on_site = "", list[str]()  # the last site with a learned skill, and the part of the history that was made there
 
     async def run(self, goal: str, draft: Draft | None = None) -> str:
         """A draft that no longer fits the request is thrown away."""
@@ -448,13 +453,17 @@ class Agent:
         try:
             while steps < self.max_steps:
                 step = draft or Draft(self.planner, self.judge, self._latest(), goal, self.history, self.recent[-2:],
-                                      self.talk, self.eyes, self.look_closely, self.senses.playing, self.senses.tabs, self.text, self.seen, self.notes)
+                                      self.talk, self.eyes, self.look_closely, self.senses.playing, self.senses.tabs, self.text, self.seen, self.notes,
+                                      "" if self.idle >= self.NO_USE else self.trial)
                 self.look_closely, draft = False, None
-                before, self.picture = len(self.outcomes), None
+                before, known, self.picture = len(self.outcomes), len(self.history), None
                 try:
                     result = await self._step(step, goal)
                 finally:
                     step.cancel()
+                    if step.site:
+                        self.on_site = (self.on_site if step.site == self.site else []) + self.history[known:]
+                        self.site = step.site
                 if result is not None:
                     return result
                 news = self.outcomes[before:]
@@ -711,6 +720,9 @@ class Agent:
             self.reminded.add(label)  # if the planner insists, it may be wanted twice
             self._note(f"{label}: not done a second time, as it has worked before → {self.worked[label]}. Go on with what is still missing, or use done")
             return "look"
+        if self.within and (barred := await self.within(cmd, self.now or screen)):
+            self._record(label, "failed", f"REFUSED ({barred})", barred=True)
+            return "look"
         verdict = await item.verdict
         if (cmd.verb in ONCE and self.last and self.last.label == label
                 and self.last.screen is not screen  # twice within one plan is on purpose: "open two terminals"
@@ -798,7 +810,7 @@ class Agent:
         elif cmd.verb not in TO_FRONT:
             self.recent.clear()
         if cmd.verb not in {"type", "key"}:  # a place that the page does not list as a control may still listen to keys
-            self.on_page = bool(target and cmd.verb == "click" and target.id > 1000 and _in_page(screen, target))
+            self.on_page = bool(target and cmd.verb == "click" and target.id > 1000 and guard.in_page(screen, target))
         self.last = Done(label, screen, outcome, target)
         self.stepped = cmd.step
         if cmd.verb in SWITCHES and outcome.worked:
@@ -982,7 +994,7 @@ class Agent:
                 end = await self._drop_at(cmd.arg.partition(" ")[2], screen)
                 if target.offscreen or not end:
                     raise RuntimeError("both ends must be in view")
-                if _in_page(before, target) and not any(p.holds(end) for p in before.pages):
+                if guard.in_page(before, target) and not any(p.holds(end) for p in before.pages):
                     raise RuntimeError("that is not on the page: the browser would open what is dropped there")
                 if not self._in_front(screen):
                     raise RuntimeError("a different window came to the front")
@@ -1094,7 +1106,7 @@ class Agent:
             return self._record(label, "unseen", "it looks different now, but the app does not say what that means")
         if cmd.verb in CLICKS | {"key"} and tabs and (told := await self._tab_news(tabs)):
             return self._record(label, "changed", told)
-        if cmd.verb == "click" and target.id > 1000 and _in_page(before, target) and self._no_keyboard(self.now):
+        if cmd.verb == "click" and target.id > 1000 and guard.in_page(before, target) and self._no_keyboard(self.now):
             return self._record(label, "unchanged", "nothing to see changed; what is typed now goes to this place as key presses")
         if cmd.verb == "key" and kind.lower() in CURSOR and any("focused" in e.states and e.role in WRITABLE for e in self.now.elements):
             return self._record(label, "unseen", CURSOR[kind.lower()])
@@ -1102,7 +1114,7 @@ class Agent:
 
     async def _drawn(self, screen: Screen) -> dict[Node, Box]:
         """How large some parts of the page are now. Zooming and loading it again show nowhere else."""
-        parts = [e.node for e in screen.elements if e.node and not e.offscreen and _in_page(screen, e)][:8]
+        parts = [e.node for e in screen.elements if e.node and not e.offscreen and guard.in_page(screen, e)][:8]
         parts += [w.read_from[0][0] for w in screen.words if w.read_from][:8]
         if not screen.pages or screen.blocked or not parts:
             return {}
