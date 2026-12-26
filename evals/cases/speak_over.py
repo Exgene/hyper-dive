@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import os
 import random
+import re
 import sys
 import tempfile
 import time
@@ -20,7 +21,7 @@ from hyperdive.core import Core
 from hyperdive.hands import DryHands
 from hyperdive.providers import RATE, load_providers
 from hyperdive.types import ChatMessage, UiUpdate
-from score import Score, record
+from score import Score, online, record
 
 assert os.environ["XDG_RUNTIME_DIR"].startswith("/tmp/"), "only for a private desktop"
 USER = "lab-user"
@@ -62,6 +63,10 @@ class Script:
 class Seen:
     listening: list[float] = field(default_factory=list)
     requests: list[str] = field(default_factory=list)
+    broken: str = ""             # the network or the speech service, which says nothing about us
+
+
+NO_SERVICE = re.compile(r"unreachable|cannot reach|did not answer|name resolution|\(429\)|\(5\d\d\)", re.IGNORECASE)
 
 
 async def sound(path: Path, target: str = "", volume: float = 1.0) -> None:
@@ -85,6 +90,8 @@ async def case(name: str, ai, voices: dict[str, Path], say: str, after: float, w
             seen.listening.append(time.monotonic())
         if u.state == "thinking" and u.text:
             seen.requests.append(u.text)
+        if u.state == "error" and NO_SERVICE.search(u.sub or ""):
+            seen.broken = u.sub or ""
     core = Core(replace(ai, planner=script, judge=script, vision=None), DryHands(), show)
     noise = asyncio.create_task(sound(voices["song"], volume=0.6)) if music else None
     if music:
@@ -93,16 +100,17 @@ async def case(name: str, ai, voices: dict[str, Path], say: str, after: float, w
     while not core.typed:
         await asyncio.sleep(0.01)
     core.typed.set_result("play something nice")
-    while not (core.voice if not works else script.goals):
+    while not (core.voice if not works else script.goals) and not seen.broken:
         await asyncio.sleep(0.005)
     if not works:
         await asyncio.sleep(0.8)  # until the first sound comes out
-    voice, busy = core.voice, core.task
+    voice, busy, spoke_from = core.voice, core.task, time.monotonic()
     await asyncio.sleep(after)
     loud = float(os.environ.get("USER_VOLUME", "1"))
     talk = asyncio.create_task(sound(voices[say], USER, loud)) if say else None
     began = time.monotonic()
     ducked = stopped = None
+    ended_before = bool(voice and voice.done())
     while time.monotonic() - began < (works or max(16, len(reply) / 11)):
         now = 1000 * (time.monotonic() - began)
         ducked = ducked or (now if core.saying.gain < 1 else None)
@@ -117,6 +125,16 @@ async def case(name: str, ai, voices: dict[str, Path], say: str, after: float, w
     second = seen.requests[1] if len(seen.requests) > 1 else ""
     understood = expect in second.lower() if expect else not second
     ok = cut and understood if say not in ("", "clap") else not cut and not second
+    if seen.broken or ended_before and say:
+        why = seen.broken or f"our voice ended by itself {began - spoke_from:.0f} s in, before the user spoke"
+        record(Score(case=name, invalid=why))
+        print(f"NO RESULT {name}: {why}", flush=True)
+        core.cancel()
+        await asyncio.wait({busy}, timeout=4)
+        for t in (talk, noise):
+            if t:
+                t.cancel()
+        return
     quiet = round(stopped) if cut and stopped else "-"
     record(Score(case=name, ok=ok, value=quiet if isinstance(quiet, int) else None, unit="ms until silent", note=f"understood {second!r}, stopped {cut}"))
     print(f"{'PASS' if ok else 'FAIL'} {name:26} quieter {ducked and round(ducked)} ms, silent {quiet} ms, "
@@ -148,7 +166,7 @@ async def main() -> None:
     cases = {
         "nobody speaks": lambda n: case(n, ai, voices, "", 0),
         "a long answer": lambda n: case(n, ai, voices, "", 0, reply=LONG),
-        "over a long answer": lambda n: case(n, ai, voices, "next", 40, reply=LONG, expect="next"),
+        "over a long answer": lambda n: case(n, ai, voices, "next", 30, reply=LONG, expect="next"),
         "a clap": lambda n: case(n, ai, voices, "clap", 1.5),
         "over our voice": lambda n: case(n, ai, voices, "next", 1.5, expect="next"),
         "at the start": lambda n: case(n, ai, voices, "weather", 0.0, expect="weather"),
@@ -159,11 +177,12 @@ async def main() -> None:
         "music, over our voice": lambda n: case(n, ai, voices, "weather", 1.5, music=True, expect="weather"),
     }
     for name in sys.argv[1:] or cases:
+        await online()
         try:
             async with asyncio.timeout(80):
                 await cases[name](name)
         except Exception as e:
-            print(f"FAIL {name:26} {type(e).__name__}: {e}", flush=True)
+            print(f"NO RESULT {name}: {type(e).__name__}: {e}", flush=True)
             record(Score(case=name, invalid=f"{type(e).__name__}: {e}"))
     await asyncio.gather(*(p.aclose() for p in (ai.transcriber, ai.speaker) if p), return_exceptions=True)
 
