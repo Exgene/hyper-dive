@@ -1017,7 +1017,7 @@ class Tree:
             ratio = _ratio(page.box, Box(*around)) if around else 1.0
             if ratio != 1.0:
                 inside = self._search(page.node, VISIBLE, (*ROLES, FRAME)) or []
-                web |= dict.fromkeys([page.node, *inside], _exact(ratio * scale))
+                web |= dict.fromkeys([page.node, *inside], _exact(ratio * scale, window))
 
         def place(i: Item) -> Item:
             by, (x, y, w, h) = web.get(i.node, scale), i.box
@@ -1141,10 +1141,10 @@ def _scale(frame: Box, window: Window) -> float:
     return _ratio(frame, Box(window.x, window.y, window.width, window.height))
 
 
-def _exact(scale: float) -> float:
-    """Both sizes it comes from are rounded, which is pixels off at the far side of a page. Wayland scales are 120ths."""
-    near = round(scale * 120) / 120
-    return near if abs(near - scale) < 0.0025 * scale else scale
+def _exact(scale: float, window: Window) -> float:
+    """Both sizes it was measured from are rounded, which is pixels off at the far side of a page. If it is the scale of
+    the monitor, the compositor knows that exactly. Apps that are not scaled like their monitor keep what was measured."""
+    return window.scale if window.scale and abs(window.scale - scale) < 0.01 * window.scale else scale
 
 
 def _range(facts: dict[str, Any] | None) -> Range | None:

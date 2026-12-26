@@ -37,7 +37,9 @@ class _Workspace(_Place):
 
 
 class _Monitor(BaseModel):
+    id: int = -1
     name: str
+    scale: float = 0.0
     focused: bool = False
     shown: _Place = Field(_Place(), alias="activeWorkspace")
     overlay: _Place = Field(_Place(), alias="specialWorkspace")
@@ -57,6 +59,7 @@ class _Client(BaseModel):
     floating: bool = False
     fullscreen: int = 0
     capture_id: str = Field("", alias="stableId")
+    monitor: int = -1
 
 
 _CLIENTS = TypeAdapter(list[_Client])
@@ -87,13 +90,14 @@ def dispatch(lua: str) -> None:
 def windows(active: str | None = None) -> list[Client]:
     """Most recently used first. `active` overrides which one counts as being in front."""
     try:
-        listed, _, front = _request("[[BATCH]]j/clients;j/activewindow").partition("\n\n\n")
+        listed, front, monitors = _request("[[BATCH]]j/clients;j/activewindow;j/monitors").split("\n\n\n")[:3]
         clients = _CLIENTS.validate_json(listed)
+        scales = {m.id: m.scale for m in _MONITORS.validate_json(monitors)}
         address = _Active.model_validate_json(front).address if active is None else active
     except ValidationError as e:
         raise RuntimeError(f"unexpected answer from Hyprland: {e.errors()[0]['msg']}") from e
     return [Client(c.address, c.app, c.title, c.pid, *c.at, *c.size, c.address == address, c.workspace.name,
-                   c.floating, c.fullscreen > 0, c.first_app, c.capture_id)
+                   c.floating, c.fullscreen > 0, scales.get(c.monitor, 0.0), c.first_app, c.capture_id)
             for c in sorted(clients, key=lambda c: c.recent) if c.mapped]
 
 

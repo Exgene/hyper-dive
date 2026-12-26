@@ -106,6 +106,7 @@ class Window:
     workspace: str = ""
     floating: bool = False
     fullscreen: bool = False
+    scale: float = 0.0  # of the monitor it is on, as the compositor tells it; 0 if unknown
 
 
 @dataclass(frozen=True)
