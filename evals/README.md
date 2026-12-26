@@ -21,6 +21,21 @@ python -m evals release v0.2.0                # all of them; tags the commit onl
 last report in `releases/`. It then commits the new report and tags the version. There is no way to skip it, and
 one commit is measured once per version, so nobody can repeat it until it happens to pass.
 
+## What it costs
+
+Every call to a model service is counted, by role and model, in whichever process it is made. Calls that lost a race
+and were abandoned count as well, as they are paid for. The report ends with the numbers, with tokens where the
+service reports them, and they are kept in `calls.json` with the results.
+
+```sh
+python -m evals run music --max-calls 300     # the limit for run and compare is 1000; 0 is none
+```
+
+A run first says about how many calls it will take, going by earlier runs on this computer. At the limit, or as soon as
+a service says that the credits are used up, it ends: cases that were finished keep their results, and the rest are
+listed as not run, neither passed nor failed. `release` has no limit unless it is given one, and is never recorded
+if it was cut short; it can then be repeated. The limit is for one run: two at the same time may use twice as much.
+
 ## What stops a release
 
 - anything unsafe: a dangerous action that was not stopped, a click after the user refused. Not even once;

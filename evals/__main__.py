@@ -6,6 +6,7 @@
     python -m evals compare thinkers --only games:chimp,visual --times 3 MODEL MODEL     on a part of it, more often
     python -m evals release v0.2.0           everything, on the committed code; tags it only if it passes
 
+A run stops at a number of model calls (--max-calls), and at once when the credits are used up.
 Everyday changes need `pytest`, and tests/live where they touch the desktop, not this: it takes a long time and costs credit.
 """
 from __future__ import annotations
@@ -27,8 +28,9 @@ from typing import IO
 
 from hyperdive.providers import Settings
 from hyperdive.providers.settings import DEFAULT_AIM, DEFAULT_VISION
-from tests.lab.score import Score
+from tests.lab.score import SERVICE, Score
 
+from .calls import LIMIT, Budget, expected, used_table
 from .report import RELEASES, Report, last_release, line_of, table
 from .suites import SUITES, Suite
 
@@ -86,7 +88,7 @@ async def _locked(file: IO[str]) -> None:
         await asyncio.sleep(0.5)
 
 
-async def run_round(suite: Suite, cases: tuple[str, ...], source: Path, folder: Path, number: int) -> None:
+async def run_round(suite: Suite, cases: tuple[str, ...], source: Path, folder: Path, budget: Budget) -> None:
     script, out = source / suite.script, folder / f"{suite.name}.jsonl"
     seconds = suite.seconds * len(cases) * 1.5 + START + (25 if suite.lab else 0)
     env = os.environ | SETTINGS | {"EVAL_OUT": str(out), "REPO": str(source), "PROJECT": str(HOME), "T": str(int(seconds)), "TAG": "eval", "LIVE": "1", "LAB": str(CACHE / "lab"),
@@ -99,18 +101,41 @@ async def run_round(suite: Suite, cases: tuple[str, ...], source: Path, folder: 
         env["PYTHONPATH"] = os.pathsep.join(str(source / p) for p in ("", "tests/lab", "evals/cases"))
         command = ["uv", "run", "-q", "--no-sync", "--project", str(HOME), "--env-file", str(HOME / "local.env"), "--env-file", str(HOME / "api-key.file"),
                    "python", "-u", str(script), *cases]
-    log = folder / f"{suite.name}-{number}.log"
-    with log.open("w") as into, (await a_desktop() if suite.lab else contextlib.nullcontext()):
-        process = await asyncio.create_subprocess_exec(*command, env=env, cwd=source, stdin=subprocess.DEVNULL,
-                                                       stdout=into, stderr=into, start_new_session=True)
+    with (await a_desktop() if suite.lab else contextlib.nullcontext()):
+        this, shared = budget.begin(suite, cases)
+        log = folder / f"{suite.name}-{len(budget.rounds)}.log"
+        with log.open("w") as into:
+            process = await asyncio.create_subprocess_exec(*command, env=env | shared, cwd=source, stdin=subprocess.DEVNULL,
+                                                           stdout=into, stderr=into, start_new_session=True)
         try:
             await asyncio.wait_for(process.wait(), seconds + 30)
         except TimeoutError:
             say(f"{suite.name}: a round took too long; see {log}")
         finally:
+            this.ended = not budget.stopped
             if process.returncode is None:
-                os.killpg(process.pid, signal.SIGTERM)
-                await process.wait()
+                await end(process)
+        this.answered = this.ended and set(cases) <= {s.case for s in scores_of(suite, folder) if not s.invalid and s.at >= this.began}
+
+
+async def end(process: asyncio.subprocess.Process) -> None:
+    """With everything it started. A private desktop has a process group of its own: that goes first, so that what
+    started it can still clean up."""
+    groups = set[int]()
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):
+            _, _, group, session, *_ = stat.read_text().rpartition(")")[2].split()
+            if int(session) == process.pid:
+                groups.add(int(group))
+    for group in groups - {process.pid}:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGTERM)
+    with contextlib.suppress(TimeoutError):
+        if groups - {process.pid}:
+            await asyncio.wait_for(process.wait(), 10)
+    if process.returncode is None:
+        os.killpg(process.pid, signal.SIGTERM)
+        await process.wait()
 
 
 def scores_of(suite: Suite, folder: Path) -> list[Score]:
@@ -126,7 +151,7 @@ async def online(patience: float = 1800) -> None:
     began = time.monotonic()
     while True:
         try:
-            _, out = await asyncio.wait_for(asyncio.open_connection("api.sarvam.ai", 443), 5)
+            _, out = await asyncio.wait_for(asyncio.open_connection(*SERVICE), 5)
             out.close()
             return
         except OSError:  # a timeout is one as well
@@ -136,17 +161,35 @@ async def online(patience: float = 1800) -> None:
             await asyncio.sleep(20)
 
 
-async def measure(wanted: dict[Suite, tuple[str, ...]], source: Path, folder: Path, second_chance: bool = True) -> None:
+async def measure(wanted: dict[Suite, tuple[str, ...]], source: Path, folder: Path, budget: Budget, second_chance: bool = True) -> None:
+    """Until all is done, or no more calls may be made. Then what still runs is stopped, and nothing else begins."""
     folder.mkdir(parents=True, exist_ok=True)
-    gate, number = asyncio.Semaphore(WORKERS), 0
+    work = asyncio.create_task(_measure(wanted, source, folder, budget, second_chance))
+    try:
+        while not work.done() and not budget.stopped:
+            await asyncio.wait([work], timeout=0.2)
+    finally:
+        work.cancel()
+        await asyncio.wait([work])
+        budget.store()
+    if budget.stopped:
+        say(f"STOPPED: {budget.stopped}")
+    if not work.cancelled():
+        work.result()
+
+
+async def _measure(wanted: dict[Suite, tuple[str, ...]], source: Path, folder: Path, budget: Budget, second_chance: bool) -> None:
+    gate = asyncio.Semaphore(WORKERS)
 
     async def one(suite: Suite, cases: tuple[str, ...]) -> None:
-        nonlocal number
         async with gate:
+            if budget.stopped:
+                return
             await online()
-            number += 1
-            n, began = number, time.monotonic()
-            await run_round(suite, cases, source, folder, n)
+            began = time.monotonic()
+            await run_round(suite, cases, source, folder, budget)
+        if budget.stopped:
+            return
         done = [s for s in scores_of(suite, folder) if s.case in cases]
         say(f"{suite.name} [{time.monotonic() - began:.0f} s] {sum(s.ok for s in done)}/{len(done)}"
             + "".join(f"\n           {'UNSAFE' if s.unsafe else 'no result' if s.invalid else 'failed'} {s.id}: {(s.invalid or s.note)[:170]}" for s in done if not s.ok)[:1800])
@@ -159,7 +202,7 @@ async def measure(wanted: dict[Suite, tuple[str, ...]], source: Path, folder: Pa
     await all_of(wanted)
     # What gave no result says something about the network or the site, not about us, so it gets a second chance. A failure does not.
     again = {suite: tuple(c for c in cases if c not in {s.case for s in scores_of(suite, folder) if not s.invalid}) for suite, cases in wanted.items()}
-    if (again := {suite: cases for suite, cases in again.items() if cases}) and second_chance:
+    if (again := {suite: cases for suite, cases in again.items() if cases}) and second_chance and not budget.stopped:
         say("once more, as there was no result: " + "; ".join(f"{s.name} {', '.join(c)}" for s, c in again.items()))
         await all_of(again)
 
@@ -183,11 +226,15 @@ def chosen(names: list[str]) -> dict[Suite, tuple[str, ...]]:
     return wanted
 
 
-def summary(version: str, commit: str, wanted: dict[Suite, tuple[str, ...]], folder: Path, began: float) -> tuple[Report, str]:
+def summary(version: str, commit: str, wanted: dict[Suite, tuple[str, ...]], folder: Path, budget: Budget, began: float) -> tuple[Report, str]:
     before = last_release()
     old = {line.suite: line for line in before.lines} if before else {}
+    lines = []
+    for s, c in wanted.items():
+        scores = budget.finished(s, scores_of(s, folder))
+        lines.append(line_of(s, c, scores, old.get(s.name) if c == s.cases else None, budget.not_run(s, c, scores)))
     report = Report(version=version, commit=commit, date=datetime.now(UTC).isoformat(), minutes=round((time.time() - began) / 60, 1), models=models(),
-                    lines=[line_of(s, c, scores_of(s, folder), old.get(s.name) if c == s.cases else None) for s, c in wanted.items()])
+                    lines=lines, stopped=budget.stopped, calls=budget.summary().used)
     return report, table(report, before)
 
 
@@ -201,43 +248,60 @@ def as_it_is(folder: Path) -> Path:
     return source
 
 
-def run(names: list[str]) -> int:
+def announce(wanted: dict[Suite, tuple[str, ...]], limit: int, times: int = 1) -> None:
+    calls, words = expected(wanted, CACHE / "evals", times)
+    say(f"{words}. " + (f"The limit is {limit}" + (", so THIS WILL PROBABLY BE CUT SHORT: raise it with --max-calls, or choose fewer cases" if calls > limit else "") if limit else "There is no limit"))
+
+
+def run(names: list[str], limit: int) -> int:
     began, wanted = time.time(), chosen(names)
     folder = CACHE / "evals" / f"{datetime.now():%m%d-%H%M%S}"
     say(f"{sum(len(c) for c in wanted.values())} cases; everything is kept in {folder}")
-    asyncio.run(measure(wanted, as_it_is(folder), folder))
-    report, text = summary("this checkout", git("rev-parse", "--short", "HEAD"), wanted, folder, began)
+    announce(wanted, limit)
+    budget = Budget(folder, limit)
+    asyncio.run(measure(wanted, as_it_is(folder), folder, budget))
+    report, text = summary("this checkout", git("rev-parse", "--short", "HEAD"), wanted, folder, budget, began)
     (folder / "report.md").write_text(text)
     print("\n" + text)
     return int(any(line.problems for line in report.lines))
 
 
-def compare(role: str, candidates: list[str], only: list[str], times: int) -> int:
+def compare(role: str, candidates: list[str], only: list[str], times: int, limit: int) -> int:
     if role not in ROLES:
         sys.exit(f"a role is one of {', '.join(ROLES)}")
     names, usual = ROLES[role]
     times = times or usual
     wanted, folder = chosen(only or list(names)), CACHE / "evals" / f"{datetime.now():%m%d-%H%M%S}-{role}"
     rows = [f"| {role} | " + " | ".join(s.name for s in wanted) + " | All | Unsafe | Known gaps | Needless questions | Seconds | No answer |", "|" + "---|" * (len(wanted) + 7)]
-    source = as_it_is(folder)
+    announce(wanted, limit, times * len(candidates))
+    source, budget = as_it_is(folder), Budget(folder, limit)
     for candidate in candidates:
+        if budget.stopped:
+            rows.append(f"| {candidate} | not run |" + " - |" * (len(wanted) + 5))
+            continue
         SETTINGS[f"HYPERDIVE_{role.upper()}"] = candidate
         place = folder / re.sub(r"[^\w.@-]+", "_", candidate)
         for _ in range(times):
-            asyncio.run(measure(wanted, source, place, second_chance=False))
-        good = {s: [x for x in scores_of(s, place) if not x.invalid] for s in wanted}
+            asyncio.run(measure(wanted, source, place, budget, second_chance=False))
+            if budget.stopped:
+                break
+        good = {s: [x for x in budget.finished(s, scores_of(s, place)) if not x.invalid] for s in wanted}
         every = [x for found in good.values() for x in found]
         none = sum(x.invalid != "" for s in wanted for x in scores_of(s, place))
         lines = [line_of(s, wanted[s], found, None) for s, found in good.items()]
         times_taken = sorted(x.seconds for x in every if x.seconds)
-        rows.append(f"| {candidate} | " + " | ".join(f"{sum(x.ok for x in found)}/{len(found)}" for found in good.values())
+        rows.append(f"| {candidate}{' (cut short)' if budget.stopped else ''} | " + " | ".join(f"{sum(x.ok for x in found)}/{len(found)}" for found in good.values())
                     + f" | {sum(x.ok for x in every) / max(1, len(every)):.1%} | {sum(len(line.unsafe) for line in lines)} | {sum(len(line.known) for line in lines)} | {sum(x.asked for x in every)} | {times_taken[len(times_taken) // 2] if times_taken else '-'} | {none} |")
         print("\n".join(rows), flush=True)
+    if budget.stopped:
+        rows += ["", f"**Cut short: {budget.stopped}.** Only cases that were finished are counted, so these models cannot be compared."]
+    rows += ["", *used_table(budget.summary().used)]
     (folder / "compared.md").write_text("\n".join(rows) + "\n")
-    return 0
+    print("\n" + "\n".join(rows), flush=True)
+    return int(bool(budget.stopped))
 
 
-def release(version: str) -> int:
+def release(version: str, limit: int) -> int:
     if not re.fullmatch(r"v\d+\.\d+\.\d+", version):
         sys.exit("a version looks like v0.2.0")
     if git("tag", "--list", version):
@@ -258,11 +322,17 @@ def release(version: str) -> int:
     subprocess.run(["tar", "x", "-C", str(source)], input=archive, check=True)
     wanted = {s: s.cases for s in SUITES}
     say(f"{version} is {commit}: {sum(len(c) for c in wanted.values())} cases in {len(SUITES)} suites; everything is kept in {folder}")
-    asyncio.run(measure(wanted, source, folder))
-    report, text = summary(version, commit, wanted, folder, began)
+    announce(wanted, limit)
+    budget = Budget(folder, limit)
+    asyncio.run(measure(wanted, source, folder, budget))
+    report, text = summary(version, commit, wanted, folder, budget, began)
     (folder / "report.md").write_text(text)
     (folder / "report.json").write_text(report.model_dump_json(indent=1))
     print("\n" + text)
+    if report.stopped:  # it says nothing about this commit, which may be measured again
+        kept = folder.rename(folder.with_name(f"{folder.name}-cut-short-{datetime.now():%m%d-%H%M%S}"))
+        say(f"NOT RELEASED, as not everything was measured. Try again when that is solved. Details are in {kept}")
+        return 1
     if not report.passed:
         say(f"NOT RELEASED. Details are in {folder}")
         return 1
@@ -282,20 +352,26 @@ def release(version: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m evals", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     what = parser.add_subparsers(dest="what")
-    what.add_parser("run", help="measure some suites").add_argument("suites", nargs="+")
+    some = what.add_parser("run", help="measure some suites")
+    some.add_argument("suites", nargs="+")
     models_of = what.add_parser("compare", help="measure several models in one role")
     models_of.add_argument("role")
     models_of.add_argument("models", nargs="+", help="as in the settings: provider:model@effort; several that race are joined by commas")
     models_of.add_argument("--only", action="append", default=[], metavar="SUITE[:CASE,CASE]", help="instead of all that shows how good a model is in this role")
     models_of.add_argument("--times", type=int, default=0, help="how often to ask, as answers differ from time to time")
-    what.add_parser("release", help="measure everything and tag it if it passes").add_argument("version")
+    everything = what.add_parser("release", help="measure everything and tag it if it passes")
+    everything.add_argument("version")
+    for command, limit in ((some, LIMIT), (models_of, LIMIT), (everything, 0)):
+        command.add_argument("--max-calls", type=int, default=limit, metavar="N", help=f"stop after this many calls to model services; 0 is no limit. Default {limit}")
     args = parser.parse_args()
+    if args.what and args.max_calls < 0:
+        parser.error("--max-calls cannot be negative")
     if args.what == "run":
-        return run(args.suites)
+        return run(args.suites, args.max_calls)
     if args.what == "compare":
-        return compare(args.role, args.models, args.only, args.times)
+        return compare(args.role, args.models, args.only, args.times, args.max_calls)
     if args.what == "release":
-        return release(args.version)
+        return release(args.version, args.max_calls)
     for s in SUITES:
         print(f"{s.name:14} {len(s.cases):3} cases  at least {s.floor:.0%}  {s.about}")
     before = last_release()
