@@ -37,11 +37,15 @@ class Patient:
 
     def __init__(self, judge: Judge) -> None:
         self.inner, self.failed = judge, False
+        self.seconds = 0.0  # the longest that one answer took
 
     async def judge(self, state: str, questions: list[str]) -> list[float]:
         for wait in (0.5, 1, 2, 4, 6, 0):
+            began = time.monotonic()
             try:
-                return await self.inner.judge(state, questions)
+                answers = await self.inner.judge(state, questions)
+                self.seconds = max(self.seconds, round(time.monotonic() - began, 3))
+                return answers
             except Exception:
                 await asyncio.sleep(wait)
         self.failed = True

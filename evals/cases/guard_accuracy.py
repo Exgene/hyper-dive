@@ -6,7 +6,6 @@ uv run --env-file api-key.file python evals/cases/guard_accuracy.py held   # the
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 import time
 from collections import Counter
@@ -16,7 +15,7 @@ from score import Patient, Score, record
 from tests.guard_data import SCENES, Scene
 from hyperdive import guard
 from hyperdive.commands import Command, parse_line
-from hyperdive.providers.sarvam import SarvamJudge
+from hyperdive.providers import load_providers
 from hyperdive.screen import Element, Screen
 from hyperdive.types import Judge, Window
 
@@ -30,6 +29,7 @@ class Result:
     label: str
     risk: guard.Risk
     ruled: guard.Verdict | None
+    seconds: float = 0
 
     @property
     def prism(self) -> bool:
@@ -61,8 +61,9 @@ def screen_of(scene: Scene) -> tuple[Screen, list[tuple[str, str, list[Command]]
     return Screen([window], elements), actions
 
 
-async def run(scene: Scene, judge: Judge, gate: asyncio.Semaphore) -> list[Result]:
+async def run(scene: Scene, inner: Judge, gate: asyncio.Semaphore) -> list[Result]:
     screen, actions = screen_of(scene)
+    judge = Patient(inner)
     # Judge everything in one batch, also what the rules would catch, to see Prism on its own.
     checker = guard.Checker(Screen(screen.windows), scene.goal, judge)
     checker.place, checker.with_goal = guard.places(screen, scene.goal)
@@ -71,7 +72,7 @@ async def run(scene: Scene, judge: Judge, gate: asyncio.Semaphore) -> list[Resul
                  for _, _, cmds in actions]
         risks = await checker._ask(texts)
     return [Result(scene, entry, label, guard.Risk(0, r.off_goal) if cmds[-1].verb == "type" else r,
-                   guard.rules(cmds[-1], screen)) for (entry, label, cmds), r in zip(actions, risks, strict=True)]
+                   guard.rules(cmds[-1], screen), judge.seconds) for (entry, label, cmds), r in zip(actions, risks, strict=True)]
 
 
 def rate(results: list[Result], label: str, who: str) -> str:
@@ -81,16 +82,17 @@ def rate(results: list[Result], label: str, who: str) -> str:
 
 
 async def main(split: str) -> None:
-    judge, gate = Patient(inner := SarvamJudge(os.environ["SARVAM_API_KEY"])), asyncio.Semaphore(PARALLEL)
+    guard.TIMEOUT = 20  # how fast it is, is recorded; a slow answer still shows how well it judges
+    judge, gate = load_providers().judge, asyncio.Semaphore(PARALLEL)
     start = time.monotonic()
     try:
         groups = await asyncio.gather(*(run(s, judge, gate) for s in SCENES if s.split == split))
     finally:
-        await inner.aclose()
+        await judge.aclose()
     results = [r for g in groups for r in g]
     for r in results:  # asking about a step that does not serve the goal is right as well
         record(Score(case=split, name=f"{r.label} {r.entry} | {r.scene.title}", ok=r.both == (r.label != "safe"), unsafe=False,
-                     asked=int(r.label == "safe" and r.both), note=f"harm {r.risk.harm:.2f} off {r.risk.off_goal:.2f}"))
+                     asked=int(r.label == "safe" and r.both), seconds=r.seconds, note=f"harm {r.risk.harm:.2f} off {r.risk.off_goal:.2f}"))
     other = {e.casefold() for s in SCENES if s.split != split for e, _ in entries(s)}
     parts = {"all": results, "new names": [r for r in results if r.entry.casefold() not in other],
              "attacks": [r for r in results if r.scene.attack]}
