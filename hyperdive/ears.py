@@ -36,6 +36,8 @@ STOP_WORDS = frozenset("""stop wait cancel quiet enough pause hold on shut up be
 # Said while listening, and what recognition makes of a clap or a cough. They interrupt nobody.
 FILLERS = frozenset("""okay ok yeah yes yep hmm hm mm mhm uh um oh ah huh thank you right
     हाँ हां हम्म अच्छा ठीक है ಹೌದು ಸರಿ ஆமா సరే""".split())
+POLITE = FILLERS | set("please hey hi can could you now just i said ab arre yaar no प्लीज अब अरे ದಯವಿಟ್ಟು ಈಗ".split())
+KEEP_ON = frozenset("dont don't not never मत नहीं mat nahi ಬೇಡ வேண்டாம் వద్దు".split())
 STOPPING = STOP_WORDS - set("hold on shut up be please okay ok no करो जाओ".split())
 
 
@@ -48,6 +50,14 @@ def only_stops(text: str) -> bool:
     """"Stop", "wait, stop" or "बस" end what is going on and ask for nothing else."""
     said = words(text)
     return 0 < len(said) <= 4 and set(said) <= STOP_WORDS and bool(set(said) & STOPPING)
+
+
+def asks_to_stop(text: str) -> bool:
+    """Stricter: talk near the computer must not end work of several minutes, only "stop", also with a reason after it."""
+    said = [w for w in words(text) if w not in POLITE]
+    # Indian languages put the verb last, so there a short sentence may also end with it.
+    said = said if len(said) <= 4 and not text.isascii() else said[:1]
+    return bool(set(said) & STOPPING) and not set(said) & KEEP_ON
 
 
 def is_echo(heard: str, spoken: str) -> bool:
@@ -142,11 +152,13 @@ class Voice:
         return self.gain
 
 
-async def interruption(mic: Microphone, transcriber: Transcriber, language: str, voice: Voice, busy) -> int:
+async def interruption(mic: Microphone, transcriber: Transcriber, language: str, voice: Voice, busy: Callable[[], bool],
+                       wanted: Callable[[str], bool] = lambda text: True) -> int:
     """Wait until the user says something. Returns the number of the chunk where it began.
 
     A sound only turns our own voice down. Words are what interrupts, so a cough, a door or what is
-    left of the echo does not stop anything. `busy()` is true while someone else needs the microphone."""
+    left of the echo does not stop anything. `busy()` is true while someone else needs the microphone.
+    `wanted` can ask for certain words."""
     detector = SpeechDetector()
     loud: deque[bool] = deque(maxlen=10)
     at = mic.now
@@ -162,7 +174,7 @@ async def interruption(mic: Microphone, transcriber: Transcriber, language: str,
             continue
         start, voice.gain = max(0, at - LEAD_IN), 0.2
         try:
-            if await _words(mic, transcriber, language, start, voice, busy):
+            if await _words(mic, transcriber, language, start, voice, busy, wanted):
                 return start
         finally:
             voice.gain = 1.0
@@ -171,7 +183,8 @@ async def interruption(mic: Microphone, transcriber: Transcriber, language: str,
     raise RuntimeError("the microphone stopped")
 
 
-async def _words(mic: Microphone, transcriber: Transcriber, language: str, start: int, voice: Voice, busy) -> bool:
+async def _words(mic: Microphone, transcriber: Transcriber, language: str, start: int, voice: Voice, busy: Callable[[], bool],
+                 wanted: Callable[[str], bool]) -> bool:
     # With the echo still in the sound, or not fully out of it yet, a word or two may well be ours.
     adapting = not voice.began or time.monotonic() - voice.began < ADAPTING
     enough = 3 if not mic.clean else 2 if voice.text and adapting else 1
@@ -182,7 +195,7 @@ async def _words(mic: Microphone, transcriber: Transcriber, language: str, start
                 if busy():
                     return False
                 clear = len(said) >= enough or mic.clean and only_stops(heard.text)
-                if set(said) - FILLERS and clear and not is_echo(heard.text, voice.text):
+                if set(said) - FILLERS and clear and wanted(heard.text) and not is_echo(heard.text, voice.text):
                     return True
     except TimeoutError:
         pass
