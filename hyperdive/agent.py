@@ -812,10 +812,12 @@ class Agent:
 
     def _leads_back(self, cmd: Command, screen: Screen, tabs: Sequence[Tab], here: Place) -> bool:
         """Whether this only shows again what a switch has left, with nothing done in between. Within one plan
-        that is pointless. After a look it can be how two places are compared, but not over and over."""
+        that is pointless. After a look it can be how two places are compared, but not over and over. Where the
+        user was at first may be gone back to once more than others: that is a better place to be held than anywhere else."""
         def left(same: Callable[[Place], bool]) -> bool:
-            looks = [look for place, look in self.left if same(place)]
-            return len(looks) > 1 or any(look is screen for look in looks)
+            if not (looks := [look for place, look in self.left if same(place)]):
+                return False
+            return len(looks) > (2 if same(self.left[0][0]) else 1) or any(look is screen for look in looks)
         if cmd.verb == "workspace":
             to = self.left[-1][0].workspace if cmd.arg == "last" and self.left else cmd.arg
             return to != here.workspace and left(lambda p: p.workspace == to)
