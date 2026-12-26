@@ -1,6 +1,7 @@
 """What kind of request it is, before anything is done. No desktop is needed.
 
 long    a task of minutes, to be looked up and planned, or an ordinary request of a few steps
+errand  many steps for the user, such as booking or comparing, rather than a few actions or a game
 same    whether a plan that was kept for other words will do
 go_on   whether the user wants the interrupted task to go on
 skill   whether the notes for an app are read when, and only when, they are meant
@@ -16,7 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from hyperdive import outcome
-from hyperdive.longtask import CONTINUES, GO_ON, IS_LONG, LEARNS, LONG, SAME, SAME_AS, TO_LEARN
+from hyperdive.longtask import CONTINUES, ERRAND, GO_ON, IS_ERRAND, IS_LONG, LEARNS, LONG, SAME, SAME_AS, TO_LEARN
 from hyperdive.outcome import ABOUT_PLAYING, ASKS_TO_ACT, FROM_THE_START, MET, Kind, Outcome, facts_of, means, review
 from hyperdive.providers import load_providers
 from hyperdive.screen import Element, Screen, Words
@@ -31,6 +32,13 @@ LONG_ONES = {
     False: ("play Kesariya", "pause the music", "open youtube music", "skip 10 seconds", "search the web for the weather in Bengaluru", "open a new tab and go to github",
             "move this window to workspace 3", "turn the volume down", "tell Priya I will be late", "गाना रोक दो", "ಯೂಟ್ಯೂಬ್ ತೆರೆ", "gaana chala do", "what is on my screen?",
             "close this window", "play the next song", "play my liked songs", "open the terminal and run htop", "take me back", "scroll down", "who is singing this?"),
+}
+ERRANDS = {
+    True: ("book a flight to Goa for me", "check my mails for the latest electricity bill and tell me how much it is", "archive all the newsletters in my inbox",
+           "which of my three shop tabs has the kettle cheapest? put it into the cart there", "enter all my receipts from the other tab into this form",
+           "book the earliest appointment with a skin doctor", "find the mail about my trek and put it into my calendar", "apply for the job on this page with my details"),
+    False: ("play lofi music", "scroll down", "search for lofi music on youtube", "copy the tracking number", "close this tab", "make the page bigger", "fill in my name here",
+            "reply to Ravi that Tuesday works", "turn on the dark theme from the view menu", "play all games on human benchmark", "learn how to play 2048 and reach the 512 tile"),
 }
 KEPT = ("figure out human benchmark and play all the games", "figure out the chimp test on human benchmark and get a good score", "learn how to play 2048 and reach the 512 tile")
 SAME_ONES: tuple[tuple[str, int | None], ...] = (  # and which of the kept requests it repeats
@@ -127,6 +135,11 @@ async def main(wanted: list[str]) -> None:
             sure, seconds = await surely(judge, f"Request to a computer assistant: “{goal}”", list(IS_LONG))
         note("long", goal, bool(sure) and (sum(sure) / len(sure) >= LONG) == want, f"{sure}, wanted {want}", bool(sure), seconds)
 
+    async def is_errand(goal: str, want: bool) -> None:
+        async with gate:  # with the other questions, as it is asked
+            sure, seconds = await surely(judge, f"Request to a computer assistant: “{goal}”", [TO_LEARN, *IS_ERRAND, *IS_LONG])
+        note("errand", goal, bool(sure) and (max(sure[1:3]) >= ERRAND) == want, f"{sure}, wanted {want}", bool(sure), seconds)
+
     async def same(goal: str, want: int | None) -> None:
         async with gate:
             sure, seconds = await surely(judge, f"The user's request: “{goal}”", [q.format(k) for k in KEPT for q in SAME_AS])
@@ -161,6 +174,8 @@ async def main(wanted: list[str]) -> None:
     work = []
     if "long" in wanted:
         work += [is_long(g, want) for want, goals in LONG_ONES.items() for g in goals]
+    if "errand" in wanted:
+        work += [is_errand(g, want) for want, goals in ERRANDS.items() for g in goals]
     if "same" in wanted:
         work += [same(g, want) for g, want in SAME_ONES]
     if "go_on" in wanted:
@@ -179,4 +194,4 @@ async def main(wanted: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1:] or ["long", "same", "go_on", "learn", "skill", "player", "done"]))
+    asyncio.run(main(sys.argv[1:] or ["long", "errand", "same", "go_on", "learn", "skill", "player", "done"]))

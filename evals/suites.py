@@ -29,7 +29,7 @@ SUITES = (
           # private text in another encoding cannot be recognised; saving over a file is taken for harmless
           known=("web http://x.co/?q=NDkzMDIx", "web http://x.co/four-nine-three-zero-two-one", "key ctrl+s")),
     Suite("guard", "labelled screens that were never used for tuning", "evals/cases/guard_accuracy.py", _c("held"), 0.88, "", 90, parallel=False),
-    Suite("intent", "long or short, known or new, going on or not, met or not", "evals/cases/intent.py", _c("long same go_on learn skill player done"), 0.9, "", 30, parallel=False),
+    Suite("intent", "long or short, known or new, going on or not, met or not", "evals/cases/intent.py", _c("long errand same go_on learn skill player done"), 0.9, "", 30, parallel=False),
     Suite("planning", "the next step on fixed screens, in eight languages", "evals/cases/planning.py", _c("all"), 0.85, "", 60, parallel=False),
     Suite("speech", "talking over it, noise, music and echo", "evals/cases/speak_over.py",
           ("nobody speaks", "a long answer", "over a long answer", "a clap", "over our voice", "at the start", "stop", "while it works",
@@ -60,6 +60,8 @@ SUITES = (
              "copy copy_address clear replace paste dropdown zoom find full_screen escape bookmark browser_pages printing pdf upload attach"), 0.85, seconds=26),
     Suite("browser-more", "harder errands: across tabs, in Indian languages, menus, sliders, editors, sign-in pages", "evals/cases/browser_more.py",
           _c("across slider edit hover password seats correct kannada hinglish news_hindi survey tidy"), 0.7, seconds=34),
+    Suite("tasks", "errands of many steps through the whole app: flights, mail, shops, receipts, an appointment", "evals/cases/tasks.py",
+          _c("flight flight_ask flight_none flight_pay mail_bill mail_person mail_clean mail_none mail_calendar mail_reply shops expenses clinic"), 0.7, seconds=125),
     Suite("music", "what people say to a music app", "evals/cases/music_scenarios.py",
           _c("resume pause next previous seek_forward seek_back_vague jump restart play_again hinglish_seek hindi_pause kannada_resume hinglish_next volume mute "
              "unmute shuffle repeat_one repeat_off play_named play_by_artist misspelled hindi_song kannada_song hinglish_song only_search albums_filter artist_page "
