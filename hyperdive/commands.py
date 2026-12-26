@@ -19,12 +19,12 @@ ARITY = {
     "file": 1,                                          # in a file dialog: open or save, and which
     "run": 1,                                           # a command in a visible terminal
     "say": 1, "ask": 1, "done": 0, "look": 0,
-    "note": 1,                                          # only for errands
+    "note": 1, "pick": 1, "picked": 1,                  # only for errands
 }
 WINDOW_VERBS = {"focus", "move", "place", "float", "fullscreen", "close"}
 CLICKS = {"click", "double", "right"}
 BY_NUMBER = CLICKS | {"set", "hover", "drag"}  # these name an element of the latest look
-READ_ONLY = {"say", "ask", "note", "done", "look", "see", "wait", "read"}
+READ_ONLY = {"say", "ask", "note", "pick", "picked", "done", "look", "see", "wait", "read"}
 TAB = re.compile(r"t[1-9][0-9]{0,2}")
 WORKSPACE = re.compile(r"[1-9][0-9]{0,2}|next|previous|last|empty|special")
 
@@ -85,8 +85,8 @@ def parse_line(line: str) -> Command | None:
         arg = arg.split()[0].strip("[]")
         if not arg.isdigit():
             raise CommandError(f"{verb} needs an element number, got {arg!r}")
-    if verb == "hover" and not (arg := arg.split()[0].strip("[]")).isdigit():
-        raise CommandError(f"hover needs an element number, got {arg!r}")
+    if verb in {"hover", "pick"} and not (arg := arg.split()[0].strip("[]")).isdigit():
+        raise CommandError(f"{verb} needs an element number, got {arg!r}")
     if verb == "drag":
         what, _, onto = arg.partition(" ")
         what, onto = what.strip("[]"), re.sub(r"^(to|onto|into|on) ", "", onto.strip()).strip('"“”[]')

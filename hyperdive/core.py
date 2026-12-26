@@ -25,6 +25,7 @@ from .media import describe
 from .memory import Memory, Part
 from .player import Player
 from .providers import speakable, speech
+from .several import Picks
 from .screen import Screen, apps, observe
 from .skills import site_of
 from .stop import StopWatch, watch
@@ -304,8 +305,8 @@ class Core:
             if isinstance(self.long, Errand):
                 self.long.agent.hear(goal)
             return self.long
-        if kind == "errand":
-            notes = Notes()
+        if kind in {"errand", "several"}:
+            notes = Notes(picks=Picks() if kind == "several" else None)
             self.long = Errand(goal, self._agent(steps=Errand.STEPS, errand=notes), notes, self.ai.thinker, self.config.long_minutes)
             return self.long
         if kind == "learn":

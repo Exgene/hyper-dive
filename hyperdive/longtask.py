@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, ValidationError
 from .guard import COAXING, clean, fold
 from .memory import KeptPlan, Memory, Part, Program, page_of
 from .outcome import numbers
+from .several import IS_SEVERAL, SEVERAL
 from .types import ChatMessage, Judge, Planner, ProviderError, Searcher
 
 IS_LONG = ("Is this a task of many steps over several minutes, such as playing a game, doing a series of tests or levels, "
@@ -109,12 +110,13 @@ async def _ask_surely(judge: Judge, state: str, questions: list[str]) -> list[fl
     return []
 
 
-async def kind_of(judge: Judge, goal: str) -> Literal["", "errand", "long", "learn"]:
+async def kind_of(judge: Judge, goal: str) -> Literal["", "errand", "several", "long", "learn"]:
     """Not knowing is "": an ordinary request must not depend on this."""
-    if not (sure := await _ask_surely(judge, f"Request to a computer assistant: “{clean(goal, 500)}”", [TO_LEARN, *IS_ERRAND, *IS_LONG])):
+    if not (sure := await _ask_surely(judge, f"Request to a computer assistant: “{clean(goal, 500)}”", [TO_LEARN, *IS_ERRAND, *IS_SEVERAL, *IS_LONG])):
         return ""
-    learn, errand, long = sure[0], max(sure[1:3]), sum(sure[3:]) / len(sure[3:])
-    return "learn" if learn >= LEARNS else "errand" if errand >= ERRAND else "long" if long >= LONG else ""
+    learn, errand, long = sure[0], max(sure[1:3]), sum(sure[5:]) / len(sure[5:])
+    several = sure[3] >= SEVERAL and sure[4] <= 0.5
+    return "learn" if learn >= LEARNS else "several" if several and errand >= ERRAND else "errand" if errand >= ERRAND else "long" if long >= LONG else ""
 
 
 async def is_long(judge: Judge, goal: str) -> bool:

@@ -8,6 +8,7 @@ from hyperdive import agent as agents
 from hyperdive.agent import Agent
 from hyperdive.errand import Errand, Notes
 from hyperdive.screen import Element, Screen
+from hyperdive.several import Picks
 from hyperdive.types import ProviderError, Window
 
 
@@ -84,3 +85,56 @@ async def test_after_an_interruption_nothing_is_paid_twice(button, more, presses
     place = {2: (30, 40), 3: (50, 60)}[button]
     assert shop.log.count(("click", *place)) == presses == len(asked)
     assert "interrupted in the middle" in models.seen[1][1].content and "continue" in models.seen[1][1].content
+
+
+class Inbox(Hands):
+    """Two pages. What leaves the first is replaced from the second, so everything moves up."""
+    def __init__(self) -> None:
+        super().__init__()
+        self.names, self.page, self.archived = [f"{kind} {n}" for n in range(1, 6) for kind in ("Offer", "Friend")], 0, list[str]()
+
+    def screen(self) -> Screen:
+        window = Window("0x1", "helium", f"Inbox {self.page} {len(self.names)}", 1, 0, 0, 800, 600, active=True)
+        shown = self.names[5 * self.page:5 * self.page + 5]
+        rows = [Element(i + 1, "button", f"Archive {name}", 700, 50 * i + 50, context=name) for i, name in enumerate(shown)]
+        return Screen([window], [*rows, Element(8, "button", "Newer", 100, 500, ("disabled",) * (not self.page)),
+                                 Element(9, "button", "Older", 200, 500, ("disabled",) * self.page)])
+
+    def click(self, x, y, *args, **kw):
+        if y == 500:
+            self.page = int(x == 200)
+        else:
+            self.archived.append(self.names.pop(5 * self.page + y // 50 - 1))
+        return super().click(x, y, *args, **kw)
+
+
+class Sorting(Models):
+    """Every press may lose something. Offers are what is meant, but for the last one nobody can tell."""
+    back = 0.97
+
+    async def judge(self, state, questions):
+        if "Things on the page" in state:
+            rows = [line for line in state.splitlines() if line[0].isdigit()]
+            return [p for row in rows for p in ((0.5, 0.9) if "Offer 5" in row else (0.95, 0.05) if "Offer" in row else (0.05, 0.05))]
+        if "destroy it for good" in questions[-1]:
+            return [self.back, 0.06]
+        return [0.79 if "Archive" in q else p for q, p in zip(questions, await super().judge(state, questions))]
+
+
+@pytest.mark.parametrize("back, questions", [(0.97, 1), (0.3, 4)])
+async def test_only_what_was_gathered_is_touched_after_one_yes(back, questions, monkeypatch):
+    """Whatever the planner presses, and also when the list moves up. What may be gone for good is asked about each time."""
+    monkeypatch.setattr(agents, "PATIENT", (0.0, 0.0, 0.0))
+    inbox, asked = Inbox(), list[str]()
+    models = Sorting("click 1\nlook", "pick 1\npick 2\npick 3\npick 5\nlook", "picked Archive", "click 9\nlook", "pick 2\npick 4\npicked Archive",
+                     "click 2\nlook", "click 8\nlook", "click 2\nlook", *["click 1\nlook", "click 2\nlook", "click 3\nlook", "click 4\nlook"] * 3, "done all archived")
+    models.back = back
+
+    async def confirm(label: str, why: str) -> bool:
+        asked.append(label)
+        return True
+    notes = Notes(picks=Picks())
+    doer = Agent(models, models, inbox, lambda *_: None, confirm, confirm, see=inbox.screen, active=lambda: "0x1", max_steps=99, errand=notes, auto=True)
+    result = await doer.run("archive all offers")
+    assert sorted(inbox.archived) == ["Offer 1", "Offer 2", "Offer 3", "Offer 4"], result
+    assert len(asked) == questions and "Offer 5" in result

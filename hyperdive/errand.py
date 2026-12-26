@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Protocol
 
 from .guard import clean
+from .several import GUIDE as GATHER, Picks
 from .types import ChatMessage, Judge, Planner, ProviderError
 
 GUIDE = """
@@ -65,6 +66,10 @@ class Notes:
     MOST = 40
     kept: list[Note] = field(default_factory=list)
     plan: str = ""  # the checklist
+    picks: Picks | None = None  # if the same is to be done to several things
+
+    def guide(self) -> str:
+        return GUIDE + (GATHER if self.picks else "")
 
     def add(self, text: str, sure: bool = True) -> bool:
         note = Note(clean(text, 500), sure)
@@ -74,11 +79,11 @@ class Notes:
         return True
 
     def told(self) -> str:
-        return _lines(self.kept)
+        return "\n".join(filter(None, (_lines(self.kept), self.picks.told() if self.picks else "")))
 
     def sure(self) -> str:
         """Without what the planner may have made up: that does not become true by being written down."""
-        return _lines(n for n in self.kept if n.sure)
+        return "\n".join(filter(None, (_lines(n for n in self.kept if n.sure), self.picks.told() if self.picks else "")))
 
 
 def _lines(notes: Iterable[Note]) -> str:
