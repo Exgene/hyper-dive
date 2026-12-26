@@ -31,16 +31,20 @@ from gi.repository import Gtk4LayerShell as Layer  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 from . import gl, shaders  # noqa: E402
+from .theme import Rgb, Theme, rgb, terminal  # noqa: E402
 from .types import UiEvent, UiState, UiUpdate  # noqa: E402
 
 # Logical pixels. The surface is larger than the card so that shadow and glow are never cut off.
-CANVAS_W, CANVAS_H = 700, 400
-CARD_W, CARD_MIN_H, CARD_TOP, CORNER = 572, 116, 44, 36
-ORB_R, TEXT_LEFT, TEXT_RIGHT, PAD = 35, 116, 28, 20
+CANVAS_W, CANVAS_H = 468, 340
+CARD_W, CARD_MIN_H, CARD_TOP = 420, 68, 16
+MATRIX = 13      # lights in a row, see shaders.py
+LIGHT = 3.7      # about the width of one light; it is fitted to the pixels of the screen
+TEXT_LEFT, TEXT_RIGHT, PAD = 72, 14, 11
+PROMPT_W = 16
 TEXT_W = CARD_W - TEXT_LEFT - TEXT_RIGHT
-TOP_MARGIN = 12
-EDGE_DEPTH = 84
-EDGE_SHRINK = 2  # the glow is soft, so draw it small and stretch it
+TOP_MARGIN = 32
+EDGE_DEPTH = 24
+EDGE_SHRINK = 1
 EDGE_GAP = 4     # around each row of the glow, so that rows do not bleed into each other
 EDGE_ROW = EDGE_DEPTH + 2 * EDGE_GAP
 EDGE_SEEN = 0.004
@@ -48,46 +52,53 @@ RING_SIZE = 120
 RING_SECONDS = 0.75
 # Frames per second. Every frame costs power here and in the compositor, so draw no more than the eye can use:
 # entrances follow the screen up to MOVE_FPS, a voice and quick clicks look alive at VOICE_FPS, and what flows slowly needs less.
-MOVE_FPS, VOICE_FPS, EDGE_FPS, REST_FPS = 90, 30, 15, 12
+MOVE_FPS, VOICE_FPS, EDGE_FPS, REST_FPS = 90, 30, 9, 8
 REST_AFTER = 8.0  # seconds without any change
 
-CSS = """
-window, .canvas { background: none; }
-.status { font-size: 12px; font-weight: 700; color: rgba(255,255,255,.62); }
-.status.listening { color: #5eead4; } .status.thinking { color: #b9b4ff; }
-.status.acting { color: #ff9cc6; } .status.confirm { color: #ffc857; }
-.status.done { color: #7df2b8; } .status.error { color: #ff9a8c; }
-.words, entry.type { font-size: 20px; font-weight: 550; color: #fff; }
-.sub { font-size: 13.5px; color: rgba(255,255,255,.74); }
-entry.type { background: none; border: none; box-shadow: none; outline: none; padding: 0; min-height: 30px;
-  caret-color: #5eead4; }
-entry.type > text > placeholder { color: rgba(255,255,255,.62); opacity: 1; }
-button.act { border-radius: 999px; padding: 7px 20px; min-height: 22px; font-weight: 700; font-size: 14px;
-  border: none; box-shadow: none; text-shadow: none; transition: background 120ms; }
-button.yes { background: #ffc24d; color: #231800; } button.yes:hover { background: #ffd684; }
-button.no { background: rgba(255,255,255,.15); color: #fff; } button.no:hover { background: rgba(255,255,255,.26); }
-button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+def css(t: Theme) -> str:
+    dim, faint = t.between(.62), t.between(.22)
+    def tag(state: str, colour: str) -> str:
+        half = f"{colour} 50%, transparent 51%"
+        return f""".status{state} {{ background: {colour}; }}
+.tip{state} {{ min-width: 9px; margin-left: -1px; background: linear-gradient(to top right, {half}) top / 100% 52% no-repeat,
+  linear-gradient(to bottom right, {half}) bottom / 100% 52% no-repeat; }}"""
+    tags = "\n".join(tag("" if state is UiState.LISTENING else f".{state.value}", getattr(t, style.colour)) for state, style in STYLES.items())
+    return f"""
+window, .canvas {{ background: none; }}
+label, entry, button {{ font-family: "{t.font}", monospace; }}
+.status {{ font-size: 10.5px; font-weight: 700; padding: 0 3px 0 6px; color: {t.ground}; background: {t.accent}; text-transform: lowercase; }}
+{tags}
+.prompt {{ font-size: 14px; font-weight: 700; color: {t.accent}; }}
+.words, entry.type {{ font-size: 14px; font-weight: 600; color: {t.text}; }}
+.sub {{ font-size: 11.5px; color: {dim}; }}
+entry.type {{ background: none; border: none; border-radius: 0; box-shadow: none; outline: none; padding: 0; min-height: 20px;
+  caret-color: {t.accent}; }}
+entry.type > text > placeholder {{ color: {dim}; opacity: 1; }}
+button.act {{ border-radius: 0; padding: 2px 14px; min-height: 20px; font-weight: 700; font-size: 12px;
+  border: 1px solid {t.warn}; box-shadow: none; text-shadow: none; text-transform: lowercase; }}
+button.yes {{ background: {t.warn}; color: {t.ground}; }} button.yes:hover {{ background: {t.text}; border-color: {t.text}; }}
+button.no {{ background: none; border-color: {t.between(.4)}; color: {t.text}; }} button.no:hover {{ background: {faint}; }}
+button:focus-visible {{ outline: 1px solid {t.text}; outline-offset: 2px; }}
 """
-
 
 @dataclass(frozen=True)
 class Style:
     label: str
-    energy: float              # how fast the liquid moves
-    edge: float = 0.0          # glow along the screen edges
-    comet: float = 0.0         # light running round the card
-    tint: tuple[float, float, float] = (1.0, 1.0, 1.0)
-    tint_amount: float = 0.0
-    fps: int = 24
+    figure: int                # what the matrix shows, see shaders.py
+    colour: str                # which one of the theme
+    energy: float              # how fast it moves
+    edge: float = 0.0          # lights along the screen edges
+    comet: float = 0.0         # dashes running round the card
+    fps: int = 15
 
 
 STYLES = {
-    UiState.LISTENING: Style("Listening", 0.30),
-    UiState.THINKING: Style("Thinking", 1.0, edge=0.55, comet=1.0, tint=(0.50, 0.42, 1.0), tint_amount=0.35, fps=30),
-    UiState.ACTING: Style("Working · Esc twice to stop", 0.70, edge=1.0, comet=0.8, fps=30),
-    UiState.CONFIRM: Style("Needs your OK", 0.12, edge=0.65, tint=(1.0, 0.66, 0.12), tint_amount=0.80),
-    UiState.DONE: Style("Done", 0.10, tint=(0.14, 0.95, 0.62), tint_amount=0.75),
-    UiState.ERROR: Style("Stopped", 0.08, tint=(1.0, 0.27, 0.24), tint_amount=0.80),
+    UiState.LISTENING: Style("Listening", 0, "accent", 0.30),
+    UiState.THINKING: Style("Thinking", 1, "second", 1.0, edge=0.5, comet=1.0, fps=18),
+    UiState.ACTING: Style("Working · Esc twice to stop", 2, "accent", 0.70, edge=0.9, comet=0.8, fps=18),
+    UiState.CONFIRM: Style("Needs your OK", 3, "warn", 0.12, edge=0.6),
+    UiState.DONE: Style("Done", 4, "accent", 0.10),
+    UiState.ERROR: Style("Stopped", 5, "bad", 0.08),
 }
 
 
@@ -143,6 +154,7 @@ def ease(a: float, b: float, amount: float) -> float:
 @dataclass
 class Look:
     """Moving values behind the shaders, so state changes flow instead of jumping."""
+    theme: Theme = Theme()
     calm: bool = False
     style: Style = STYLES[UiState.LISTENING]
     visible: bool = False
@@ -153,8 +165,7 @@ class Look:
     energy: float = 0.3
     edge: float = 0.0
     comet: float = 0.0
-    tint: tuple[float, float, float] = (1.0, 1.0, 1.0)
-    tint_amount: float = 0.0
+    tint: Rgb = rgb(Theme.accent)
     phase: float = 40.0  # accumulated, so changing the speed never makes the liquid jump
     ring_at: float = -9.0
 
@@ -166,10 +177,8 @@ class Look:
         self.energy = ease(self.energy, s.energy, dt * 4)
         self.comet = ease(self.comet, 0.0 if self.calm else s.comet, dt * 6)
         self.edge = ease(self.edge, s.edge if self.visible else 0.0, dt * (7 if self.visible else 14))
-        self.tint_amount = ease(self.tint_amount, s.tint_amount, dt * 8)
-        if s.tint_amount:
-            r, g, b = (ease(a, t, dt * 12) for a, t in zip(self.tint, s.tint))
-            self.tint = (r, g, b)
+        r, g, b = (ease(a, t, dt * 14) for a, t in zip(self.tint, rgb(getattr(self.theme, s.colour))))
+        self.tint = (r, g, b)
         self.phase += dt * (0.12 if self.calm else 0.45 + 1.5 * self.energy + 1.3 * self.level)
 
     @property
@@ -207,7 +216,7 @@ class Shader(Gtk.GLArea):
             print(f"popup: no OpenGL: {error.message}", file=sys.stderr)
             return
         try:
-            self.program = gl.Program(shaders.VERTEX, self.source, self.get_api() == Gdk.GLAPI.GLES, shaders.INPUTS)
+            self.program = gl.Program(shaders.VERTEX, shaders.coloured(self.source, rgb(self.look.theme.ground), rgb(self.look.theme.between(.3))), self.get_api() == Gdk.GLAPI.GLES, shaders.INPUTS)
         except RuntimeError as e:
             print(f"popup: {e}", file=sys.stderr)
 
@@ -215,7 +224,7 @@ class Shader(Gtk.GLArea):
         if self.program:
             k = self.look
             size, show, own = self.feed()
-            self.program.draw([k.phase, k.level, k.energy, show, *k.tint, k.tint_amount, *size, *own])
+            self.program.draw([k.phase, k.level, k.energy, show, *k.tint, 0.0, *size, *own])
         else:
             gl.clear()
         return True
@@ -323,7 +332,7 @@ class Popup(Gtk.Application):
     def __init__(self) -> None:
         super().__init__(application_id=None)
         self.shown = Shown()
-        self.look = Look()
+        self.look = Look(terminal())
         self.typing = False
         self.ticking = 0   # while something moves: called for every frame of the screen
         self.timer = 0     # at rest: called when the next frame is due
@@ -332,15 +341,15 @@ class Popup(Gtk.Application):
         self.keyboard = os.environ.get("HYPERDIVE_KEYBOARD") != "0"
         self.grab = True
         self.trace = os.environ.get("HYPERDIVE_UI_TRACE") == "1"
-        self.glass = 0.76 if os.environ.get("HYPERDIVE_BLUR") == "1" else 0.94
+        self.glass = 0.86 if os.environ.get("HYPERDIVE_BLUR") == "1" else 0.97
         self.asked_us = 0
 
     def do_activate(self) -> None:
         self.hold()
         display = Gdk.Display.get_default()
-        css = Gtk.CssProvider()
-        css.load_from_string(CSS)
-        Gtk.StyleContext.add_provider_for_display(display, css, 800)
+        sheet = Gtk.CssProvider()
+        sheet.load_from_string(css(self.look.theme))
+        Gtk.StyleContext.add_provider_for_display(display, sheet, 800)
         self.settings = Gtk.Settings.get_default()
         self._build_edge(display)
         self._build_card(display)
@@ -387,20 +396,32 @@ class Popup(Gtk.Application):
         col.set_size_request(TEXT_W, -1)
         col.set_margin_start((CANVAS_W - CARD_W) // 2 + TEXT_LEFT)
 
-        def label(cls: str, lines: int) -> Gtk.Label:
+        def label(cls: str, lines: int, into: Gtk.Box) -> Gtk.Label:
             made = Gtk.Label(xalign=0, wrap=lines > 1, lines=lines, ellipsize=Pango.EllipsizeMode.END,
                              wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=1, hexpand=True)
             made.add_css_class(cls)
-            col.append(made)
+            into.append(made)
             return made
-        self.status, self.words = label("status", 1), label("words", 3)
+        self.status = Gtk.Label()
+        self.tip = Gtk.Box()  # the point of the tag
+        self.tag = Gtk.Box(halign=Gtk.Align.START, margin_bottom=2)
+        self.tag.append(self.status)
+        self.tag.append(self.tip)
+        col.append(self.tag)
+        self.row = Gtk.Box()
+        self.prompt = Gtk.Label(label="❯", xalign=0, valign=Gtk.Align.START)
+        self.prompt.set_size_request(PROMPT_W, -1)
+        self.prompt.add_css_class("prompt")
+        self.row.append(self.prompt)
+        self.words = label("words", 3, self.row)
+        col.append(self.row)
         self.entry = Gtk.Entry(placeholder_text="Speak… or type", hexpand=True)
         self.entry.add_css_class("type")
         self.entry.connect("activate", self._submit)
         self.typed_id = self.entry.connect("changed", self._typed)
-        col.append(self.entry)
-        self.sub = label("sub", 3)
-        self.buttons = Gtk.Box(spacing=8, margin_top=9)
+        self.row.append(self.entry)
+        self.sub = label("sub", 3, col)
+        self.buttons = Gtk.Box(spacing=8, margin_top=5)
         for text, cls, event in (("Allow", "yes", UiEvent(event="allow")), ("Don't", "no", UiEvent(event="refuse"))):
             b = Gtk.Button(label=text)
             b.add_css_class("act")
@@ -440,21 +461,21 @@ class Popup(Gtk.Application):
     def _feed_card(self) -> Feed:
         k = self.look
         o = max(0.0, k.open.value)
-        seed = ORB_R + 14.0                             # the card grows out of a drop this big
-        wide = min(1.0, max(0.0, (o - 0.12) / 0.88)) if o < 1 else o
-        half_w = seed + (CARD_W / 2 - seed) * wide
-        half_h = seed + (k.height.value / 2 - seed) * min(1.0, wide * 1.3)
-        cx = CANVAS_W / 2
-        cy = CARD_TOP + CARD_MIN_H / 2 + (k.height.value - CARD_MIN_H) / 2 * min(1.0, wide * 1.3) - 26 * (1 - min(1.0, o))
-        orb_x = cx - half_w + seed + (CARD_MIN_H / 2 - seed + 4) * wide
-        corner = min(half_h, half_w, CORNER + (seed - CORNER) * (1 - min(1.0, wide)))
+        scale = max(1.0, self.win.get_surface().get_scale())
+        light = max(2, round(LIGHT * scale)) / scale    # whole pixels, or the matrix gets blurred stripes
+        side = CARD_MIN_H / 2
+        wide = min(1.0, max(0.0, (o - 0.12) / 0.88))    # the card unrolls out of the matrix
+        half_w = round((side + (CARD_W / 2 - side) * wide) * scale) / scale
+        half_h = round((side + (k.height.value / 2 - side) * wide) * scale) / scale
+        left = round((CANVAS_W - CARD_W) / 2 * scale) / scale
+        cx, cy = left + half_w, CARD_TOP + half_h
+        orb_x, orb_y = (round(v * scale) / scale for v in (left + side, CARD_TOP + side))
         if self.trace and self.asked_us:
             print(f"trace drawn {GLib.get_monotonic_time() - self.asked_us} us after the message", file=sys.stderr, flush=True)
             GLib.timeout_add(120, self._report, self.win.get_frame_clock().get_current_timings(), self.asked_us)
             self.asked_us = 0
         return (CANVAS_W, CANVAS_H, 0, 0), min(1.0, o / 0.12), (
-            cx, cy, half_w, half_h, orb_x, cy, ORB_R * min(1.0, 0.72 + 0.28 * o), corner,
-            k.comet, self.glass, 0.75 / max(1.0, self.win.get_surface().get_scale()))
+            cx, cy, half_w, half_h, orb_x, orb_y, light, 1 / scale, k.comet, self.glass, k.style.figure, wide)
 
     # input
 
@@ -547,13 +568,16 @@ class Popup(Gtk.Application):
         composing = now.state is UiState.LISTENING and (self.typing or not now.text)
         if changed and now.state in STYLES:
             self.status.set_css_classes(["status", now.state.value])
+            self.tip.set_css_classes(["tip", now.state.value])
         label = now.label or STYLES.get(now.state, STYLES[UiState.LISTENING]).label
         self.status.set_text(label)
-        self.status.set_visible(label != now.text)
+        self.tag.set_visible(label != now.text)
         self._set_words(now)
         # Never hide part of an action that needs approval.
         self.words.set_lines(8 if now.state in {UiState.CONFIRM, UiState.DONE, UiState.ERROR} else 3)
         self.words.set_visible(bool(now.text) and not composing)
+        self.prompt.set_visible(now.state in {UiState.LISTENING, UiState.THINKING, UiState.ACTING})  # your words, not an answer
+        self.row.set_visible(bool(now.text) or composing)
         self.entry.set_visible(composing)
         self.sub.set_lines(8 if now.state is UiState.LISTENING and not now.text else 3)  # the answer, until you speak
         self.sub.set_text(now.sub)
@@ -565,14 +589,14 @@ class Popup(Gtk.Application):
         # An attribute and not a CSS class: classes only take effect later, after the height was measured.
         attrs = Pango.AttrList()
         if len(now.text) > 80:
-            attrs.insert(Pango.attr_size_new_absolute(int(16.5 * Pango.SCALE)))
+            attrs.insert(Pango.attr_size_new_absolute(int(12.5 * Pango.SCALE)))
         self.words.set_attributes(attrs)
         text = now.text
         if now.state is UiState.LISTENING and len(text) > 80:
             # What you are saying now matters more than how the sentence began, so drop words from the front.
             layout = self.words.create_pango_layout(text)
             layout.set_attributes(attrs)
-            layout.set_width(TEXT_W * Pango.SCALE)
+            layout.set_width((TEXT_W - PROMPT_W) * Pango.SCALE)
             layout.set_wrap(Pango.WrapMode.WORD_CHAR)
             words = text.split()
             low, high = 0, len(words) - 1
@@ -586,7 +610,7 @@ class Popup(Gtk.Application):
     def _fit(self) -> None:
         _, text_h, _, _ = self.column.measure(Gtk.Orientation.VERTICAL, TEXT_W + self.column.get_margin_start())
         text_h -= self.column.get_margin_top()
-        height = min(max(CARD_MIN_H, text_h + 2 * PAD), CANVAS_H - CARD_TOP - 40)
+        height = min(max(CARD_MIN_H, text_h + 2 * PAD), CANVAS_H - CARD_TOP - 16)
         self.column.set_margin_top(int(CARD_TOP + max(PAD, (height - text_h) / 2)))
         if self.look.visible and not self.look.calm:
             self.look.height.target = height
