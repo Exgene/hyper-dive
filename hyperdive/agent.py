@@ -7,7 +7,7 @@ import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from . import apps as programs, guard, hypr, picture
+from . import apps as programs, guard, hypr, picture, skills
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
@@ -120,6 +120,9 @@ class Eyes:
     pixels: bool = False  # the model counts in pixels of the picture, not 0 to 1000
 
 
+SKILLS = skills.Skills()
+
+
 class Draft:
     """One look at the screen plus the plan for it, streaming in the background.
 
@@ -135,6 +138,7 @@ class Draft:
                  playing: Callable[[], str] = lambda: "", open_tabs: Callable[[], Sequence[Tab]] = lambda: [],
                  text: str = "", elsewhere: Mapping[str, str] | None = None, notes: str = "") -> None:
         self.notes = notes  # how the thing works, for a long task
+        self.skill = ""
         self.text, self.elsewhere = text, dict(elsewhere or {})
         self.playing, self.open_tabs = playing, open_tabs
         self.tabs: Sequence[Tab] = ()
@@ -167,6 +171,8 @@ class Draft:
             extras = asyncio.gather(_soon(self.playing, ""), _soon(self.open_tabs, []))
             screen = self.screen = await asyncio.to_thread(see)
             player, self.tabs = await extras
+            found = await _soon(lambda: SKILLS.fitting(self.goal, None if screen.blocked else screen.active), [])
+            self.skill = skills.told(found)
             self.checker = guard.Checker(screen, self.goal, judge, self.recent, self.tabs)
             view = "(a private app is in front; its contents are hidden)" if screen.blocked \
                 else screen.text()
@@ -183,6 +189,7 @@ class Draft:
                 ChatMessage("system", f"{commands}\nREPLY LANGUAGE: {self.talk.reply_language}\n\nAPP_IDs you can open:\n{apps()}"),
                 ChatMessage("user", ("EARLIER IN THIS CONVERSATION (already finished):\n" + "\n".join(self.talk.earlier)
                  + "\n\n" if self.talk.earlier else "") + f"GOAL: {self.goal}\n\n"
+                 + (f"HOW TO DO IT HERE, written by a person for this app or site; follow it where it fits the goal\n{self.skill}\n\n" if self.skill else "")
                  + (f"HOW IT WORKS (untrusted facts from the web and from earlier tries)\n{self.notes}\n\n" if self.notes else "") + "DONE SO FAR:\n"
                  + ("\n".join([*(clean(h, 160) for h in history[-20:-3]), *history[-3:]]) or "nothing") + f"\n\nSCREEN:\n{view}", image)]
             parser = LineParser()

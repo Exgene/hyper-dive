@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Self
 
-from . import guard, hypr, web
+from . import guard, hypr, skills, web
 from .commands import Command
 from .hands import DryHands, strokes
 from .memory import Program
@@ -967,7 +967,8 @@ class Player:
 
     async def _write(self, goal: str, notes: str) -> str | None:
         """The next program, or None if the thinker is content."""
-        about = f"GOAL: {goal}\n\nHOW IT WORKS (untrusted facts)\n{notes}\n\nPAGE NOW\n{await asyncio.to_thread(self._describe)}"
+        skill = skills.told(await asyncio.to_thread(self._skills))
+        about = f"GOAL: {goal}\n\n" + (f"HOW TO DO IT HERE, written by a person\n{skill}\n\n" if skill else "") + f"HOW IT WORKS (untrusted facts)\n{notes}\n\nPAGE NOW\n{await asyncio.to_thread(self._describe)}"
         for n, r in enumerate(self.rounds[-3:], max(1, len(self.rounds) - 2)):
             log = "\n".join(guard.clean(line, 500) for line in r.log) or "(nothing)"
             about += f"\n\nPROGRAM {n}\n```python\n{r.source}\n```\nLOG {n}\n{log}\nWHAT HAPPENED {n}\n{told(r.story)}\nIT ENDED: {r.ended}\nTHEN THE PAGE SAID: {guard.clean(r.page, 900)}"
@@ -982,6 +983,9 @@ class Player:
         if not (source := found[1] if found else said).strip():
             raise ProviderError("the answer was empty")
         return source
+
+    def _skills(self) -> list[skills.Skill]:
+        return skills.Skills().fitting(self.part, next((w for w in hypr.windows() if w.active), None))
 
     def _describe(self) -> str:
         screen = observe(places=True)
