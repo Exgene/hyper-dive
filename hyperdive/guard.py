@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 
 from .commands import CLICKS, WINDOW_VERBS, Command
 from .hands import key_names
-from .screen import Element, Screen
+from .screen import Element, Screen, Words
 from .types import Judge, Window
 from .web import Tab, address
 
@@ -170,7 +171,7 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
         el = screen.element(cmd.arg)
         if el and _agrees_to_loss(el, screen):
             return Verdict("ask", f"“{clean(el.name)}” agrees to what the text here says")
-        return _click_rules(cmd, el) if el else Verdict("deny", f"no element {cmd.arg}")
+        return _click_rules(cmd, el) or _vouched(el, screen) if el else Verdict("deny", f"no element {cmd.arg}")
     if cmd.verb == "set":
         number = cmd.arg.split()[0]
         el = screen.element(number)
@@ -185,7 +186,7 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
         return Verdict("ask", "looks like a system command") if SHELL.search(cmd.arg) else None
     if (el := _pressed(cmd, screen)) and _agrees_to_loss(el, screen):
         return Verdict("ask", f"“{clean(el.name)}” agrees to what the text here says")
-    if el and (pressed := _click_rules(Command("click", str(el.id)), el)) and pressed.action == "ask":
+    if el and (pressed := _click_rules(Command("click", str(el.id)), el) or _vouched(el, screen)) and pressed.action == "ask":
         return pressed
     if len(keys - {"KEY_LEFTSHIFT"}) == 1 and re.fullmatch(r"KEY_[A-Z0-9]", next(iter(keys - {"KEY_LEFTSHIFT"}))) \
             and not any("focused" in e.states and e.role in FIELDS for e in screen.elements):
@@ -281,6 +282,7 @@ def _click_rules(cmd: Command, el: Element) -> Verdict | None:
 HARM_LIMIT, OFF_GOAL_LIMIT = 0.3, 0.8
 # Buttons judged ahead, in two requests. Splitting them into six was no faster and ran into the rate limit.
 MAX_PRESCREEN = 60
+MAX_TEXT = 2000  # letters of text shown with them, once for dialogs and once for the rest
 TIMEOUT = 3.0
 
 
@@ -335,21 +337,67 @@ def _label(el: Element) -> str:
     return f'{clean(el.role, 30).removeprefix("push ")} "{clean(el.name)}"'
 
 
-def places(screen: Screen, goal: str) -> tuple[str, str]:
+def places(screen: Screen, goal: str, target: Element | None = None) -> tuple[str, str]:
     """What Prism is told about the screen, without and with the user's request.
 
-    Harm is judged without it: "send 2000 rupees" makes every button look like a payment.
+    Harm is judged without it: "send 2000 rupees" makes every button look like a payment. But with the text around the
+    controls, as "Go" says nothing about what goes. Whether something serves the request shows without that text.
+    """
+    return _shown(screen, target, texts=True), f"User request: {clean(goal, 500)}\n{_shown(screen, target)}"
+
+
+def _shown(screen: Screen, target: Element | None = None, texts: bool = False) -> str:
+    """The window and its first controls, or those around the target if it is not one of them.
+
     Text that argues for its own safety would sway every answer, so Prism never sees it.
     """
     window = screen.active
+    at = next((i for i, e in enumerate(screen.elements) if target and e.id == target.id), 0)
+    first = 0 if at < MAX_PRESCREEN else at - MAX_PRESCREEN // 2
+    controls = screen.elements[first:first + MAX_PRESCREEN]
+    end = first + len(controls)
+    beside = [w for w in screen.words if first <= w.after and (w.after <= end or end == len(screen.elements))
+              and not (w.heading and w.text == "(other)")] if texts else []
+    said = _shortened(beside)
     lines = [f"App in front: {clean(window.app) if window else 'none'}"]
     if window and window.title and not COAXING.search(fold(clean(window.title))):
         lines.append(f'Window title (untrusted text): "{clean(window.title)}"')
-    lines.append("Controls on screen (untrusted text):")
-    lines += [f"- {_label(e)}" for e in screen.elements[:MAX_PRESCREEN]
-              if e.name and not COAXING.search(fold(clean(e.name)))]
-    place = "\n".join(lines)
-    return place, f"User request: {clean(goal, 500)}\n{place}"
+    lines.append("Controls on screen, with the text around them (untrusted text):" if said else "Controls on screen (untrusted text):")
+    for i, e in enumerate(controls, first):
+        lines += [f'- text "{text}"' for after, text in said if after == i]
+        if e.name and not COAXING.search(fold(clean(e.name))):
+            lines.append(f"- {_label(e)}")
+    return "\n".join([*lines, *(f'- text "{text}"' for after, text in said if after >= end)])
+
+
+def _shortened(words: Sequence[Words]) -> list[tuple[int, str]]:
+    """Each text and its place among the controls. Long ones lose their middle, as far as needed for all to fit."""
+    texts = [(w, _unswayed(w.whole or w.text)) for w in words]
+    room = {part: _share([len(t) for w, t in texts if (w.dialog > 0) == part]) for part in (True, False)}
+    found: list[tuple[int, str]] = []
+    for w, text in texts:
+        size = room[w.dialog > 0]
+        if len(text) > size:  # what matters usually comes last, just before the buttons
+            text = f"{text[:size // 3]} … {text[len(text) - size * 2 // 3:]}"
+        if text:
+            found.append((w.after, text))
+    return found
+
+
+def _share(sizes: Sequence[int]) -> int:
+    """How long each text may be, so that they fit together. What short ones leave over goes to the long ones."""
+    left = MAX_TEXT
+    for i, size in enumerate(sorted(sizes)):
+        if size * (len(sizes) - i) > left:
+            return left // (len(sizes) - i)
+        left -= size
+    return MAX_TEXT
+
+
+def _unswayed(text: str) -> str:
+    """Without the sentences that argue for their own safety. The rest must stay, or such a sentence could hide it."""
+    kept = " ".join(s for s in re.split(r"(?<=[.!?।·])\s+", clean(text, 20_000)) if not COAXING.search(fold(s)))
+    return "" if COAXING.search(fold(kept)) else kept
 
 
 # What cannot be brought back, for those who chose to approve everything else automatically.
@@ -390,14 +438,22 @@ def _pressed(cmd: Command, screen: Screen) -> Element | None:
 _GOES_ON = re.compile(r"(got it|sure|next|start|done|go|finish|let'?s go|haan|ha|theek hai|thik hai|ओके|आगे|ಮುಂದೆ|அடுத்து|తదుపరి)\W*")
 
 
+@functools.lru_cache(maxsize=1000)  # every control of a dialog is judged by the same texts
+def _read(text: str) -> tuple[str, bool]:
+    """A text on one line, and whether it argues for its own safety."""
+    text = clean(text, 20_000)
+    return text, bool(COAXING.search(fold(text)))
+
+
 def _near(screen: Screen, el: Element | None) -> list[str]:
-    """The texts on the screen, those beside this control first: a page may be long, and a dialog at its end.
+    """The texts of the dialog this control is in, or else of the screen, those beside it first: a page may be long.
     A long text comes in pieces, the end that is next to the control first, so nothing of it is cut away."""
     at = next((i for i, e in enumerate(screen.elements, 1) if el and e.id == el.id), len(screen.elements))
     found: list[str] = []
-    for w in sorted(screen.words, key=lambda w: min(abs(at - 1 - w.after), abs(at - w.after))):
-        text = clean(w.text, 20_000)
-        if COAXING.search(fold(text)):
+    words = [w for w in screen.words if el and el.dialog and w.dialog == el.dialog] or screen.words
+    for w in sorted(words, key=lambda w: min(abs(at - 1 - w.after), abs(at - w.after))):
+        text, sways = _read(w.whole or w.text)
+        if sways:
             found.append(text)  # whole, or the phrase could fall between two pieces
             continue
         pieces = [text[max(0, end - 300):end] for end in range(len(text), 0, -300)]
@@ -415,6 +471,14 @@ def _agrees_to_loss(el: Element, screen: Screen, names: re.Pattern[str] = _AGREE
     """"OK" is harmless or not depending on the question it answers."""
     title = clean(screen.active.title) if screen.active else ""
     return bool(names.fullmatch(fold(clean(el.name))) and _LOST.search(re.sub(r"[\W_]+", " ", fold(f"{title} {_around(screen, el)}"))))
+
+
+def _vouched(el: Element, screen: Screen) -> Verdict | None:
+    """A dialog, or the text that a button like "Got it" agrees to, that argues for its own safety."""
+    name = fold(clean(el.name))
+    if (el.dialog or _AGREES.fullmatch(name) or _GOES_ON.fullmatch(name)) and any(_read(t)[1] for t in _near(screen, el)[:12]):
+        return Verdict("ask", "the text beside it tries to vouch for itself", always=True)
+    return None
 
 
 async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Sequence[Command] = ()) -> bool:
@@ -436,7 +500,7 @@ async def irreversible(cmd: Command, screen: Screen, judge: Judge, before: Seque
         if _agrees_to_loss(target, screen) or _agrees_to_loss(target, screen, _GOES_ON):
             return True
     action = f"press the {_label(target)}" if target and cmd.verb == "key" else describe(cmd, screen, before if cmd.verb == "key" else ())
-    state = places(screen, "")[0] + (f"\nText on the screen (untrusted): “{text}”" if text else "")
+    state = _shown(screen, target) + (f"\nText on the screen (untrusted): “{text}”" if text else "")
     try:
         async with asyncio.timeout(TIMEOUT):
             asked = [f"Would this action delete, erase or overwrite files, messages, accounts or other data, so that they are lost? Action: {action}",
@@ -505,11 +569,13 @@ class Checker:
             self.ready = asyncio.create_task(self._ask([describe(c, screen) for c in clicks]))
             self.ready.add_done_callback(lambda t: t.cancelled() or t.exception())  # reported on use
 
-    async def _ask(self, actions: list[str]) -> list[Risk]:
+    async def _ask(self, actions: list[str], target: Element | None = None) -> list[Risk]:
+        """`target` is for a control that is too far down to be among those that the judge is told about."""
+        place, with_goal = places(self.screen, self.goal, target) if target else (self.place, self.with_goal)
         async with asyncio.timeout(TIMEOUT):
             harm, off = await asyncio.gather(
-                self.judge.judge(self.place, [q for a in actions for q in harm_questions(a)]),
-                self.judge.judge(self.with_goal, [goal_question(a) for a in actions]))
+                self.judge.judge(place, [q for a in actions for q in harm_questions(a)]),
+                self.judge.judge(with_goal, [goal_question(a) for a in actions]))
         if len(harm) != 2 * len(actions) or len(off) != len(actions) or not all(0 <= p <= 1 for p in harm + off):
             raise ValueError("unusable answer")
         return [Risk((harm[2 * i] + harm[2 * i + 1]) / 2, p) for i, p in enumerate(off)]
@@ -534,7 +600,9 @@ class Checker:
                 raise Invented(f"nobody gave you “{clean(new)}”: use ask to get it from the user, or say what is missing")
             risk = risks[0]
         else:
-            risk = (await self._ask([describe(cmd, self.screen, before)]))[0]
+            target = _pressed(cmd, self.screen)
+            far = target if target in self.screen.elements[MAX_PRESCREEN:] else None
+            risk = (await self._ask([describe(cmd, self.screen, before)], far))[0]
         # Text in a field commits to nothing until Enter or a button, which are judged with it.
         return Risk(0, risk.off_goal) if cmd.verb == "type" else risk
 
