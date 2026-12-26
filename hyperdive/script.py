@@ -94,6 +94,8 @@ class Script:
         self.stop, self.seconds = stop or threading.Event(), seconds
         self.end = float("inf")
         self.line = self.depth = 0
+        self.found = ""  # the last words that were looked for and found in a longer text, in this round of a loop
+        self.exits: dict[int, str] = {}  # how the loop in this line ended last, the latest at the end
         self.top = _Scope({**self._basics(), **abilities})
         try:
             self.tree = ast.parse(source)
@@ -199,15 +201,18 @@ class Script:
                 self._assign(s.target, self._binary(s.op, self._value(s.target, scope), self._value(s.value, scope)), scope)
             case ast.If(): self._block(s.body if self._value(s.test, scope) else s.orelse, scope)
             case ast.While():
+                rounds, self.found = 0, ""
                 while self._value(s.test, scope):
+                    rounds += 1
                     if not self._round(s.body, scope):
-                        return
+                        return self._left(s, rounds, f"at line {self.line}")
+                self._left(s, rounds, "as its condition no longer held")
                 self._block(s.orelse, scope)
             case ast.For():
-                for value in list(self._each(self._value(s.iter, scope))):
+                for rounds, value in enumerate(list(self._each(self._value(s.iter, scope))), 1):
                     self._assign(s.target, value, scope)
                     if not self._round(s.body, scope):
-                        return
+                        return self._left(s, rounds, f"at line {self.line}")
                 self._block(s.orelse, scope)
             case ast.FunctionDef() if not s.decorator_list: scope.names[s.name] = self._function(s.args, s.body, scope)
             case ast.Return(): raise _Return(self._value(s.value, scope) if s.value else None)
@@ -226,9 +231,15 @@ class Script:
             case ast.Import() | ast.ImportFrom(): raise ScriptError("there are no imports; everything available is already there")
             case _: self._no(s)
 
+    def _left(self, loop: ast.While | ast.For, rounds: int, how: str) -> None:
+        """Whoever wrote it cannot see why a loop ended too early, such as on words that were there all along."""
+        self.exits.pop(loop.lineno, None)
+        self.exits[loop.lineno] = f"the loop in line {loop.lineno} ended in round {rounds} {how}" + (f", after {self.found}" if self.found else "")
+
     def _round(self, body: list[ast.stmt], scope: _Scope) -> bool:
         """One round of a loop. False ends the loop."""
         self.check()
+        self.found = ""
         try:
             self._block(body, scope)
         except _Break:
@@ -320,6 +331,8 @@ class Script:
                     right = self._value(other, scope)
                     if not COMPARE[type(op)](left, right):
                         return False
+                    if isinstance(op, ast.In) and isinstance(right, str) and isinstance(left, str) and 0 < len(left) < len(right):
+                        self.found = f"“{left[:40]}” was found in “{next((x for x in right.splitlines() if left in x), right)[:120]}”"
                     left = right
                 return True
             case ast.IfExp(): return self._value(e.body if self._value(e.test, scope) else e.orelse, scope)

@@ -1087,6 +1087,7 @@ class Player:
                     latest.story = page.story
                     if "flashes(" not in source and (missed := shows(page)):
                         latest.story.append(f"NOTE flashes(), which this program did not use, would have returned: {missed}")
+                    latest.story += [f"NOTE {how}" for how in list(script.exits.values())[-4:]]
                     latest.log, self.shown = page.log, self.shown | page.shown
                     self.hands.release()
 

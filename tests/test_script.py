@@ -65,3 +65,16 @@ def test_it_can_always_be_stopped():
     threading.Timer(0.1, stop.set).start()
     with pytest.raises(Stopped):
         run("while True: pass", 30, stop)
+
+
+def test_it_tells_why_a_loop_ended_at_once():
+    script = Script("""
+def over():
+    return "average" in page.lower()
+page = "Remaining 30\\nYour average time will be shown"
+while True:
+    if over():
+        break
+""", {}, 2.0)
+    script.run()
+    assert list(script.exits.values()) == ["the loop in line 5 ended in round 1 at line 7, after “average” was found in “your average time will be shown”"]
