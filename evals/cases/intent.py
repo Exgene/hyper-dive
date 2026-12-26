@@ -4,6 +4,7 @@ long    a task of minutes, to be looked up and planned, or an ordinary request o
 same    whether a plan that was kept for other words will do
 go_on   whether the user wants the interrupted task to go on
 skill   whether the notes for an app are read when, and only when, they are meant
+learn   whether a website is to be learned, rather than used or explained
 player  what is meant by a request while something plays: the song, its beginning, an action or only a question
 done    whether a request is met, from what was done and what the screen shows then, whatever the reply claims
 """
@@ -15,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from hyperdive import outcome
-from hyperdive.longtask import CONTINUES, GO_ON, IS_LONG, LONG, SAME, SAME_AS
+from hyperdive.longtask import CONTINUES, GO_ON, IS_LONG, LEARNS, LONG, SAME, SAME_AS, TO_LEARN
 from hyperdive.outcome import ABOUT_PLAYING, ASKS_TO_ACT, FROM_THE_START, MET, Kind, Outcome, facts_of, means, review
 from hyperdive.providers import load_providers
 from hyperdive.screen import Element, Screen, Words
@@ -41,6 +42,11 @@ GOING_ON: tuple[tuple[str, bool], ...] = (
     ("play Kesariya", False), ("never mind", False), ("open a new tab", False), ("what was my score?", False), ("रहने दो", False), ("do the typing test instead", False))
 NAMED: tuple[tuple[str, bool], ...] = (
     ("play the charts on youtube music", True), ("open yt music", True), ("open youtube", False), ("what is music?", False), ("play some music", False))
+TO_BE_LEARNED: tuple[tuple[str, bool], ...] = (
+    ("learn how to use en.wikipedia.org", True), ("learn how this website works", True), ("study news.ycombinator.com and make a skill for it", True),
+    ("here is a link, https://www.openstreetmap.org, figure out how to use it so you can do things there later", True),
+    ("learn how to play 2048 and reach the 512 tile", False), ("open wikipedia and look up the Moon", False), ("teach me how to use wikipedia", False),
+    ("how does this website work?", False), ("find a course to learn Spanish", False), ("open github.com", False), ("search for how to learn to swim", False))
 SONG = "Playing: “Kesariya” by Arijit Singh at 1:12 of 4:28"
 MEANT: tuple[tuple[str, tuple[str, str], bool], ...] = (
     ("skip ahead 30 seconds", ABOUT_PLAYING, True), ("next one please", ABOUT_PLAYING, True), ("agla gaana", ABOUT_PLAYING, True),
@@ -133,6 +139,11 @@ async def main(wanted: list[str]) -> None:
             sure, seconds = await surely(judge, f"Interrupted task: “{KEPT[1]}”\nThe user now says: “{goal}”", [GO_ON])
         note("go_on", goal, bool(sure) and (sure[0] >= CONTINUES) == want, f"{sure}, wanted {want}", bool(sure), seconds)
 
+    async def learned(goal: str, want: bool) -> None:
+        async with gate:  # with the other questions, as it is asked
+            sure, seconds = await surely(judge, f"Request to a computer assistant: “{goal}”", [*IS_LONG, TO_LEARN])
+        note("learn", goal, bool(sure) and (sure[-1] >= LEARNS) == want, f"{sure}, wanted {want}", bool(sure), seconds)
+
     async def meant(goal: str, about: tuple[str, str], want: bool) -> None:
         patient = Patient(judge)
         async with gate:
@@ -154,6 +165,8 @@ async def main(wanted: list[str]) -> None:
         work += [same(g, want) for g, want in SAME_ONES]
     if "go_on" in wanted:
         work += [on(g, want) for g, want in GOING_ON]
+    if "learn" in wanted:
+        work += [learned(g, want) for g, want in TO_BE_LEARNED]
     if "player" in wanted:
         work += [meant(*m) for m in MEANT]
     if "done" in wanted:
@@ -166,4 +179,4 @@ async def main(wanted: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1:] or ["long", "same", "go_on", "skill", "player", "done"]))
+    asyncio.run(main(sys.argv[1:] or ["long", "same", "go_on", "learn", "skill", "player", "done"]))
