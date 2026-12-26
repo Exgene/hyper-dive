@@ -326,6 +326,7 @@ def _closed(tab: Tab, seconds: float) -> bool:
 # --- Reading -------------------------------------------------------------------------------------
 
 WHOLE, PASSAGES = 8000, 3000  # characters
+CUT = "\n(cut: "
 
 
 def read(window: Window, about: str = "") -> str:
@@ -339,7 +340,7 @@ def read(window: Window, about: str = "") -> str:
     blocks = _reader().blocks(window, _alone(window, hypr.windows()))
     if not about.strip():
         text = "\n".join(blocks)
-        return text if len(text) <= WHOLE else text[:WHOLE] + f"\n(cut: {len(text)} characters in all)"
+        return text if len(text) <= WHOLE else text[:WHOLE] + f"{CUT}{len(text)} characters in all)"
     return "\n...\n".join(_passages(blocks, about))
 
 

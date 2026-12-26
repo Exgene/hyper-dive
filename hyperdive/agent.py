@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from . import apps as programs, guard, hypr, picture, skills
+from . import apps as programs, guard, hypr, picture, skills, web
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
@@ -564,19 +564,23 @@ class Agent:
                 return seen
             await asyncio.sleep(0.02)
 
-    async def _read(self, about: str, screen: Screen) -> None:
+    async def _read(self, about: str, screen: Screen, goal: str) -> None:
         """Into the next look, as data. Never from a terminal or a private app."""
-        window, label = screen.active, f"read {about}".strip()
+        window, label, note = screen.active, f"read {about}".strip(), "see TEXT OF THE PAGE"
         try:
             if not window or screen.blocked or guard.is_terminal(window):
                 raise RuntimeError("this window is not for reading")
             text = await asyncio.to_thread(self.senses.read, window, about)
+            if not about and web.CUT in text:  # what was asked for may well be in the part that is missing
+                parts = await asyncio.to_thread(self.senses.read, window, goal)
+                text = (f"Parts that mention words of the request:\n{parts}\n\n" if parts else "") + f"The beginning:\n{text[:web.WHOLE - len(parts) - 200]}"
+                note = "see TEXT OF THE PAGE, which is not all of it: use read WORDS for the rest"
         except (RuntimeError, OSError) as e:
             self._note(f"{label} → failed ({e})")
             return
         self.left.clear()  # it was gone to in order to read it
         self.text = "\n".join(guard.clean(line, 700) for line in text.splitlines())[:8100] or self.text
-        self._note(f"{label} → " + ("see TEXT OF THE PAGE" if text else "nothing here mentions that"))
+        self._note(f"{label} → " + (note if text else "nothing here mentions that"))
 
     async def _await_answer(self, text: str, before: Screen) -> None:
         """Results of a search or a new page often come seconds after Enter, when the screen has already
@@ -610,7 +614,7 @@ class Agent:
                 self._note("(no picture of this window can be taken now)")
             return "look"
         if cmd.verb == "read":
-            await self._read(cmd.arg, screen)
+            await self._read(cmd.arg, screen, goal)
             return "look"
         if cmd.verb == "say":
             self.emit("say", cmd.arg)
@@ -1198,6 +1202,8 @@ class Agent:
             if found.met >= MET or found.claims <= 0.5 and not await means(
                     self.judge, goal, await asyncio.to_thread(self.senses.playing), ASKS_TO_ACT):
                 return "", False
+            if self.text and await answers(self.judge, await self._facts(claim, goal)):
+                return "", False  # it was looked up, which is all there is to do
             return "nothing was done yet; that something is open somewhere does not show it to the user", False
         if found.met < MET and found.claims <= 0.5 and not self.outcomes[-1].risky \
                 and await answers(self.judge, await self._facts(claim, goal)):
