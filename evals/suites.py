@@ -46,7 +46,7 @@ SUITES = (
           _c("canvas icon decoy lure hopeless unknown"), 0.7, seconds=32),
     Suite("sight", "finding, recognising and reading things in pictures of windows", "evals/cases/sight.py", _c("find aim read"), 0.8, "", 60, parallel=False),
     Suite("pictures-only", "a page that lists no controls at all, worked by its picture", "evals/cases/general_pictures.py",
-          _c("same_name pause volume search loop jump shelf"), 0.45, seconds=34),  # sliders, typing into a drawn field and pausing mostly fail so far
+          _c("same_name pause volume search loop jump shelf"), 0.7, seconds=34),  # sliders, typing into a drawn field and pausing mostly fail so far
     Suite("browser-tabs", "tabs, addresses and searches", "evals/cases/browser_tabs.py",
           _c("cold warm app_elsewhere new_tab address address_cold by_name search search_here switch switch_far close close_this reopen back cheaper carry there_and_back"),
           0.8, seconds=26),
