@@ -533,8 +533,8 @@ class Agent:
                 cmd = item.command
                 self.now = self.now or draft.screen
                 self.picture, self.photo = self.picture or draft.image, draft.photo
-                # Numbers go stale once something was clicked, so only one click per look.
-                if acted and cmd.verb in BY_NUMBER:
+                # Numbers go stale once something was clicked, unless everything is still where it was, as on a keypad.
+                if acted and cmd.verb in BY_NUMBER and not self._still_lists(draft.screen):
                     return None
                 outcome = await self._do(item, draft, goal)
                 if outcome != "next":
@@ -544,6 +544,14 @@ class Agent:
             self._note(f"(your output was invalid: {e})")
             self.emit("error", str(e))
         return None
+
+    def _still_lists(self, planned: Screen) -> bool:
+        """Whether the plan was made for just these controls and texts. What fields hold may have changed.
+        After something that needed approval, what came of it has to be seen first."""
+        def shown(s: Screen) -> tuple[object, ...]:
+            return ((s.active.address, s.active.title) if s.active else None, s.blocked, [(e.node, e.role, e.name, e.context) for e in s.elements],
+                    [w.text for w in s.words])
+        return self.now is not None and not self.risky and shown(self.now) == shown(planned)
 
     def _note(self, text: str) -> None:
         """A repeated note is counted, so that a planner never sees the same page twice."""

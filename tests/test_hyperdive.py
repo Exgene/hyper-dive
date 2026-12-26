@@ -506,6 +506,20 @@ def test_pictures_can_be_turned_off_and_need_no_second_provider():
     assert s.aim.endpoint == s.vision.endpoint
 
 
+@pytest.mark.parametrize("moves, pressed", [(False, [("click", 1, 0), ("click", 2, 0), ("click", 3, 0)]), (True, [("click", 1, 0)])])
+async def test_a_whole_keypad_plan_runs_but_only_while_the_keys_stay_the_same(moves, pressed):
+    h, f = Hands(), Fake("click 1\nclick 2\nclick 3", "done ok")
+
+    def see():
+        first = "Closed" if moves and h.log else "1"
+        return Screen(screen().windows, [Element(9, "entry", "display", 0, 9, value="".join(str(x) for _, x, _ in h.log)),
+                                         *(Element(n, "button", first if n == 1 else str(n), n, 0) for n in (1, 2, 3))])
+    a = agent(f, h)
+    a.senses = Senses.of(see)
+    assert await a.run("enter 123") == "ok"
+    assert h.log == pressed
+
+
 async def test_a_disabled_button_is_neither_asked_about_nor_worked_around():
     h, f = Hands(), Fake("click 1", "done Send is disabled")
     f.gives_up, f.met = 1.0, 0.0
