@@ -1,0 +1,117 @@
+"""The user's own keys: against a real tmux that is not theirs, and settings files as people write them."""
+import os
+import pty
+import shutil
+import subprocess
+import time
+
+import pytest
+
+from hyperdive import guard, shortcuts, tmux
+from hyperdive.commands import parse_line
+from hyperdive.screen import Screen
+from hyperdive.types import Window
+
+KEYS = 'set -g prefix C-a\nunbind C-b\nunbind %\nbind | split-window -h\nbind \\" split-window -v\nbind g switch-client -T go\nbind -T go w new-window -n made\nbind -n M-Right next-window\n'
+
+
+def until(ready):
+    end = time.monotonic() + 5
+    while not ready() and time.monotonic() < end:
+        time.sleep(0.05)
+    return ready()
+
+
+@pytest.fixture
+def terminal(tmp_path, monkeypatch):
+    if not shutil.which("tmux"):
+        pytest.skip("needs tmux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))  # a server of its own
+    monkeypatch.delenv("TMUX", raising=False)
+    (tmp_path / "conf").write_text(KEYS)
+    ours, theirs = pty.openpty()
+    shown = subprocess.Popen(["tmux", "-f", str(tmp_path / "conf"), "new-session", "-s", "work", "-n", "first", "sleep 60"], stdin=theirs, stdout=theirs,
+                             stderr=theirs, env=os.environ | {"TERM": "xterm-256color"}, start_new_session=True)
+    window = Window("0x1", "com.mitchellh.ghostty", "tmux", os.getpid(), 0, 0, 800, 600, active=True)
+    assert until(lambda: tmux.client(window))
+    yield window, lambda typed: os.write(ours, typed)
+    subprocess.run(["tmux", "kill-server"], check=False)
+    shown.wait(5)
+    os.close(ours), os.close(theirs)
+
+
+def test_the_users_keys_are_known_and_work(terminal):
+    window, press = terminal
+    said = shortcuts.told(window)
+    assert "key ctrl+a shift+\\: split-window -h" in said and "key ctrl+a shift+': split-window -v" in said
+    assert "key ctrl+a g w: new-window -n made" in said and "key alt+right: next-window" in said
+    assert "ctrl+b" not in said and "shift+5" not in said and "“first” (in front, pane 0 of 1)" in said
+    shown = tmux.client(window)
+    before = tmux.state(shown)
+    press(b"\x01gw")
+    assert until(lambda: tmux.state(shown) != before) and "“made” (in front" in tmux.state(shown)
+    subprocess.run(["tmux", "set", "-g", "prefix", "C-s"], check=True)  # changed while we run
+    assert "key ctrl+s g w: new-window" in shortcuts.told(window) and "key ctrl+a g" not in shortcuts.told(window)
+
+
+def test_a_prefix_and_its_key_are_asked_about_once_and_only_in_a_terminal(terminal):
+    window, _ = terminal
+    cmd = parse_line("key ctrl+a g w")
+    asked = guard.rules(cmd, Screen([window], []), [], "new tmux window")
+    assert asked.action == "ask" and "new-window" in asked.why
+    editor = Window("0x2", "org.gnome.TextEditor", "t", 1, 0, 0, 800, 600, active=True)
+    assert guard.rules(cmd, Screen([editor], []), [], "").action == "deny"
+    assert parse_line("key ctrl + s").arg == "ctrl+s"
+    assert not shortcuts.told(Window("0x3", "kitty", "sh", 1, 0, 0, 1, 1, active=True))
+
+
+ZED = """// mine
+[{"context": "Editor && vim_mode == normal", "bindings": {
+   "space g P": "git::Push", // a comment
+   "ctrl-shift-x": ["pane::CloseActiveItem", {"a": 1}],
+}},]"""
+CODE = '[{"key": "ctrl+k ctrl+t", "command": "selectTheme", "when": "editorFocus"}, /* no */ {"key": "alt+up", "command": "-old"},]'
+
+
+@pytest.mark.parametrize("app, file, text, press, does", [
+    ("dev.zed.Zed", "zed/keymap.json", ZED, "space g shift+p", "git::Push"),
+    ("Code", "Code/User/keybindings.json", CODE, "ctrl+k ctrl+t", "selectTheme"),
+    ("cursor", "Cursor/User/keybindings.json", CODE, "ctrl+k ctrl+t", "selectTheme"),
+    ("kitty", "kitty/kitty.conf", "kitty_mod ctrl+alt\nmap kitty_mod+t>n new_tab\n", "ctrl+alt+t n", "new_tab"),
+])
+def test_other_programs_tell_theirs_too(tmp_path, monkeypatch, app, file, text, press, does):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    (tmp_path / file).parent.mkdir(parents=True)
+    (tmp_path / file).write_text(text)
+    window = Window("0x1", app, "t", 1, 0, 0, 800, 600, active=True)
+    assert f"key {press}: {does}" in shortcuts.told(window)
+    asked = guard.rules(parse_line(f"key {press}"), Screen([window], []), [], "")
+    assert asked.action == "ask" and does in asked.why
+    assert not shortcuts.told(Window("0x2", "org.gnome.TextEditor", "t", 1, 0, 0, 800, 600, active=True))
+
+
+def test_a_program_can_be_added_without_code(terminal, tmp_path):
+    window, _ = terminal
+    (tmp_path / "keys").write_text("# mine\nC-x>s = save\nF5 = run it\n")
+    (tmp_path / "hyper-dive").mkdir()
+    (tmp_path / "hyper-dive/shortcuts.toml").write_text(f"""
+[Sleeper]
+runs = "sleep"
+file = "{tmp_path}/keys"
+line = '^(?P<keys>[^#]\\S*) = (?P<does>.+)$'
+between = ">"
+[Broken]
+runs = "sleep"
+line = "nothing"
+[Other]
+window = "gimp"
+command = ["echo", "ctrl+q quit"]
+line = "(?P<keys>\\\\S+) (?P<does>.+)"
+prefix = "alt+a"
+""")
+    said = shortcuts.told(window)  # it runs inside tmux, whose keys are told as well
+    assert "KEYS OF Sleeper" in said and "key ctrl+x s: save" in said and "key f5: run it" in said and "KEYS OF tmux" in said
+    assert "Broken" not in said and "Other" not in said
+    assert "key alt+a ctrl+q: quit" in shortcuts.told(Window("0x4", "Gimp", "t", 1, 0, 0, 1, 1, active=True))

@@ -133,6 +133,8 @@ def parse_line(line: str) -> Command | None:
         arg = arg[1:-1]  # quoted by the planner, not meant to be typed
     if verb == "type" and not arg.strip(' "“”'):  # it would only wipe what is selected
         raise CommandError("type needs text")
+    if verb == "key":
+        arg = " ".join(re.sub(r"(?<=\w)\s*\+\s*(?=\S)", "+", arg).split())
     if verb == "open":
         arg = " ".join(arg.split())
     if verb == "scroll":

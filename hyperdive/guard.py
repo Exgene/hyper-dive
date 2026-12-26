@@ -11,6 +11,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from .commands import CLICKS, WINDOW_VERBS, Command
+from . import shortcuts
 from .hands import key_names
 from .screen import Element, Screen, Words
 from .types import Judge, Window
@@ -183,10 +184,18 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
     keys: frozenset[str] = frozenset()
     if cmd.verb == "key":
         try:
-            keys = frozenset(key_names(cmd.arg))
+            presses = [frozenset(key_names(one)) for one in cmd.arg.split()]
         except ValueError as e:
             return Verdict("deny", str(e))
+        if len(presses) != 1:
+            if does := shortcuts.meaning(screen.active, cmd.arg):
+                return Verdict("ask", clean(does))
+            if not is_terminal(screen.active):
+                return Verdict("deny", "press one key at a time here")
+        keys = presses[0] if len(presses) == 1 else frozenset()
     if is_terminal(screen.active):
+        if cmd.verb == "key" and (does := shortcuts.meaning(screen.active, cmd.arg)):
+            return Verdict("ask", clean(does))
         return Verdict("ask", "input to a terminal can run programs")
     if cmd.verb in CLICKS:
         el = screen.element(cmd.arg)

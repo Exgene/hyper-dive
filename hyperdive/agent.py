@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from statistics import median
 from datetime import datetime
 
-from . import apps as programs, guard, hypr, picture, skills, web
+from . import apps as programs, guard, hypr, picture, shortcuts, skills, web
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, strokes
 from .media import Playing
@@ -188,6 +188,8 @@ class Draft:
             player, self.tabs = await extras
             found = await _soon(lambda: SKILLS.fitting(self.goal, None if screen.blocked else screen.active), [])
             self.skill, self.found_out = skills.told(found), skills.found_out(found) if self.trial is None else self.trial
+            if not screen.blocked:
+                self.skill = "\n\n".join(filter(None, (self.skill, await _soon(lambda: shortcuts.told(screen.active), ""))))
             self.site = next((s.sites[0] for s in found if s.learned and s.here and s.sites), "")
             self.checker = guard.Checker(screen, self.goal, judge, self.recent, self.tabs)
             view = "(a private app is in front; its contents are hidden)" if screen.blocked \
@@ -716,7 +718,7 @@ class Agent:
         if target and "disabled" in target.states and await self._disabled(target, screen):  # nobody needs to approve that
             self._record(label, "skipped", self.DISABLED, barred=True)
             return "look"
-        if self._worked_already(cmd, target, label):
+        if self._worked_already(cmd, target, label, screen):
             self.reminded.add(label)  # if the planner insists, it may be wanted twice
             self._note(f"{label}: not done a second time, as it has worked before → {self.worked[label]}. Go on with what is still missing, or use done")
             return "look"
@@ -803,7 +805,7 @@ class Agent:
             return "look"
         if self.risky and target and cmd.verb in CLICKS and outcome.worked:
             self.spent[target.name] = True  # it did something, so pressing it again is a new action
-        if outcome.worked and (cmd.verb == "type" or self.risky and target and cmd.verb in CLICKS):
+        if outcome.worked and (cmd.verb == "type" or cmd.verb == "key" and outcome.kind == "confirmed" and " " in cmd.arg or self.risky and target and cmd.verb in CLICKS):
             self.worked[label] = outcome.fact
         if cmd.verb in {"type", "key"}:
             self.recent.append(cmd)
@@ -876,9 +878,11 @@ class Agent:
         return bool(target.node and self.undo.get(target.node) == target.name) \
             or target.role in TOGGLES and self.toggled.get(_known_as(target)) == is_on(target)
 
-    def _worked_already(self, cmd: Command, target: Element | None, label: str) -> bool:
+    def _worked_already(self, cmd: Command, target: Element | None, label: str, screen: Screen) -> bool:
         """Planners lose count when a list is drawn anew: one more of the same is put into the cart, or on the list.
         The same press twice in a row is on purpose, and so is typing a text once more that is nowhere to be seen."""
+        if cmd.verb == "key":  # a shortcut that has opened something; twice within one plan is on purpose
+            return label in self.worked and label not in self.reminded and self.last is not None and self.last.screen is not screen
         if label not in self.worked or label in self.reminded or self.notes or self.last and self.last.label == label:
             return False
         if cmd.verb != "type":
@@ -1023,7 +1027,14 @@ class Agent:
                 if got != had:
                     return self._record(label, "confirmed", f"copied: “{guard.clean(got or '', 200)}”" if got else "copied")
                 return self._record(label, "unchanged", "the clipboard is as it was: nothing was selected, or just this was copied before")
-            case "key": await asyncio.to_thread(h.key, cmd.arg)
+            case "key":
+                had = await _soon(lambda: shortcuts.state(screen.active), "")
+                does = await _soon(lambda: shortcuts.meaning(screen.active, cmd.arg), "") if had else ""
+                await asyncio.to_thread(h.key, cmd.arg)
+                if had:  # it lists no controls, but tells by itself what became of it
+                    await asyncio.sleep(0.2)
+                    if (now := await _soon(lambda: shortcuts.state(screen.active), had)) != had:
+                        return self._record(label, "confirmed", f"{guard.clean(does) or 'it'} worked. Now it shows {guard.clean(now, 300)}; before, {guard.clean(had, 300)}")
             case "type" if by_keys:
                 combos = strokes(cmd.arg)
                 for i in range(0, len(combos), 20):

@@ -53,6 +53,27 @@ def strokes(text: str) -> list[str]:
     return [combo(c) for c in text]
 
 
+HELD = {"ctrl": "ctrl+", "control": "ctrl+", "secondary": "ctrl+", "c": "ctrl+", "alt": "alt+", "opt": "alt+", "option": "alt+", "m": "alt+",
+        "shift": "shift+", "s": "shift+", "super": "super+", "cmd": "super+", "win": "super+", "meta": "super+"}
+NAMED = {"ppage": "pageup", "npage": "pagedown", "page_up": "pageup", "page_down": "pagedown", "dc": "delete", "ic": "insert", "bspace": "backspace",
+         "btab": "shift+tab", "bracketleft": "[", "bracketright": "]"}
+
+
+def combo_of(key: str) -> str:
+    """How programs write a key in their settings (C-s, ctrl-shift-p, alt+Up, %) as we press it: ctrl+s, shift+5. Empty if there is none."""
+    held = ""
+    while (found := re.match(r"([A-Za-z]+)[-+](?=.)", key)) and (name := HELD.get(found[1].lower())):
+        held, key = held + name * (name not in held), key[found.end():]
+    try:
+        key = strokes(key)[0] if len(key) == 1 else NAMED.get(key.lower(), key.lower().removeprefix("arrow_"))
+        if "shift+" in held:
+            key = key.removeprefix("shift+")
+        key_names(held + key)
+    except ValueError:
+        return ""  # the mouse, for example
+    return held + key
+
+
 def us_keyboard() -> bool:
     boards = json.loads(hypr._request("j/devices"))["keyboards"]
     return all(b["active_keymap"].startswith("English (US") for b in boards)
@@ -190,7 +211,9 @@ class DryHands:
     def drag(self, start: tuple[int, int], end: tuple[int, int]) -> None: pass
     def copied(self) -> str | None: return None
     def copy(self, text: str) -> None: pass
-    def key(self, combo: str) -> None: key_names(combo)
+    def key(self, combo: str) -> None:
+        for one in combo.split():
+            key_names(one)
     def type(self, text: str, terminal: bool = False) -> None: pass
     def press_all(self, combos: list[str]) -> None: pass
     def focus(self, address: str) -> None: pass
@@ -306,7 +329,8 @@ class RealHands(DryHands):
     def key(self, combo: str) -> None:
         if combo.lower().replace("shift+", "") in {"ctrl+c", "ctrl+x", "ctrl+v"}:
             self.clipboard.settled()
-        self._press_keys(combo)
+        for one in combo.split():  # tmux takes a prefix and then a key
+            self._press_keys(one)
 
     def _press_keys(self, combo: str) -> None:
         codes = [getattr(self.e, n) for n in key_names(combo)]

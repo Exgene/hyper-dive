@@ -1,0 +1,242 @@
+"""The keys that the user has set in the program in front. Planners know only the usual ones, which then do something else.
+
+Each source reads them where the program itself keeps them, whenever they are needed, so a change counts at once.
+Adding a program takes no code if it has a line for each key. Describe it in ~/.config/hyper-dive/shortcuts.toml:
+
+    [Helix]
+    runs = "hx"                               # a program in a terminal; or window = "...", the class of its windows
+    file = "~/.config/helix/keys.txt"         # or command = ["some-program", "--list-keys"]
+    line = '^(?P<keys>\\S+) = (?P<does>.+)$'   # a regular expression; may also have (?P<when>...)
+    between = " "                             # what stands between keys that are pressed one after another
+    prefix = ""                               # what is pressed before each of them
+    all = false                               # true: the usual keys do not work any more
+
+For anything else write a function like those below, and add it to SOURCES."""
+from __future__ import annotations
+
+import functools
+import json
+import os
+import re
+import subprocess
+import tomllib
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from . import tmux
+from .hands import combo_of
+from .types import Window
+
+MOST, LONGEST = 130, 70  # keys, and characters of what one does
+
+
+@dataclass(frozen=True)
+class Shortcut:
+    press: str      # as after `key`: ctrl+s c
+    does: str       # in the program's own words
+    when: str = ""
+
+
+@dataclass(frozen=True)
+class Own:
+    program: str
+    keys: tuple[Shortcut, ...]
+    all_of_them: bool = False   # otherwise only what the user has changed; the usual ones still work
+    state: str = ""             # what it shows, if it tells
+
+
+def _config() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+
+
+def _presses(keys: str, between: str = " ") -> str:
+    """Several keys, one after another. Empty if one of them cannot be pressed."""
+    found = [combo_of(k) for k in keys.split(between) if k]
+    return " ".join(found) if found and all(found) else ""
+
+
+def _shortcuts(pairs: Iterator[tuple[str, str, str]]) -> tuple[Shortcut, ...]:
+    return tuple(Shortcut(press, does, when) for press, does, when in pairs if press)
+
+
+# --- Sources -------------------------------------------------------------------------------------
+
+def _tmux(window: Window) -> Own | None:
+    shown = tmux.client(window)
+    keys = _shortcuts((press, does, "") for press, does in tmux.bindings()) if shown else ()
+    return Own("tmux", keys, True, tmux.state(shown)) if shown and keys else None
+
+
+def _ghostty(window: Window) -> Own | None:
+    if "ghostty" not in window.app.casefold():
+        return None
+    files = [f for f in ((_config() / "ghostty").glob("config*")) if f.is_file()]
+    return Own("Ghostty", _ghostty_keys(tuple(sorted((str(f), f.stat().st_mtime_ns) for f in files))))
+
+
+@functools.lru_cache(maxsize=1)
+def _ghostty_keys(_files: tuple[tuple[str, int], ...]) -> tuple[Shortcut, ...]:
+    def listed(*more: str) -> set[str]:
+        done = subprocess.run(["ghostty", "+list-keybinds", "--plain", *more], capture_output=True, text=True, timeout=3)
+        return set(done.stdout.splitlines()) if done.returncode == 0 else set()
+    try:
+        changed = listed() - listed("--default")
+    except (OSError, subprocess.TimeoutExpired):
+        return ()
+    lines = (re.sub(r"^keybind = (?:\w+:)*", "", line) for line in sorted(changed))
+    return _shortcuts((_presses(m[1], ">"), m[2], "") for line in lines if (m := re.fullmatch(r"(.+?[^=]|.*=)=(.+)", line)))
+
+
+def _kitty(window: Window) -> Own | None:
+    if window.app.casefold() != "kitty":
+        return None
+    try:
+        lines = (_config() / "kitty" / "kitty.conf").read_text().splitlines()
+    except OSError:
+        return None
+    held = next((line.split()[1] for line in reversed(lines) if re.match(r"kitty_mod\s+\S", line)), "ctrl+shift")
+    found = (re.fullmatch(r"map\s+(?:--\S+\s+)*(\S+)\s+(.+)", line.strip()) for line in lines)
+    return Own("kitty", _shortcuts((_presses(m[1].replace("kitty_mod", held), ">"), m[2], "") for m in found if m))
+
+
+def _vscode(window: Window) -> Own | None:
+    """VS Code and all that is made from it keep them in a folder with their own name."""
+    name = re.sub(r"[^a-z]", "", window.app.casefold())
+    for file in _config().glob("*/User/keybindings.json"):
+        folder = re.sub(r"[^a-z]", "", file.parts[-3].casefold())
+        if folder and (folder == name or folder in {"code", "codeoss"} and name in {"code", "codeoss", "codeurlhandler"}):
+            rows = _json(file)
+            return Own(file.parts[-3], _shortcuts((_presses(str(r.get("key", ""))), str(r.get("command", "")), str(r.get("when", "")))
+                                                  for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)))
+    return None
+
+
+def _zed(window: Window) -> Own | None:
+    if "zed" not in re.split(r"\W", window.app.casefold()):
+        return None
+    blocks = _json(_config() / "zed" / "keymap.json")
+
+    def pairs() -> Iterator[tuple[str, str, str]]:
+        for block in blocks if isinstance(blocks, list) else []:
+            for keys, does in (block.get("bindings") or {}).items() if isinstance(block, dict) else ():
+                yield _presses(keys), str(does[0] if isinstance(does, list) and does else does), str(block.get("context", ""))
+    return Own("Zed", _shortcuts(pairs()))
+
+
+type Json = dict[str, "Json"] | list["Json"] | str | int | float | bool | None
+
+
+def _json(file: Path) -> Json:
+    """With the comments and last commas that people leave in their settings."""
+    string = r'("(?:[^"\\]|\\.)*")'
+    try:
+        text = re.sub(string + r"|//[^\n]*|/\*.*?\*/", lambda m: m[1] or "", file.read_text(), flags=re.DOTALL)
+        return json.loads(re.sub(string + r"|,(?=\s*[\]}])", lambda m: m[1] or "", text))
+    except (OSError, ValueError):
+        return None
+
+
+class Described(BaseModel):
+    """A program that the user has told us about, in shortcuts.toml."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    window: str = ""
+    runs: str = ""
+    file: str = ""
+    command: tuple[str, ...] = ()
+    line: re.Pattern[str]
+    between: str = Field(" ", min_length=1)
+    prefix: str = ""
+    all: bool = False
+
+    @model_validator(mode="after")
+    def _complete(self) -> Described:
+        if bool(self.window) == bool(self.runs) or bool(self.file) == bool(self.command):
+            raise ValueError("it needs either window or runs, and either file or command")
+        if not {"keys", "does"} <= self.line.groupindex.keys():
+            raise ValueError("line needs (?P<keys>...) and (?P<does>...)")
+        return self
+
+    def fits(self, window: Window) -> bool:
+        return window.app.casefold() == self.window.casefold() if self.window else self.runs in programs_in(window)
+
+    def text(self) -> str:
+        if self.file:
+            return Path(os.path.expandvars(os.path.expanduser(self.file))).read_text()
+        return subprocess.run(self.command, capture_output=True, text=True, timeout=1).stdout
+
+    def keys(self) -> tuple[Shortcut, ...]:
+        first = f"{_presses(self.prefix)} " if self.prefix else ""
+        found = (m.groupdict() for m in map(self.line.search, self.text().splitlines()) if m)
+        return _shortcuts(((press := _presses(m["keys"], self.between)) and first + press, m["does"], m.get("when") or "") for m in found)
+
+
+def programs_in(window: Window) -> set[str]:
+    """What runs in a terminal window, also inside tmux."""
+    parents: dict[int, list[tuple[int, str]]] = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            head, _, rest = stat.read_text().rpartition(")")
+        except OSError:  # it has just ended
+            continue
+        pid, _, name = head.partition(" (")
+        parents.setdefault(int(rest.split()[1]), []).append((int(pid), name))
+    found, waiting = set[str](), [window.pid]
+    while waiting:
+        for pid, name in parents.get(waiting.pop(), []):
+            found.add(name)
+            waiting.append(pid)
+    return found | ({tmux.program(shown)} if (shown := tmux.client(window)) else set())
+
+
+def _described(window: Window) -> list[Own]:
+    path = _config() / "hyper-dive" / "shortcuts.toml"
+    try:
+        tables = tomllib.loads(path.read_text())
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        print(f"{path} could not be read: {e}", flush=True)
+        return []
+    found = []
+    for name, table in tables.items():  # a mistake in one leaves the others working
+        try:
+            known = Described.model_validate(table)
+            if known.fits(window):
+                found.append(Own(name, known.keys(), known.all))
+        except (ValidationError, OSError, subprocess.TimeoutExpired) as e:
+            print(f"{path}: {name} is not used: {e}", flush=True)
+    return found
+
+
+SOURCES: tuple[Callable[[Window], Own | None], ...] = (_tmux, _ghostty, _kitty, _vscode, _zed)  # the innermost program first
+
+
+# --- For the rest of hyper-dive --------------------------------------------------------------------
+
+def of(window: Window | None) -> list[Own]:
+    if not window:
+        return []
+    return [own for own in (*_described(window), *(source(window) for source in SOURCES)) if own and own.keys]
+
+
+def told(window: Window | None) -> str:
+    """For the planner."""
+    parts = []
+    for own in of(window):
+        rest = "Its usual keys do not work, only these" if own.all_of_them else "The user has set these keys, which count more than the usual ones"
+        parts.append(f"KEYS OF {own.program}{f', which shows {own.state}' if own.state else ''}\n{rest}. "
+                     "Press several in a row with a single command, such as key ctrl+a c.\n"
+                     + "\n".join(f"key {k.press}: {k.does[:LONGEST]}{f' (when {k.when[:LONGEST]})' if k.when else ''}" for k in own.keys[:MOST]))
+    return "\n\n".join(parts)
+
+
+def meaning(window: Window | None, press: str) -> str:
+    """What the user reads before allowing it."""
+    return next((f"in {own.program}: {k.does[:LONGEST]}" for own in of(window) for k in own.keys if k.press == press.lower()), "")
+
+
+def state(window: Window | None) -> str:
+    return "; ".join(own.state for own in of(window) if own.state)

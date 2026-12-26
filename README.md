@@ -48,6 +48,24 @@ automatic corrections, add this to `~/.config/hyper-dive/config.toml`:
 improve_skills = false
 ```
 
+## Your own shortcuts
+
+Many people change the keys of their programs, and then the usual ones do something else. hyper-dive looks up yours in the
+program in front, each time, so a change counts at once. It knows where to look for tmux, Ghostty, kitty, Zed, and VS Code
+and the editors made from it. In a terminal it asks before it presses one, and says what the key does.
+
+Another program takes no code if its keys are listed one to a line, in a file or by a command. Describe it in
+`~/.config/hyper-dive/shortcuts.toml`:
+
+```toml
+["My editor"]
+runs = "myedit"                            # a program in a terminal; or window = "...", the class of its windows
+file = "~/.config/myedit/keys.conf"        # or command = ["myedit", "--list-keys"]
+line = '^map (?P<keys>\S+) (?P<does>.+)$'  # a regular expression
+```
+
+`between`, `prefix` and `all` are explained in `hyperdive/shortcuts.py`, where a source with code of its own is one function.
+
 ## Pictures of windows
 
 Off unless you turn it on. Some apps do not tell what is on their screen, or their buttons do nothing; what they show is
