@@ -52,6 +52,17 @@ class Patient:
         raise Unsure
 
 
+async def online(patience: float = 40) -> None:
+    """Wi-Fi comes and goes; a case that begins without it tells nothing."""
+    end = time.monotonic() + patience
+    while time.monotonic() < end:
+        try:
+            _, out = await asyncio.wait_for(asyncio.open_connection("api.sarvam.ai", 443), 4)
+            return out.close()
+        except OSError:
+            await asyncio.sleep(2)
+
+
 count = 0
 
 

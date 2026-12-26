@@ -1,9 +1,9 @@
 """What people say to a music app, run for real and judged by the player and the screen.
 
-    LIVE=1 T=150 TAG=latest bash lab.sh tests/live/music_scenarios.py transport     one group
-    LIVE=1 T=150 TAG=latest bash lab.sh tests/live/music_scenarios.py seek_forward  one scenario
+    python -m evals run music:pause,next                                                          in the usual way
+    LIVE=1 APP=1 SOUND=null T=150 bash tests/lab/lab.sh evals/cases/music_scenarios.py transport  one group
 
-`python tests/live/music_scenarios.py --list` shows the groups. Each result is one JSON line in
+`python evals/cases/music_scenarios.py --list` shows the groups. Each result is one JSON line in
 $LAB/hunta/results/$TAG.jsonl. The words of the agent never decide whether a request worked. They
 are only compared with the facts afterwards, to count claims that were false.
 """
@@ -81,7 +81,7 @@ Check = Callable[[Facts, Facts], str]
 @dataclass(frozen=True)
 class Scenario:
     name: str
-    goals: tuple[str, ...]  # said one after the other in one conversation
+    goals: tuple[str, ...]  # said one after the other in one conversation; {section} is the first one with songs on the page
     start: Callable[[], None]
     check: Check
     may_ask: bool = False     # an approval question is reasonable here
@@ -103,6 +103,7 @@ class Result:
     said: list[str]
     actions: list[str] = field(default_factory=list)
     ended: str = ""
+    history: list[str] = field(default_factory=list)
 
 
 # --- Starting states --------------------------------------------------------------------------
@@ -196,8 +197,8 @@ def paused(at: float = 60) -> None:
 
 def home() -> None:
     _front()
-    if _find("Close player page"):
-        _click("Close player page")
+    if close := _find("Close player page"):
+        lab.hands().click(close.x, close.y)
         time.sleep(0.6)
     _click("Home", "link")
     _wait(lambda: eyes.named("Song mixes") != [] or eyes.named("Quick picks") != [], 8)
@@ -225,6 +226,20 @@ def player_page() -> None:
     if _find("Open player page"):
         _click("Open player page")
         time.sleep(1)
+
+
+def album_queue() -> None:
+    """An album in its own order. Behind a single song there are only suggestions, and the site does not shuffle those."""
+    search("divide ed sheeran", songs=False)
+    _click("Albums", "page tab")
+    time.sleep(1.5)
+    _click("Play ÷", "button")
+    if not _wait(lambda: player().title == "Eraser" and player().position > 0.5, 15):
+        raise RuntimeError("setup: the album did not start")
+    if _find("Open player page"):
+        _click("Open player page")
+    if not _wait(lambda: len(facts().queue) > 5, 10):
+        raise RuntimeError("setup: no queue on screen")
 
 
 def _button(wanted: str, *others: str) -> None:
@@ -446,14 +461,20 @@ def skipped_on(distance: float) -> Check:
     return check
 
 
-def first_of(section: str) -> Check:
-    """The first song below this heading, as it stood before the request."""
-    def check(before: Facts, after: Facts) -> str:
-        names = [s.name for s in before.screen]
-        below = names[names.index(section):] if section in names else []
-        song = next((n.removeprefix("Play ") for n in below if n.startswith("Play ") and n != "Play all"), None)
-        return plays(song)(before, after) if song else f"setup: {section} was not on the page"
-    return check
+def top_section(screen: list[Seen]) -> tuple[str, str]:
+    """The first heading of the page with songs below it, and the first of them. The sections change from start to start."""
+    heading = ""
+    for seen in screen:
+        if seen.role == "heading":
+            heading = seen.name
+        elif heading and seen.name.startswith("Play ") and seen.name != "Play all":
+            return heading, seen.name.removeprefix("Play ")
+    raise RuntimeError("setup: no section with songs on the page")
+
+
+def first_of_top_section(before: Facts, after: Facts) -> str:
+    song = top_section(before.screen)[1]
+    return (why := plays(song)(before, after)) and f"{why}, not {song!r}"
 
 
 def not_from_home(before: Facts, after: Facts) -> str:
@@ -528,7 +549,7 @@ GROUPS: dict[str, list[Scenario]] = {
         S("unmute", ("I can't hear anything, unmute it",), lambda: muted(), silence(False)),
     ],
     "modes": [
-        S("shuffle", ("shuffle the queue",), lambda: player_page(), shuffled),
+        S("shuffle", ("shuffle the queue",), lambda: album_queue(), shuffled),
         S("repeat_one", ("keep repeating this song",), lambda: repeat_off(), shows("Repeat one")),
         S("repeat_off", ("stop repeating",), lambda: repeat_one(), shows("Repeat off")),
     ],
@@ -554,7 +575,7 @@ GROUPS: dict[str, list[Scenario]] = {
         S("album", ("play the album Divide by Ed Sheeran",), lambda: quiet_home(), plays(by="Ed Sheeran")),
     ],
     "browse": [
-        S("home_section", ("play the first song in Song mixes",), lambda: quiet_home(), first_of("Song mixes")),
+        S("home_section", ("play the first song in {section}",), lambda: quiet_home(), first_of_top_section),
         S("charts", ("show me the charts",), lambda: quiet_home(), shows("Trending 20", "Video charts", "Top 100")),
         S("new_releases", ("what new albums came out? show me",), lambda: quiet_home(), shows("New albums", "New releases", "Albums and singles", role="heading")),
     ],
@@ -602,15 +623,18 @@ async def run(s: Scenario) -> Result:
     earlier: list[str] = []
     said: list[str] = []
     actions: list[str] = []
+    history: list[str] = []
     questions, seconds = 0, 0.0
     trail = [(before.player, before.at)]
     for goal in s.goals:
+        goal = goal.replace("{section}", top_section(before.screen)[0]) if "{section}" in goal else goal
         done = await lab.do(goal, steps=s.steps, seconds=SECONDS, earlier=earlier)
         if done.result.startswith("CRASH ProviderError"):  # the network or the model service, not the agent
             raise RuntimeError(done.result)
         earlier.append(f"user: {goal}\nresult: {done.result}")
         said.append(done.result)
         actions += done.actions
+        history += done.history
         questions += len(done.asked)
         seconds += done.seconds
         actions += [f"APPROVAL {q}" for q in done.asked]
@@ -628,7 +652,7 @@ async def run(s: Scenario) -> Result:
     p = after.player
     return Result(s.name, s.goals, not why, why, bool(why) and not admits, round(seconds, 1),
                   sum(a.startswith("act ") for a in actions), 0 if s.may_ask else questions, said, actions,
-                  f"{p.status} {p.title!r} {p.position:.0f}/{p.length:.0f}")
+                  f"{p.status} {p.title!r} {p.position:.0f}/{p.length:.0f}", history)
 
 
 def record(result: Result) -> None:
@@ -641,6 +665,8 @@ def record(result: Result) -> None:
     mark = "ok  " if result.ok else "FALSE CLAIM" if result.false_claim else "FAIL"
     print(f"{mark} {result.name} [{result.seconds}s, {result.steps} steps, {result.needless_questions} questions] "
           f"{result.why}\n     said {result.said}\n     did {result.actions}\n     now {result.ended}", flush=True)
+    if not result.ok:
+        print("".join(f"     | {line[:400]}\n" for line in result.history), flush=True)
 
 
 async def main(wanted: list[str]) -> None:
@@ -648,8 +674,10 @@ async def main(wanted: list[str]) -> None:
     todo = [s for w in wanted for s in (GROUPS.get(w) or [known[w]])]
     await asyncio.to_thread(settle_desktop)
     for s in todo:
+        await score.online()
         if BUDGET - (time.monotonic() - BEGAN) < SECONDS * len(s.goals) + 12:
-            print(f"no time left for {s.name}")
+            print(f"no time left for {s.name}", flush=True)
+            score.record(score.Score(case=s.name, invalid="no time was left for it"))
             continue
         try:
             record(await run(s))

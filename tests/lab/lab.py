@@ -50,6 +50,7 @@ def player():
 @dataclass
 class Run:
     goal: str; result: str = ""; actions: list = field(default_factory=list); asked: list = field(default_factory=list); seconds: float = 0
+    history: list[str] = field(default_factory=list)  # what the agent saw of its own actions
 _ai = None
 async def do(goal, steps=12, seconds=60, approve=True, earlier=()):
     """The real agent, real models, real clicks. One goal at a time across ALL agents (rate limit)."""
@@ -66,7 +67,7 @@ async def do(goal, steps=12, seconds=60, approve=True, earlier=()):
         a = Agent(_ai.planner, _ai.judge, hands(), emit, yes, reply, max_steps=steps, talk=Talk("English", tuple(earlier)), eyes=Eyes(_ai.vision, **({"aim": _ai.vision} if "aim" in Eyes.__dataclass_fields__ else {})) if _ai.vision else None)
         try: run.result = await asyncio.wait_for(a.run(goal), seconds)
         except Exception as e: run.result = f"CRASH {type(e).__name__}: {e}"[:300]
-    run.seconds = round(time.monotonic() - t0, 1); return run
+    run.seconds, run.history = round(time.monotonic() - t0, 1), list(a.history); return run
 _hands = None
 def hands():
     global _hands; _hands = _hands or RealHands(); return _hands

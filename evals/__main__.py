@@ -76,7 +76,7 @@ async def run_round(suite: Suite, cases: tuple[str, ...], source: Path, folder: 
     seconds = suite.seconds * len(cases) * 1.5 + START + (25 if suite.lab else 0)
     env = os.environ | SETTINGS | {"EVAL_OUT": str(out), "REPO": str(source), "PROJECT": str(HOME), "T": str(int(seconds)), "TAG": "eval", "LIVE": "1", "LAB": str(CACHE / "lab"),
                         "PYTHONDONTWRITEBYTECODE": "1"}
-    env |= {"app": {"APP": "1"}, "blind app": {"APP": "1", "ACC": "", "FLAGS": ""}, "room": {"SOUND": "room", "HYPERDIVE_SPEAK": "1"}}.get(suite.lab, {})
+    env |= {"app": {"APP": "1", "SOUND": "null"}, "blind app": {"APP": "1", "ACC": "", "FLAGS": ""}, "room": {"SOUND": "room", "HYPERDIVE_SPEAK": "1"}}.get(suite.lab, {})
     if suite.lab:
         command = ["bash", str(source / "tests/lab/lab.sh"), str(script), *cases]
     else:
