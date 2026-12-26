@@ -15,8 +15,9 @@ from .audio import play
 from .config import Config
 from .ears import Microphone, Voice, interruption, only_stops
 from .hands import DryHands
-from .longtask import LongTask, Part, Try, goes_on, is_long
+from .longtask import LongTask, Try, goes_on, is_long
 from .media import describe
+from .memory import Memory, Part
 from .player import Player
 from .providers import speakable, speech
 from .screen import apps, observe
@@ -45,6 +46,7 @@ class Core:
         self.mic: Microphone | None = None
         self.draft: Draft | None = None
         self.long: LongTask | None = None    # interrupted, and can be gone on with
+        self.memory = Memory()
         self.player: Player | None = None    # remembers its programs from one try to the next
         self.heading: str | None = None      # of the long task that is being done
         self.front = ""
@@ -264,14 +266,14 @@ class Core:
         if not await is_long(self.ai.judge, goal):
             return None
         self.long = LongTask(goal, self.ai.thinker, self.ai.judge, self.ai.searcher, self._go, self._head,
-                             self.config.answers_in, self.config.long_minutes)
+                             self.config.answers_in, self.config.long_minutes, self.memory if self.config.remember_plans else None)
         return self.long
 
     async def _work_long(self, task: LongTask) -> str:
         self._draft_from("")  # that one was for a request of a few steps
         try:
             result = await task.run()
-            self.long = None
+            self.long = self.player = None
             return result
         finally:  # stopped or interrupted: "go on" finds it in self.long
             self.heading = None
@@ -285,14 +287,15 @@ class Core:
         if part.fast and self.ai.thinker:
             player = self.player = self.player if self.player and self.player.part == part.title else Player(
                 self.ai.thinker, self.ai.judge, self.hands, self._confirm, lambda label: self._emit("act", label), part.title,
-                find=lambda goal: self._agent(steps=12).run(goal))
+                find=lambda goal: self._agent(steps=12).run(goal), recall=self.memory.program if self.config.remember_plans else None)
             if address := player.address or part.address:
                 await self._agent(steps=6).run(f"open {address}, unless it is already in front")
             result = await player.play(goal, notes, seconds)
             now = await asyncio.to_thread(observe)
             return Try(result, [*(line for r in player.rounds[-2:] for line in (*r.log[-10:], *r.story[-6:])),
-                                *(f"program {n} ended {r.ended[:160]}, and then the page said: {r.page[:140]}" for n, r in enumerate(player.rounds[-8:], 1))],
-                       "" if now.blocked else now.text(), player.best_page(), player.shown)
+                                *(f"program {n} ran {r.seconds:.0f} s and ended {r.ended[:160]}, and then the page said: {r.page[:140]}" for n, r in enumerate(player.rounds[-8:], 1))],
+                       "" if now.blocked else now.text(), player.best_page(), player.shown,
+                       player.address, player.programs(8))
         agent = self._agent(notes or "(nothing is known yet)", steps=80)
         try:
             result = await asyncio.wait_for(agent.run(goal), seconds)

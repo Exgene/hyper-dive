@@ -17,6 +17,7 @@ from typing import Any, Self
 from . import guard, hypr, web
 from .commands import Command
 from .hands import DryHands, strokes
+from .memory import Program
 from .outcome import numbers
 from .screen import Box, Element, Screen, Text, observe
 from .script import Finished, Item, Script, ScriptError, Stopped
@@ -38,6 +39,7 @@ FINE = 8          # the same for the onlooker, who must see the gap between two 
 USELESS = 9       # clicks in a row that change nothing: more will not help
 RELOAD_BUTTON = re.compile(r"reload|refresh", re.IGNORECASE)
 RELOAD, TO_TOP = "load the page again", "go to its top"
+MOVED = 8         # pixels a page may have moved since a program worked there
 WRITING = 5.0     # seconds it takes at least to write the next program
 MANY = 300       # pieces: more than this is a picture, not things to tell apart
 FRESH = 0.35     # seconds a look at the controls stays good for a click
@@ -157,6 +159,10 @@ class Round:
     story: list[str] = field(default_factory=list)  # what the program and the page did, with the time
     page: str = ""    # what the page said when it ended
     seconds: float = 0.0  # how long it played
+
+    @property
+    def failed(self) -> bool:
+        return self.ended.startswith(("with an error", "it was stopped"))
 
 
 def area_of(screen: Screen) -> Box | None:
@@ -811,6 +817,8 @@ class Player:
     part: str = ""  # what it is for
     find: Callable[[str], Awaitable[object]] | None = None  # gets to a page by ordinary means
     address: str = ""  # of the right page, once it was found
+    recall: Callable[[str], Program | None] | None = None  # what worked at an address before
+    place: tuple[int, int, int, int] = (0, 0, 0, 0)
     rounds: list[Round] = field(default_factory=list)
     shown: set[str] = field(default_factory=set)
 
@@ -833,6 +841,12 @@ class Player:
         if not await self._may_play(screen):
             return "stopped: playing on this page was not approved"
         tab = await asyncio.to_thread(self._tab)
+        area = area_of(screen)
+        self.place = (area.x, area.y, area.width, area.height) if area else (0, 0, 0, 0)
+        known = self.recall(self.address) if self.recall and not self.rounds else None
+        if known and any(abs(a - b) > MOVED for a, b in zip(known.place, self.place)):
+            self.rounds.append(Round(known.source, [], "it worked well before, but the window had another size or place then, so it was not run now"))
+            known = None
         for number in range(ROUNDS):
             if end - time.monotonic() < 8:
                 break
@@ -841,9 +855,10 @@ class Player:
                 break  # too little time to do better, and starting again would wipe the score off the page
             if number and not await asyncio.to_thread(self._back_to, tab):
                 return "stopped: the page went somewhere else, and I could not get back"
-            self.show("Writing a program for this" if not number else "Improving the program")
-            source: str | None = ""
-            for last in (False, True):
+            again = known if not number else None
+            self.show("Playing it the way that worked before" if again else "Writing a program for this" if not number else "Improving the program")
+            source: str | None = again.source if again else ""
+            for last in () if again else (False, True):
                 try:
                     source = await self._write(goal, notes)
                     break
@@ -859,7 +874,13 @@ class Player:
             if before and latest.result and not any(" DID " in line and not line.endswith((RELOAD, TO_TOP)) for line in latest.story):
                 return before  # it did not play again, so it is content
             self.rounds.append(latest)
+            if again and not latest.failed:
+                return latest.result or guard.clean(latest.page, 160)  # whoever asked decides whether it was good enough this time
         return self._best() or f"stopped: no result after {len(self.rounds)} programs"
+
+    def programs(self, latest: int) -> list[Program | None]:
+        """None for one that was not run, or is not worth running again as it is."""
+        return [Program(source=r.source, place=self.place) if r.seconds and len(r.source) <= 20_000 and not r.failed else None for r in self.rounds[-latest:]]
 
     def best_page(self) -> str:
         """What the page said after the program that played longest."""

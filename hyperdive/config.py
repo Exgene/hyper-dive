@@ -37,6 +37,7 @@ class Config(BaseModel):
     stop_on_mouse: int = Field(300, ge=0, description="mouse travel that stops the agent; 0 turns it off")
 
     long_tasks: bool = Field(True, description="look things up, plan and try again for what takes many minutes")
+    remember_plans: bool = Field(True, description="keep plans and programs that worked, on this computer, for the next time")
     long_minutes: float = Field(20, ge=1, le=240, description="the most time a long task may take")
 
     vision_coordinates: Literal["thousand", "pixels"] = Field(

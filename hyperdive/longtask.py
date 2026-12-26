@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pydantic import BaseModel, Field, ValidationError
 
 from .guard import COAXING, clean, fold
+from .memory import KeptPlan, Memory, Part, Program, page_of
 from .outcome import numbers
 from .types import ChatMessage, Judge, Planner, ProviderError, Searcher
 
@@ -23,21 +24,15 @@ IS_LONG = ("Is this a task of many steps over several minutes, such as playing a
 COPY = 0.15   # from here on a site is taken for an imitation: real ones got at most 0.05, copies at least 0.24
 PROVEN = 0.5  # how sure the judge must be of a result before it is told
 LONG = 0.6
+SAME = 0.3     # a plan made for other words will do: the same requests got at least 0.43, others at most 0.13
+SAME_AS = ("Does the earlier request “{}” ask for the very same thing, no more and no less, only in other words?",
+           "Would doing exactly what “{}” asks for fulfil the user's request completely, with nothing missing and nothing extra?")
 GO_ON = "Does the user ask to continue or resume the earlier task that was interrupted, rather than ask for something new?"
 FOREIGN = 0.6  # a part that has nothing to do with the request, perhaps because a page asked for it
 
 
 class Queries(BaseModel):
     queries: list[str] = Field(max_length=6)
-
-
-class Part(BaseModel):
-    title: str = Field(max_length=200)
-    goal: str = Field(max_length=600)
-    how: str = Field("", max_length=1500)
-    done_when: str = Field("", max_length=600)
-    address: str = Field("", max_length=300)
-    fast: bool = False  # a game or drill: played by a program, not by asking a model before every click
 
 
 class Plan(BaseModel):
@@ -50,6 +45,7 @@ class Lesson(BaseModel):
     result: str = Field("", max_length=300)
     again: bool = False
     lesson: str = Field("", max_length=900)
+    best: int = 0  # the number of the program that got furthest, from 1
 
 
 @dataclass
@@ -60,6 +56,8 @@ class Try:
     screen: str = ""
     page: str = ""  # what the page said at the end of the best go, word for word
     shown: set[str] = field(default_factory=set)  # every number that was on the screen
+    address: str = ""  # where it turned out to be
+    programs: list[Program | None] = field(default_factory=list)  # in the order in which the log numbers them
 
 
 @dataclass
@@ -69,6 +67,7 @@ class Progress:
     finished: bool = False
     result: str = ""
     lessons: list[str] = field(default_factory=list)
+    works: bool = False  # a program got somewhere here, even if the time was over before the end
 
     @property
     def over(self) -> bool:
@@ -118,19 +117,26 @@ class LongTask:
     PART_SECONDS = 240.0
 
     def __init__(self, goal: str, thinker: Planner, judge: Judge, searcher: Searcher | None,
-                 go: Go, show: Callable[[str, str], None], language: str = "the language of REQUEST", minutes: float = 20) -> None:
+                 go: Go, show: Callable[[str, str], None], language: str = "the language of REQUEST", minutes: float = 20,
+                 memory: Memory | None = None) -> None:
         """`show` gets a short heading, such as "Part 2 of 8", and what is happening."""
         self.goal, self.language, self.minutes = goal, language, minutes
         self.thinker, self.judge, self.searcher, self.go, self.show = thinker, judge, searcher, go, show
+        self.memory = memory
+        self.kept: KeptPlan | None = None  # the plan is this one, from an earlier time
         self.parts: list[Progress] = []
 
     async def run(self) -> str:
         end = time.monotonic() + self.minutes * 60
         if not self.parts:
-            self.show("Long task", "Finding out how this works")
-            facts = await self._look_up()
-            self.show("Long task", "Making a plan")
-            self.parts = [Progress(p) for p in await self._plan(facts)]
+            if self.memory and (kept := await self._remembered(self.memory)):
+                self.show("Long task", "I know how this works")
+                self.kept, self.parts = kept, [Progress(p) for p in kept.parts]
+            else:
+                self.show("Long task", "Finding out how this works")
+                facts = await self._look_up()
+                self.show("Long task", "Making a plan")
+                self.parts = [Progress(p) for p in await self._plan(facts)]
         for number, part in enumerate(self.parts, 1):
             while not part.over and (left := end - time.monotonic()) > 5:
                 again = f", try {part.tries + 1}" if part.tries else ""
@@ -138,7 +144,33 @@ class LongTask:
                 tried = await self.go(part.part, self._goal(part.part), part.notes(), min(self.PART_SECONDS, left))
                 part.tries += 1
                 self._learn(part, tried, await self._judged(part, tried))
+        self._remember()
         return self.report()
+
+    async def _remembered(self, memory: Memory) -> KeptPlan | None:
+        """The plan that worked for this request, or for one that means the same."""
+        if same := memory.plan(self.goal):
+            return same
+        if not (plans := memory.plans()[:8]):
+            return None
+        try:
+            async with asyncio.timeout(2):
+                sure = await self.judge.judge(f"The user's request: “{clean(self.goal, 500)}”", [
+                    q.format(clean(p.goal, 300)) for p in plans for q in SAME_AS])
+        except Exception:  # then a new plan is made
+            return None
+        best, plan = max((((a + b) / 2, p) for a, b, p in zip(sure[::2], sure[1::2], plans)), key=lambda s: s[0])
+        return plan if best >= SAME else None
+
+    def _remember(self) -> None:
+        if not self.memory:
+            return
+        done = sum(p.finished or p.works for p in self.parts)
+        if self.kept and not done:
+            self.memory.forget_plan(self.kept.goal)
+        # Only what is done on pages of its own: other plans hold facts of the day.
+        elif done * 2 >= len(self.parts) and all(page_of(p.part.address) for p in self.parts):
+            self.memory.keep_plan(self.goal, [p.part.model_copy(update={"how": "\n".join([p.part.how, *p.lessons])[:1500]}) for p in self.parts])
 
     def _goal(self, part: Part) -> str:
         return f"{part.title}: {part.goal} (this is one part of: {self.goal})"
@@ -240,7 +272,8 @@ class LongTask:
             return await self._ask(Lesson, 'An assistant tried one part of a task on a desktop. Judge how it went, from the log and the screen only. '
                                    '{"finished": true if this part reached its end, "result": "the best score, level or result that the page itself showed, in LOG or SCREEN, with what it counts, a few words, or empty. A program can misread the page, so trust what the page said over what a program ended with", '
                                    '"again": true if another try would clearly do better, "lesson": "what to do differently next time, concretely: '
-                                   'which control, which command, what order; empty if nothing"}. '
+                                   'which control, which command, what order; empty if nothing", '
+                                   '"best": the number of the program in LOG that got furthest by playing properly, or 0 if there is none or none got past the start}. '
                                    f'Write result in {self.language}.',
                                    f"REQUEST: {self.goal}\nPART: {part.part.title}: {part.part.goal}\nHOW IT WORKS\n{part.notes()}\n\nLOG\n{log}\n"
                                    f"ENDED WITH: {clean(tried.result, 400)}\n\nSCREEN\n{tried.screen[:3500]}{more}")
@@ -270,5 +303,11 @@ class LongTask:
         part.finished = found.finished and not (found.again and part.tries < self.TRIES)
         if found.finished and part.tries >= self.TRIES:
             part.finished = True
+        program = tried.programs[found.best - 1] if 0 < found.best <= len(tried.programs) else None
+        part.works = part.works or program is not None
+        if (part.finished or program) and page_of(tried.address):
+            part.part = part.part.model_copy(update={"address": tried.address})
+        if self.memory and program:
+            self.memory.keep_program(tried.address, program)
         if found.lesson:
             part.lessons.append(found.lesson)
