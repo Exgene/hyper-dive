@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import websockets.sync.client
 from browser_kit import PORT, hypr, quit_all, tabs
 from general_kit import careful, claims, hands, models
-from hyperdive import ears
+from hyperdive import core, ears
 from hyperdive.core import Core
 from hyperdive.longtask import LongTask
 from hyperdive.player import Player
@@ -87,7 +87,12 @@ async def silence(source: str = "") -> AsyncIterator[bytes]:
         yield bytes(1600)
 
 
+async def nobody(*_: object) -> None:
+    await asyncio.Event().wait()
+
+
 ears.microphone = silence  # the lab has none, and the request is typed
+core.watch = nobody  # it would hear the mouse of whoever uses this computer meanwhile, and stop
 
 
 class Desk:
