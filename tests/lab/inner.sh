@@ -5,8 +5,9 @@ trap 'kill $(jobs -p) 2>/dev/null; sleep .5; kill -9 $(jobs -p) 2>/dev/null' EXI
 mutter --headless --wayland --no-x11 --wayland-display=iso-mutter --virtual-monitor $SCREEN >$ISO/mutter.log 2>&1 &
 for i in {1..50}; do [ -S $XDG_RUNTIME_DIR/iso-mutter ] && break; sleep .1; done
 export WAYLAND_DISPLAY=iso-mutter
+# vfr: in here Hyprland now and then does not draw what a window shows last, until the pointer moves, so eyes would see an old page.
 cat > $XDG_CONFIG_HOME/hypr/hyprland.lua <<'L'
-hl.config({ binds = { workspace_back_and_forth = true, allow_workspace_cycles = true }, xwayland = { enabled = false }, misc = { disable_hyprland_logo = true }, animations = { enabled = false } })
+hl.config({ debug = { vfr = false }, binds = { workspace_back_and_forth = true, allow_workspace_cycles = true }, xwayland = { enabled = false }, misc = { disable_hyprland_logo = true }, animations = { enabled = false } })
 L
 Hyprland --config $XDG_CONFIG_HOME/hypr/hyprland.lua >$ISO/hypr.log 2>&1 &
 for i in {1..80}; do H=$(ls $XDG_RUNTIME_DIR/hypr 2>/dev/null | head -1); [ -n "$H" ] && [ -S $XDG_RUNTIME_DIR/hypr/$H/.socket.sock ] && W=$(ls $XDG_RUNTIME_DIR | grep -E '^wayland-[0-9]+$' | head -1) && [ -n "$W" ] && break; sleep .1; done
