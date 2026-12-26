@@ -6,7 +6,7 @@ hyper-dive is a real-time desktop agent for Linux (Hyprland). Press a key, speak
 or type in Hindi, Kannada, Hinglish, English and more, and it operates your apps.
 It is inspired by OpenAI Skydive and uses Sarvam models by default.
 
-[Watch it work](docs/demo.mp4): 15 seconds, one uncut take.
+[Watch it work](https://exgene.github.io/hyper-dive/): 15 seconds, one uncut take.
 
 Early development. See [docs/RESEARCH.md](docs/RESEARCH.md) for the design.
 
