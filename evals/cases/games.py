@@ -78,7 +78,7 @@ class Reader:
                 now = None
             if now is not None and (self.best is None or (now < self.best) == self.game.lower):
                 self.best = now
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.1)  # a program leaves the page with its level after half a second
 
 
 async def silence(source: str = "") -> AsyncIterator[bytes]:
