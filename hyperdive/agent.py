@@ -285,12 +285,18 @@ def _label(cmd: Command, screen: Screen, target: Element | None, tabs: Sequence[
     if cmd.tab is not None and cmd.tab < len(tabs):
         return f"{cmd.verb} tab “{clean(tabs[cmd.tab].title, 60)}”"
     if target:
-        return f"{cmd.verb} “{target.name or target.role}”"
+        return f"{cmd.verb} “{target.name or target.role}”{_whose(target, screen)}"
     ref, _, where = cmd.arg.partition(" ")
     if cmd.verb in WINDOW_VERBS and (window := screen.window(ref)):
         to = f" to workspace {where}" if cmd.verb == "move" else f" {where}" if where else ""
         return f"{cmd.verb} “{clean(window.title, 50) or window.app}” ({clean(window.app, 40)}){to}"
     return str(cmd)
+
+
+def _whose(target: Element, screen: Screen) -> str:
+    """Which of several with this name: "Add to cart" alone does not tell what was added."""
+    alike = {e.context for e in screen.elements if (e.role, e.name) == (target.role, target.name)}
+    return f" ({guard.clean(target.context, 60)})" if len(alike) > 1 and target.context else ""
 
 
 def _known_as(e: Element) -> tuple[str, str, str]:
@@ -397,6 +403,8 @@ class Agent:
         self.left: list[tuple[Place, Screen]] = []  # what each switch left, and the look it was planned on, since the last deed
         self.unsure = False              # nobody could tell whether the last action was already all
         self.returns = 0                 # switches back that were not made
+        self.worked: dict[str, str] = {}  # what was entered or pressed with approval, and what came of it
+        self.reminded: set[str] = set()  # those of them that were planned once more
         self.warned = False              # that a press would undo the one before it
         self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
         self.text = ""                   # what was read last
@@ -664,6 +672,10 @@ class Agent:
         if target and "disabled" in target.states and await self._disabled(target, screen):  # nobody needs to approve that
             self._record(label, "skipped", self.DISABLED, barred=True)
             return "look"
+        if self._worked_already(cmd, target, label):
+            self.reminded.add(label)  # if the planner insists, it may be wanted twice
+            self._note(f"{label}: not done a second time, as it has worked before → {self.worked[label]}. Go on with what is still missing, or use done")
+            return "look"
         verdict = await item.verdict
         if (cmd.verb in ONCE and self.last and self.last.label == label
                 and self.last.screen is not screen  # twice within one plan is on purpose: "open two terminals"
@@ -744,6 +756,8 @@ class Agent:
             return "look"
         if self.risky and target and cmd.verb in CLICKS and outcome.worked:
             self.spent[target.name] = True  # it did something, so pressing it again is a new action
+        if outcome.worked and (cmd.verb == "type" or self.risky and target and cmd.verb in CLICKS):
+            self.worked[label] = outcome.fact
         if cmd.verb in {"type", "key"}:
             self.recent.append(cmd)
         elif cmd.verb not in TO_FRONT:
@@ -811,6 +825,16 @@ class Agent:
             return False
         return bool(target.node and self.undo.get(target.node) == target.name) \
             or target.role in TOGGLES and self.toggled.get(_known_as(target)) == is_on(target)
+
+    def _worked_already(self, cmd: Command, target: Element | None, label: str) -> bool:
+        """Planners lose count when a list is drawn anew: one more of the same is put into the cart, or on the list.
+        The same press twice in a row is on purpose, and so is typing a text once more that is nowhere to be seen."""
+        if label not in self.worked or label in self.reminded or self.notes or self.last and self.last.label == label:
+            return False
+        if cmd.verb != "type":
+            return target is not None and len(target.name) > 2  # not the keys of a calculator
+        now, text = self.now, guard.fold(cmd.arg)
+        return now is not None and text in [*(guard.fold(e.name) for e in now.elements if e.role not in WRITABLE), *(guard.fold(w.text) for w in now.words)]
 
     async def _disabled(self, target: Element, screen: Screen) -> bool:
         """Whether it still is: what was done since the look, such as filling in a field, may have enabled it."""
@@ -985,7 +1009,7 @@ class Agent:
             self.undo = {flip.node: flip.new}
             old, new = guard.clean(flip.old), guard.clean(flip.new)
             if flip.node == target.node:
-                seen = f"“{old}” took effect. To undo it, the same button now offers “{new}”"
+                seen = f"“{old}” took effect. The same button now says “{new}”, and pressing it again may undo that"
             else:
                 seen = seen.replace(f"“{flip.old}” became “{flip.new}”", f"it took effect: the button “{old}” is now “{new}”, which would undo it")
         if seen:

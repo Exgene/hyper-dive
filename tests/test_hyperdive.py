@@ -513,3 +513,21 @@ async def test_a_disabled_button_is_neither_asked_about_nor_worked_around():
     a.senses = Senses.of(lambda: Screen(screen().windows, [Element(1, "button", "Send", 5, 5, ("disabled",)), Element(2, "button", "Refresh", 9, 9)]))
     assert await a.run("press send") == "Send is disabled"
     assert not h.log and not a.asked and len(f.seen) == 2
+
+
+@pytest.mark.parametrize("insists, pressed", [(False, 1), (True, 2)])
+async def test_the_same_thing_is_not_added_twice_by_mistake(insists, pressed):
+    h = Hands()
+    f = Fake("click 1\nlook", "click 9\nlook", "click 1\nlook", *(["click 1\nlook"] if insists else []), "done added")
+    f.met = 0.5  # so nobody notices that it was all
+
+    def see():  # drawn anew, so that the button looks as if it had never been pressed
+        s = screen()
+        s.windows = [replace(s.windows[0], title=f"after {len(h.log)}")]
+        s.elements = [Element(1, "button", "Send", 5, 1, context="Clay Lamp"), Element(2, "button", "Send", 5, 90, context="Tin Lamp"),
+                      Element(9, "button", "Sort", 5, 200)]
+        return s
+    a = agent(f, h)
+    a.senses = Senses.of(see)
+    await a.run("send me the clay lamp")
+    assert h.log.count(("click", 5, 1)) == pressed and set(a.asked) == {"click “Send” (Clay Lamp)"}
