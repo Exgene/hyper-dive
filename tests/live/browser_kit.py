@@ -115,6 +115,7 @@ def started(site: Site, *pages: str) -> None:
     kit.window(CLASS, controls=12)
     show(site.root + pages[-1])
     time.sleep(1)
+    site.events.clear()  # what an earlier case did
 
 
 def show(url: str) -> None:

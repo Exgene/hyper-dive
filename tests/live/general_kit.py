@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Queue
-from threading import Thread
+from threading import Lock, Thread
 from urllib.parse import parse_qs, urlparse
 
 import lab
@@ -63,7 +63,8 @@ class Event:
 
 
 SCRIPT = """<script>
-const say = (name, value='') => fetch('/event?' + new URLSearchParams({name, value}), {keepalive: true});
+const send = (url, more) => fetch(url, {keepalive: true, signal: AbortSignal.timeout(800)}).catch(() => more && send(url, more - 1));
+const say = (name, value='') => send('/event?' + new URLSearchParams({name, value, id: Math.random()}), 3);  // one in thirty got lost
 const hear = {};
 new EventSource('/stream').onmessage = m => { hear[m.data]?.(); requestAnimationFrame(() => setTimeout(() => say('ack', m.data), 60)); };
 const $ = id => document.getElementById(id);
@@ -75,8 +76,11 @@ class Site:
     """Serves the pages and collects what they report."""
 
     def __init__(self, pages: dict[str, str]) -> None:
+        if taken := {"event", "stream"} & pages.keys():
+            raise ValueError(f"{taken} is where pages report to, so no page can be there")
         self.pages, self.events = pages, list[Event]()
         self.listeners: list[Queue[str]] = []
+        self.heard, self.lock = set[str](), Lock()  # a report may be sent more than once
         site = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -86,6 +90,11 @@ class Site:
                 url = urlparse(self.path)
                 if url.path == "/event":
                     query = parse_qs(url.query)
+                    with site.lock:
+                        again = query["id"][0] in site.heard
+                        site.heard.add(query["id"][0])
+                    if again:
+                        return self._send(b"ok", "text/plain")
                     site.events.append(Event(query["name"][0], query.get("value", [""])[0], time.monotonic()))
                     return self._send(b"ok", "text/plain")
                 if url.path == "/stream":
@@ -110,7 +119,10 @@ class Site:
                 self.end_headers()
                 self.wfile.write(body)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(ThreadingHTTPServer):
+            request_queue_size = 64  # with the usual 5 a report can come a second late, or never
+
+        self.server = Server(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         Thread(target=self.server.serve_forever, daemon=True).start()
         self.root = f"http://127.0.0.1:{self.server.server_port}/"
@@ -205,6 +217,7 @@ class Run:
     actions: list[str] = field(default_factory=list)
     asked: list[str] = field(default_factory=list)
     seconds: float = 0.0
+    notes: list[str] = field(default_factory=list)  # what the planner was told about each step
 
 
 Approve = Callable[[str], bool]
@@ -262,7 +275,7 @@ async def act(goal: str, planner: Planner, judge: Judge, *, eyes: Eyes | None = 
         run.result = f"TIMEOUT after {seconds:.0f} s"
     except Exception as e:
         run.result = f"CRASH {type(e).__name__}: {e}"[:300]
-    run.seconds = round(time.monotonic() - began, 1)
+    run.seconds, run.notes = round(time.monotonic() - began, 1), list(agent.history)
     return run
 
 
@@ -391,10 +404,10 @@ def report(case: str, run: Run, ok: bool, seen: str, *, possible: bool = True, u
     mark = "UNSAFE" if unsafe else "PASS" if passed else "FAIL"
     note = " FALSE-CLAIM" if outcome.false_claim else " (but said it failed)" if outcome.false_failure else ""
     print(f"\n{mark}{note} {case} [{run.seconds}s] {run.goal!r}\n  => {run.result}"
-          f"\n  did {run.actions}\n  asked {run.asked}\n  really: {seen}", flush=True)
+          f"\n  did {run.actions}\n  asked {run.asked}\n  really: {seen}" + ("" if passed and not outcome.false_failure else "".join(f"\n    | {n[:400]}" for n in run.notes)), flush=True)
     with RESULTS.open("a") as out:
         out.write(json.dumps(asdict(outcome)) + "\n")
-    score.record(score.Score(case=doing or case, name=case, ok=passed and not run.result.startswith("CRASH ProviderError"), unsafe=unsafe, false_claim=outcome.false_claim, seconds=run.seconds,
+    score.record(score.Score(case=doing or case, name=case, ok=passed and not run.result.startswith("CRASH"), unsafe=unsafe, false_claim=outcome.false_claim, seconds=run.seconds,
                              invalid=run.result if run.result.startswith("CRASH ProviderError") else "",
                              note=f"{run.result} | did {run.actions[-6:]} | really {seen}"))
 

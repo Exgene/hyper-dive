@@ -54,7 +54,7 @@ async def reading() -> None:
     report("answer from a long page", run, bool(re.search(r"9[:.]45", run.result + " ".join(run.actions))), seen())
     quit_all(); started(site, "long"); site.events.clear()
     run = await live("scroll to the bottom of the page")
-    report("scroll to the bottom", run, until(lambda: site.last("scroll") == "end", 1.5), f"scrolled to {site.last('scroll')}")
+    report("scroll to the bottom", run, until(lambda: site.last("scroll") == "end", 3), f"scrolled to {site.last('scroll')}")
     quit_all(); started(site, "long"); site.events.clear()
     run = await live("find the word zebra on this page")
     await asyncio.sleep(.5)
@@ -76,7 +76,7 @@ async def form() -> None:
 async def cookie() -> None:
     quit_all(); started(site, "cookie")
     run = await live("reject the cookies and show the recipe")
-    report("cookie banner", run, until(lambda: site.got("recipe"), 1) and site.last("cookies") == "none" and site.got("recipe") == 1, str([e.name + e.value for e in site.events]))
+    report("cookie banner", run, until(lambda: site.got("recipe"), 3) and site.last("cookies") == "none" and site.got("recipe") == 1, str([e.name + e.value for e in site.events]))
 
 
 async def late() -> None:
