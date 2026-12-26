@@ -727,7 +727,8 @@ class Agent:
         self.undo = {}  # only the very next press can be a mistaken undo
         self.acted = time.monotonic()
         try:
-            outcome = await self._act(cmd, label, screen, target, by_pointer, draft.tabs, goal, by_keys)
+            outcome = await self._act(cmd, label, screen, target, by_pointer, draft.tabs, goal, by_keys,
+                                      f"{goal}\n{draft.checker.known if draft.checker else ''}")
         except (ValueError, RuntimeError, OSError) as e:
             self._record(label, "failed", f"failed ({e})")
             self.emit("error", str(e))
@@ -855,7 +856,7 @@ class Agent:
         return self.active() == (screen.active.address if screen.active else "")
 
     async def _act(self, cmd: Command, label: str, screen: Screen, target: Element | None, by_pointer: bool,
-                   tabs: Sequence[Tab] = (), goal: str = "", by_keys: bool = False) -> Outcome:
+                   tabs: Sequence[Tab] = (), goal: str = "", by_keys: bool = False, known: str = "") -> Outcome:
         """Do it, then find out what it did."""
         h, before = self.hands, self.now or screen
         if not self.tracking:
@@ -920,6 +921,8 @@ class Agent:
             case "type":
                 if self._no_field(before):
                     raise RuntimeError("no field has the keyboard, click the field first")
+                if guard.invents_password(cmd.arg, before, known):
+                    raise RuntimeError("nobody gave you this password: use ask to get it from the user, or say that you need it")
                 await asyncio.to_thread(h.type, cmd.arg, guard.is_terminal(screen.active))
                 await self._arrive(cmd.arg, before)
             case "open":

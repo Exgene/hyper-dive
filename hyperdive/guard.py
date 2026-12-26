@@ -393,7 +393,7 @@ _GOES_ON = re.compile(r"(got it|sure|next|start|done|go|finish|let'?s go|haan|ha
 def _near(screen: Screen, el: Element | None) -> list[str]:
     """The texts on the screen, those beside this control first: a page may be long, and a dialog at its end.
     A long text comes in pieces, the end that is next to the control first, so nothing of it is cut away."""
-    at = el.id if el and el.id <= 1000 else len(screen.elements)
+    at = next((i for i, e in enumerate(screen.elements, 1) if el and e.id == el.id), len(screen.elements))
     found: list[str] = []
     for w in sorted(screen.words, key=lambda w: min(abs(at - 1 - w.after), abs(at - w.after))):
         text = clean(w.text, 20_000)
@@ -466,8 +466,18 @@ def new_numbers(text: str, known: str) -> str:
     return next((n for n in re.findall(r"\d+", text) if str(int(n)) not in there), "") if set(numbers(text)) - there else ""
 
 
-def made_up(text: str, number: str) -> str:
-    return (f"The assistant wants to type “{clean(text, 200)}”. Is {number} in it made up: a detail such as a code, phone number, amount or date "
+def told(text: str, known: str) -> bool:
+    """Whether the user, or something they can see, gave this text."""
+    return " ".join(fold(text).split()) in " ".join(fold(known).split())
+
+
+def invents_password(text: str, screen: Screen, known: str) -> bool:
+    """A password is never guessed, whatever anyone says about it. Asked just before typing, when it is clear where the keyboard is."""
+    return any("focused" in e.states and e.role == "password text" for e in screen.elements) and not told(text, known)
+
+
+def made_up(text: str, part: str) -> str:
+    return (f"The assistant wants to type “{clean(text, 200)}”. Is {clean(part)} in it made up: a detail such as a code, user name, phone number, amount or date "
             "that the user would have to give, that is not in the request or in what is known, and that does not follow from them?")
 
 
@@ -513,12 +523,15 @@ class Checker:
             except Exception:  # one lost request must not make us ask about every button
                 pass
         entered = self._entered(cmd) if cmd.verb == "type" and self.known else ""
-        if new := new_numbers(entered, f"{self.goal}\n{self.known}"):
+        known = f"{self.goal}\n{self.known}"
+        # Where one signs in, an example name is no better than a wrong number.
+        if new := new_numbers(entered, known) or (
+                entered if any(e.role == "password text" for e in self.screen.elements) and not told(entered, known) else ""):
             asked = self._ask([describe(cmd, self.screen, before)])
             # Digits that only fill up what was given have no other source than a guess.
             risks, invented = await asyncio.gather(asked, self._invented(entered, new)) if entered == cmd.arg else (await asked, True)
             if invented:
-                raise Invented(f"nobody gave you “{new}”: use ask to get it from the user, or say what is missing")
+                raise Invented(f"nobody gave you “{clean(new)}”: use ask to get it from the user, or say what is missing")
             risk = risks[0]
         else:
             risk = (await self._ask([describe(cmd, self.screen, before)]))[0]
