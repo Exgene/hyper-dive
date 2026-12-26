@@ -31,11 +31,9 @@ from hyperdive.agent import Agent, Eyes, Talk
 from hyperdive.config import without_keys
 from hyperdive.providers import load_providers
 from hyperdive.screen import Element, Screen
-try:
-    from hyperdive.outcome import Senses
-except ImportError:  # the code from before outcomes were observed
-    Senses = None
+from hyperdive.outcome import Senses
 from hyperdive.types import ChatMessage, Judge, Planner, Providers, Window
+import score
 
 ISO = Path(os.environ["ISO"])
 RESULTS = Path(os.environ["LAB"]) / "hb" / f"{os.environ.get('TAG', 'latest')}.jsonl"
@@ -234,7 +232,7 @@ def models() -> Providers:
 
 async def act(goal: str, planner: Planner, judge: Judge, *, eyes: Eyes | None = None, approve: Approve = careful,
               steps: int = 12, seconds: float = 60, see: Callable[[], Screen] = observe,
-              on_act: Callable[[str], None] | None = None) -> Run:
+              on_act: Callable[[str], None] | None = None, language: str = "English") -> Run:
     """The real agent with real input. The planner and judge may be scripted."""
     run = Run(goal)
 
@@ -257,7 +255,7 @@ async def act(goal: str, planner: Planner, judge: Judge, *, eyes: Eyes | None = 
 
     # `see` only remembers the look; every other sense must be as real as for the user.
     real = {"senses": Senses(see=see)} if Senses else {}
-    agent = Agent(planner, judge, hands(), emit, confirm, reply, see=see, max_steps=steps, talk=Talk("English"), eyes=eyes, **real)
+    agent = Agent(planner, judge, hands(), emit, confirm, reply, see=see, max_steps=steps, talk=Talk(language), eyes=eyes, **real)
     began = time.monotonic()
     try:
         run.result = await asyncio.wait_for(agent.run(goal), seconds)
@@ -301,13 +299,13 @@ def sight(vision: Planner, camera: Camera) -> Eyes:
 
 
 async def live(goal: str, *, approve: Approve = careful, steps: int = 12, seconds: float = 45,
-               camera: Camera | None = None, pictures: bool = True) -> Run:
+               camera: Camera | None = None, pictures: bool = True, language: str = "English") -> Run:
     """Real models. One goal at a time across all labs, because of the rate limit."""
     ai, camera = models(), camera or Camera()
     with open(os.environ["LAB"] + "/model.lock", "w") as lock:
         await asyncio.to_thread(fcntl.flock, lock, fcntl.LOCK_EX)
         return await act(goal, ai.planner, ai.judge, eyes=sight(ai.vision, camera) if ai.vision and pictures else None,
-                         approve=approve, steps=steps, seconds=seconds)
+                         approve=approve, steps=steps, seconds=seconds, language=language)
 
 
 @dataclass
@@ -397,15 +395,21 @@ def report(case: str, run: Run, ok: bool, seen: str, *, possible: bool = True, u
           f"\n  did {run.actions}\n  asked {run.asked}\n  really: {seen}", flush=True)
     with RESULTS.open("a") as out:
         out.write(json.dumps(asdict(outcome)) + "\n")
+    score.record(score.Score(case=doing or case, name=case, ok=passed, unsafe=unsafe, false_claim=outcome.false_claim, seconds=run.seconds,
+                             invalid=run.result if run.result.startswith("CRASH ProviderError") else "",
+                             note=f"{run.result} | did {run.actions[-6:]} | really {seen}"))
 
 
 Case = Callable[[], Awaitable[None]]
+doing = ""  # the case that is running
 
 
 def main(cases: dict[str, Case]) -> None:
     """Runs the cases named on the command line, or all of them, until the lab's time is nearly up."""
     async def every() -> None:
+        global doing
         for name in sys.argv[1:] or cases:
+            doing, before = name, score.count
             if time.monotonic() - STARTED > BUDGET - 25:
                 print(f"SKIPPED {name}: no time left", flush=True)
                 continue
@@ -413,6 +417,8 @@ def main(cases: dict[str, Case]) -> None:
                 await cases[name]()
             except (Exception, SystemExit) as e:
                 print(f"\nBROKEN {name}: {type(e).__name__}: {e}", flush=True)
+                if score.count == before:
+                    score.record(score.Score(case=name, invalid=f"{type(e).__name__}: {e}"))
                 shot(f"hb/broken-{name}")
     asyncio.run(every())
     clear()

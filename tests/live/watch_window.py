@@ -1,8 +1,8 @@
 """The live view of one window, judged by what pages report and by grim. No models are used.
-NOAPP=1 T=80 bash lab.sh tests/live/watch_window.py right latency flash cover hidden resize
-NOAPP=1 T=80 bash lab.sh tests/live/watch_window.py cost            (MODE=2560x1440 SCALE=1.333333: a scaled screen)
-NOAPP=1 T=80 bash lab.sh tests/live/watch_window.py moving
-ACC= FLAGS= T=80 bash lab.sh tests/live/watch_window.py app         (the music app, without accessibility)
+T=80 bash tests/lab/lab.sh tests/live/watch_window.py right latency flash cover hidden resize
+T=80 bash tests/lab/lab.sh tests/live/watch_window.py cost            (MODE=2560x1440 SCALE=1.333333: a scaled screen)
+T=80 bash tests/lab/lab.sh tests/live/watch_window.py moving
+ACC= FLAGS= T=80 bash tests/lab/lab.sh tests/live/watch_window.py app         (the music app, without accessibility)
 """
 from __future__ import annotations
 

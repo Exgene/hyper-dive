@@ -20,6 +20,7 @@ from hyperdive.core import Core
 from hyperdive.hands import DryHands
 from hyperdive.providers import RATE, load_providers
 from hyperdive.types import ChatMessage, UiUpdate
+from score import Score, record
 
 assert os.environ["XDG_RUNTIME_DIR"].startswith("/tmp/"), "only for a private desktop"
 USER = "lab-user"
@@ -117,6 +118,7 @@ async def case(name: str, ai, voices: dict[str, Path], say: str, after: float, w
     understood = expect in second.lower() if expect else not second
     ok = cut and understood if say not in ("", "clap") else not cut and not second
     quiet = round(stopped) if cut and stopped else "-"
+    record(Score(case=name, ok=ok, value=quiet if isinstance(quiet, int) else None, unit="ms until silent", note=f"understood {second!r}, stopped {cut}"))
     print(f"{'PASS' if ok else 'FAIL'} {name:26} quieter {ducked and round(ducked)} ms, silent {quiet} ms, "
           f"echo removed {core.mic and core.mic.clean}, understood {second!r}, "
           f"spoke {len(reply)} characters and was watched for {time.monotonic() - began + 0.8:.0f} s", flush=True)
@@ -162,6 +164,7 @@ async def main() -> None:
                 await cases[name](name)
         except Exception as e:
             print(f"FAIL {name:26} {type(e).__name__}: {e}", flush=True)
+            record(Score(case=name, invalid=f"{type(e).__name__}: {e}"))
     await asyncio.gather(*(p.aclose() for p in (ai.transcriber, ai.speaker) if p), return_exceptions=True)
 
 

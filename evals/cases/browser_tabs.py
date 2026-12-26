@@ -1,4 +1,4 @@
-"""Opening the browser, addresses, searches and tabs. Run with lab.sh; NOAPP=1 LIVE=1."""
+"""Opening the browser, addresses, searches and tabs."""
 from __future__ import annotations
 
 import asyncio

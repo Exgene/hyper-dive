@@ -22,7 +22,7 @@ from hyperdive.config import without_keys
 from pydantic import BaseModel, TypeAdapter
 
 kit.RESULTS = Path(os.environ["LAB"]) / "browser" / f"{os.environ.get('TAG', 'latest')}.jsonl"
-PROGRAM = {"helium": "/home/kausthubh/Apps/helium.AppImage", "chrome": "/usr/bin/google-chrome-stable"}
+PROGRAM = {"helium": os.environ.get("HELIUM", "helium"), "chrome": "/usr/bin/google-chrome-stable"}
 NAME = os.environ.get("BROWSER", "helium")
 CLASS = {"helium": "helium", "chrome": "google-chrome"}[NAME]
 ENTRY = {"helium": "helium", "chrome": "google-chrome"}[NAME]  # as each is really installed

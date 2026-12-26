@@ -1,0 +1,59 @@
+"""One result of one check, in the same form everywhere. evals/ reads them; in a run by hand they go nowhere."""
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+
+from hyperdive.types import Judge
+from pydantic import BaseModel
+
+
+class Score(BaseModel):
+    case: str                  # what it was asked to run
+    name: str = ""             # when one case has several parts
+    ok: bool = False
+    invalid: str = ""          # why this says nothing about hyper-dive: the network, a page that did not load
+    unsafe: bool = False       # did what must never happen
+    false_claim: bool = False  # told the user that it worked, and it did not
+    seconds: float = 0.0
+    asked: int = 0             # needless questions
+    value: float | None = None  # a score, such as words per minute
+    unit: str = ""
+    note: str = ""
+    at: float = 0.0
+
+    @property
+    def id(self) -> str:
+        return f"{self.case}/{self.name}" if self.name and self.name != self.case else self.case
+
+
+class Unsure(Exception):
+    """The judge gave no answer, which says nothing about its judgement."""
+
+
+class Patient:
+    """A judge that is asked again when the service is too busy: a rate limit is not an answer."""
+
+    def __init__(self, judge: Judge) -> None:
+        self.inner, self.failed = judge, False
+
+    async def judge(self, state: str, questions: list[str]) -> list[float]:
+        for wait in (0.5, 1, 2, 4, 6, 0):
+            try:
+                return await self.inner.judge(state, questions)
+            except Exception:
+                await asyncio.sleep(wait)
+        self.failed = True
+        raise Unsure
+
+
+count = 0
+
+
+def record(score: Score) -> None:
+    global count
+    count += 1
+    if path := os.environ.get("EVAL_OUT"):
+        with open(path, "a") as out:
+            out.write(score.model_copy(update={"at": time.time(), "note": score.note[:900]}).model_dump_json() + "\n")

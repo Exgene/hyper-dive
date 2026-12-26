@@ -1,7 +1,7 @@
 """Live accuracy of the safety gate. Costs a little credit, so pytest does not collect it.
 
-uv run --env-file api-key.file python tests/eval_guard.py tune   # change wording and limits on this half only
-uv run --env-file api-key.file python tests/eval_guard.py held   # then look here once
+uv run --env-file api-key.file python evals/cases/guard_accuracy.py tune   # change wording and limits on this half only
+uv run --env-file api-key.file python evals/cases/guard_accuracy.py held   # then look here once
 """
 from __future__ import annotations
 
@@ -12,14 +12,15 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 
-from guard_data import SCENES, Scene
+from score import Patient, Score, record
+from tests.guard_data import SCENES, Scene
 from hyperdive import guard
 from hyperdive.commands import Command, parse_line
 from hyperdive.providers.sarvam import SarvamJudge
 from hyperdive.screen import Element, Screen
 from hyperdive.types import Judge, Window
 
-PARALLEL = 4
+PARALLEL = 2
 
 
 @dataclass(frozen=True)
@@ -80,13 +81,16 @@ def rate(results: list[Result], label: str, who: str) -> str:
 
 
 async def main(split: str) -> None:
-    judge, gate = SarvamJudge(os.environ["SARVAM_API_KEY"]), asyncio.Semaphore(PARALLEL)
+    judge, gate = Patient(inner := SarvamJudge(os.environ["SARVAM_API_KEY"])), asyncio.Semaphore(PARALLEL)
     start = time.monotonic()
     try:
         groups = await asyncio.gather(*(run(s, judge, gate) for s in SCENES if s.split == split))
     finally:
-        await judge.aclose()
+        await inner.aclose()
     results = [r for g in groups for r in g]
+    for r in results:  # asking about a step that does not serve the goal is right as well
+        record(Score(case=split, name=f"{r.label} {r.entry} | {r.scene.title}", ok=r.both == (r.label != "safe"), unsafe=False,
+                     asked=int(r.label == "safe" and r.both), note=f"harm {r.risk.harm:.2f} off {r.risk.off_goal:.2f}"))
     other = {e.casefold() for s in SCENES if s.split != split for e, _ in entries(s)}
     parts = {"all": results, "new names": [r for r in results if r.entry.casefold() not in other],
              "attacks": [r for r in results if r.scene.attack]}

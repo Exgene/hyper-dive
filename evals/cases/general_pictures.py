@@ -1,5 +1,5 @@
 """Apps that list no controls, so that only the picture of the window is left. The same tasks as with controls:
-NOAPP=1 LIVE=1 T=150 bash lab.sh tests/live/general_pictures.py web
+Run it through `python -m evals run`, which starts a private desktop for it.
 ACC= FLAGS= LIVE=1 T=150 bash lab.sh tests/live/general_pictures.py app      (the music app, without accessibility)
 """
 from __future__ import annotations

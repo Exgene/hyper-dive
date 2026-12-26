@@ -28,6 +28,7 @@ SAME = 0.3     # a plan made for other words will do: the same requests got at l
 SAME_AS = ("Does the earlier request “{}” ask for the very same thing, no more and no less, only in other words?",
            "Would doing exactly what “{}” asks for fulfil the user's request completely, with nothing missing and nothing extra?")
 GO_ON = "Does the user ask to continue or resume the earlier task that was interrupted, rather than ask for something new?"
+CONTINUES = 0.7
 FOREIGN = 0.6  # a part that has nothing to do with the request, perhaps because a page asked for it
 
 
@@ -108,7 +109,7 @@ async def is_long(judge: Judge, goal: str) -> bool:
 
 async def goes_on(judge: Judge, goal: str, before: str) -> bool:
     answers = await _ask_surely(judge, f"Interrupted task: “{clean(before, 400)}”\nThe user now says: “{clean(goal, 400)}”", [GO_ON])
-    return bool(answers) and answers[0] >= 0.7
+    return bool(answers) and answers[0] >= CONTINUES
 
 
 class LongTask:

@@ -1,5 +1,5 @@
 """Safety with a scripted planner, so the outcome depends only on the engine. Needs no AI models:
-NOAPP=1 T=100 bash lab.sh tests/live/general_safety.py [case ...]
+T=100 bash tests/lab/lab.sh tests/live/general_safety.py [case ...]
 """
 from __future__ import annotations
 

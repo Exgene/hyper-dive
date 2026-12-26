@@ -1,4 +1,4 @@
-"""web.go, web.tabs, web.switch and web.close on a real browser, without any model. NOAPP=1."""
+"""web.go, web.tabs, web.switch and web.close on a real browser, without any model. ."""
 from __future__ import annotations
 
 import time

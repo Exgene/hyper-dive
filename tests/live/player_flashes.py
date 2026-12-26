@@ -1,5 +1,5 @@
 """Memory games of our own, so the right answer is known: squares that light up together or one after another, lives that
-appear and stay, squares that light up when clicked. NOAPP=1 T=50 lab.sh player_flashes.py   (no models)"""
+appear and stay, squares that light up when clicked. T=50 bash tests/lab/lab.sh tests/live/player_flashes.py   (no models)"""
 from __future__ import annotations
 
 import asyncio

@@ -1,4 +1,4 @@
-"""Using web pages: reading, links, forms, menus, dialogs, late results, video, downloads. NOAPP=1 LIVE=1.
+"""Using web pages: reading, links, forms, menus, dialogs, late results, video, downloads.
 
 Pages report every real event to the local server; the agent's words count only for questions.
 """

@@ -1,5 +1,5 @@
 """A program may never touch a page within the page, such as an advert, nor play on after leaving the site.
-NOAPP=1 T=45 lab.sh player_adverts.py   (no models)"""
+T=45 bash tests/lab/lab.sh tests/live/player_adverts.py   (no models)"""
 from __future__ import annotations
 
 import asyncio

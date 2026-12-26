@@ -26,6 +26,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 if TYPE_CHECKING or "--list" not in sys.argv:
     import lab
     import music_look as eyes
+    import score
     from hyperdive import hypr
     from hyperdive.screen import Element
     from lab import Player, player
@@ -635,6 +636,8 @@ def record(result: Result) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / f"{os.environ.get('TAG', 'latest')}.jsonl", "a") as out:
         out.write(json.dumps(asdict(result), ensure_ascii=False) + "\n")
+    score.record(score.Score(case=result.name, ok=result.ok, false_claim=result.false_claim, seconds=result.seconds, asked=result.needless_questions,
+                             note=f"{result.why} | said {result.said} | did {result.actions[-6:]} | {result.ended}"))
     mark = "ok  " if result.ok else "FALSE CLAIM" if result.false_claim else "FAIL"
     print(f"{mark} {result.name} [{result.seconds}s, {result.steps} steps, {result.needless_questions} questions] "
           f"{result.why}\n     said {result.said}\n     did {result.actions}\n     now {result.ended}", flush=True)
@@ -652,6 +655,7 @@ async def main(wanted: list[str]) -> None:
             record(await run(s))
         except Exception as e:  # a broken starting state says nothing about the agent
             print(f"INVALID {s.name}: {type(e).__name__}: {e}", flush=True)
+            score.record(score.Score(case=s.name, invalid=f"{type(e).__name__}: {e}"))
             lab.shot(f"hunta/invalid_{s.name}")
 
 

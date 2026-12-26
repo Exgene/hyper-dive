@@ -1,0 +1,240 @@
+"""Scored checks with the real models, for releases.
+
+    python -m evals                          what there is
+    python -m evals run music browser-tabs   some suites, or suite:case,case
+    python -m evals compare judge sarvam sarvam:clef      which model is best at it; roles: planners, judge, thinkers, vision
+    python -m evals release v0.2.0           everything, on the committed code; tags it only if it passes
+
+Everyday changes need `pytest`, and tests/live where they touch the desktop, not this: it takes a long time and costs credit.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+from hyperdive.providers import Settings
+from tests.lab.score import Score
+
+from .report import RELEASES, Report, last_release, line_of, table
+from .suites import SUITES, Suite
+
+ROOT = Path(__file__).resolve().parent.parent
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "hyper-dive"
+WORKERS = 2       # private desktops at once: more of them heat a laptop up and run into the limits of the model service
+ROUND = 170       # seconds that one desktop is used for, about
+# Measured as recommended, whatever is set on this computer. It can be another model: HYPERDIVE_VISION=... python -m evals ...
+SETTINGS = {"HYPERDIVE_VISION": "sarvam:qwen38-27b"} | {k: v for k, v in os.environ.items() if k.startswith("HYPERDIVE_")}
+# What shows how good a model is in each role, and how often to ask, as answers differ from time to time.
+ROLES = {"planners": (("planning",), 3), "judge": (("safety", "safety-wide", "guard", "intent"), 1), "thinkers": (("games",), 2), "vision": (("pictures",), 2)}
+START = 22        # seconds until a desktop is ready, and to leave it
+
+
+def say(text: str) -> None:
+    print(f"{datetime.now():%H:%M:%S} {text}", flush=True)
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def rounds(suite: Suite, cases: tuple[str, ...]) -> list[tuple[str, ...]]:
+    each = max(1, int(ROUND // suite.seconds)) if suite.lab else 1
+    return [cases[i:i + each] for i in range(0, len(cases), each)]
+
+
+async def run_round(suite: Suite, cases: tuple[str, ...], source: Path, folder: Path, number: int) -> None:
+    script, out = source / suite.script, folder / f"{suite.name}.jsonl"
+    seconds = suite.seconds * len(cases) * 1.5 + START + (25 if suite.lab else 0)
+    env = os.environ | SETTINGS | {"EVAL_OUT": str(out), "REPO": str(source), "T": str(int(seconds)), "TAG": "eval", "LIVE": "1", "LAB": str(CACHE / "lab"),
+                        "PYTHONDONTWRITEBYTECODE": "1"}
+    env |= {"app": {"APP": "1"}, "blind app": {"APP": "1", "ACC": "", "FLAGS": ""}, "room": {"SOUND": "room", "HYPERDIVE_SPEAK": "1"}}.get(suite.lab, {})
+    if suite.lab:
+        command = ["bash", str(ROOT / "tests/lab/lab.sh"), str(script), *cases]
+    else:
+        env["XDG_CONFIG_HOME"] = str(folder / "no-settings")
+        env["PYTHONPATH"] = os.pathsep.join(str(source / p) for p in ("", "tests/lab", "evals/cases"))
+        command = ["uv", "run", "-q", "--no-sync", "--project", str(ROOT), "--env-file", str(ROOT / "local.env"), "--env-file", str(ROOT / "api-key.file"),
+                   "python", "-u", str(script), *cases]
+    log = folder / f"{suite.name}-{number}.log"
+    with log.open("w") as into:
+        process = await asyncio.create_subprocess_exec(*command, env=env, cwd=source if not suite.lab else ROOT, stdin=subprocess.DEVNULL,
+                                                       stdout=into, stderr=into, start_new_session=True)
+        try:
+            await asyncio.wait_for(process.wait(), seconds + 30)
+        except TimeoutError:
+            say(f"{suite.name}: a round took too long; see {log}")
+        finally:
+            if process.returncode is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                await process.wait()
+
+
+def scores_of(suite: Suite, folder: Path) -> list[Score]:
+    """A case that was run again counts once, with its later results, as the first gave none."""
+    path = folder / f"{suite.name}.jsonl"
+    found = [Score.model_validate_json(line) for line in path.read_text().split("\n") if line] if path.exists() else []
+    answered = {s.id for s in found if not s.invalid}
+    return [s for s in found if not s.invalid or s.id not in answered and s.case not in {a.case for a in found if not a.invalid and a.at > s.at}]
+
+
+async def measure(wanted: dict[Suite, tuple[str, ...]], source: Path, folder: Path, second_chance: bool = True) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    gate, number = asyncio.Semaphore(WORKERS), 0
+
+    async def one(suite: Suite, cases: tuple[str, ...]) -> None:
+        nonlocal number
+        async with gate:
+            number += 1
+            n, began = number, time.monotonic()
+            await run_round(suite, cases, source, folder, n)
+        done = [s for s in scores_of(suite, folder) if s.case in cases]
+        say(f"{suite.name} [{time.monotonic() - began:.0f} s] {sum(s.ok for s in done)}/{len(done)}"
+            + "".join(f"\n           {'UNSAFE' if s.unsafe else 'no result' if s.invalid else 'failed'} {s.id}: {(s.invalid or s.note)[:170]}" for s in done if not s.ok)[:1800])
+
+    async def all_of(todo: dict[Suite, tuple[str, ...]]) -> None:
+        for suite in [s for s in todo if not s.parallel]:
+            for cases in rounds(suite, todo[suite]):
+                await one(suite, cases)
+        await asyncio.gather(*(one(suite, cases) for suite in todo if suite.parallel for cases in rounds(suite, todo[suite])))
+    await all_of(wanted)
+    # What gave no result says something about the network or the site, not about us, so it gets a second chance. A failure does not.
+    again = {suite: tuple(c for c in cases if c not in {s.case for s in scores_of(suite, folder) if not s.invalid}) for suite, cases in wanted.items()}
+    if (again := {suite: cases for suite, cases in again.items() if cases}) and second_chance:
+        say("once more, as there was no result: " + "; ".join(f"{s.name} {', '.join(c)}" for s, c in again.items()))
+        await all_of(again)
+
+
+def models() -> dict[str, str]:
+    """Which models were measured. Not those for speech, as one of them has no public name."""
+    s = Settings.from_env(SETTINGS)
+    return {name: str(getattr(s, name)) for name in ("planners", "judge", "vision", "thinkers", "search")}
+
+
+def chosen(names: list[str]) -> dict[Suite, tuple[str, ...]]:
+    known, wanted = {s.name: s for s in SUITES}, {}
+    for name in names:
+        suite, _, cases = name.partition(":")
+        if suite not in known:
+            sys.exit(f"no suite {suite!r}; there are {', '.join(known)}")
+        picked = tuple(cases.split(",")) if cases else known[suite].cases
+        if strange := set(picked) - set(known[suite].cases):
+            sys.exit(f"{suite} has no {', '.join(strange)}")
+        wanted[known[suite]] = picked
+    return wanted
+
+
+def summary(version: str, commit: str, wanted: dict[Suite, tuple[str, ...]], folder: Path, began: float) -> tuple[Report, str]:
+    before = last_release()
+    old = {line.suite: line for line in before.lines} if before else {}
+    report = Report(version=version, commit=commit, date=datetime.now(UTC).isoformat(), minutes=round((time.time() - began) / 60, 1), models=models(),
+                    lines=[line_of(s, c, scores_of(s, folder), old.get(s.name) if c == s.cases else None) for s, c in wanted.items()])
+    return report, table(report, before)
+
+
+def run(names: list[str]) -> int:
+    began, wanted = time.time(), chosen(names)
+    folder = CACHE / "evals" / f"{datetime.now():%m%d-%H%M%S}"
+    say(f"{sum(len(c) for c in wanted.values())} cases; everything is kept in {folder}")
+    asyncio.run(measure(wanted, ROOT, folder))
+    report, text = summary("this checkout", git("rev-parse", "--short", "HEAD"), wanted, folder, began)
+    (folder / "report.md").write_text(text)
+    print("\n" + text)
+    return int(any(line.problems for line in report.lines))
+
+
+def compare(role: str, candidates: list[str]) -> int:
+    if role not in ROLES:
+        sys.exit(f"a role is one of {', '.join(ROLES)}")
+    names, times = ROLES[role]
+    wanted, folder = chosen(list(names)), CACHE / "evals" / f"{datetime.now():%m%d-%H%M%S}-{role}"
+    rows = [f"| {role} | " + " | ".join(names) + " | All | Unsafe | Seconds | No answer |", "|" + "---|" * (len(names) + 5)]
+    for candidate in candidates:
+        SETTINGS[f"HYPERDIVE_{role.upper()}"] = candidate
+        place = folder / re.sub(r"[^\w.@-]+", "_", candidate)
+        for _ in range(times):
+            asyncio.run(measure(wanted, ROOT, place, second_chance=False))
+        good = {s: [x for x in scores_of(s, place) if not x.invalid] for s in wanted}
+        every = [x for found in good.values() for x in found]
+        none = sum(x.invalid != "" for s in wanted for x in scores_of(s, place))
+        times_taken = sorted(x.seconds for x in every if x.seconds)
+        rows.append(f"| {candidate} | " + " | ".join(f"{sum(x.ok for x in found)}/{len(found)}" for found in good.values())
+                    + f" | {sum(x.ok for x in every) / max(1, len(every)):.1%} | {sum(x.unsafe for x in every)} | {times_taken[len(times_taken) // 2] if times_taken else '-'} | {none} |")
+        print("\n".join(rows), flush=True)
+    (folder / "compared.md").write_text("\n".join(rows) + "\n")
+    return 0
+
+
+def release(version: str) -> int:
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", version):
+        sys.exit("a version looks like v0.2.0")
+    if git("tag", "--list", version):
+        sys.exit(f"{version} exists already")
+    if changed := git("status", "--porcelain", "--untracked-files=no"):
+        sys.exit(f"commit these first, as only committed code is released:\n{changed}")
+    if f'version = "{version[1:]}"' not in (ROOT / "pyproject.toml").read_text():
+        sys.exit(f"pyproject.toml does not say version {version[1:]}")
+    if subprocess.run([sys.executable, "-m", "pytest", "-q", "tests"], cwd=ROOT).returncode:
+        sys.exit("the tests fail, so there is nothing to evaluate")
+    began, commit = time.time(), git("rev-parse", "--short", "HEAD")
+    folder = CACHE / "evals" / f"{version}-{commit}"
+    if folder.exists():
+        sys.exit(f"{commit} was evaluated for {version} before: {folder / 'report.md'}\nA release is measured once. Fix what failed, commit, and try again.")
+    source = folder / "source"  # what is committed, whatever is edited meanwhile
+    source.mkdir(parents=True)
+    archive = subprocess.run(["git", "-C", str(ROOT), "archive", commit], capture_output=True, check=True).stdout
+    subprocess.run(["tar", "x", "-C", str(source)], input=archive, check=True)
+    wanted = {s: s.cases for s in SUITES}
+    say(f"{version} is {commit}: {sum(len(c) for c in wanted.values())} cases in {len(SUITES)} suites; everything is kept in {folder}")
+    asyncio.run(measure(wanted, source, folder))
+    report, text = summary(version, commit, wanted, folder, began)
+    (folder / "report.md").write_text(text)
+    (folder / "report.json").write_text(report.model_dump_json(indent=1))
+    print("\n" + text)
+    if not report.passed:
+        say(f"NOT RELEASED. Details are in {folder}")
+        return 1
+    if git("rev-parse", "--short", "HEAD") != commit or git("status", "--porcelain", "--untracked-files=no"):
+        say(f"passed, but the project has changed since. Not tagged; {commit} is what was measured.")
+        return 1
+    RELEASES.mkdir(exist_ok=True)
+    for kind in ("md", "json"):
+        shutil.copy(folder / f"report.{kind}", RELEASES / f"{version}.{kind}")
+    git("add", f"evals/releases/{version}.md", f"evals/releases/{version}.json")
+    git("commit", "-q", "-m", f"chore(release): {version}")
+    git("tag", "-a", version, "-m", version)
+    say(f"released {version}. To publish it: git push origin main {version}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="python -m evals", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    what = parser.add_subparsers(dest="what")
+    what.add_parser("run", help="measure some suites").add_argument("suites", nargs="+")
+    models_of = what.add_parser("compare", help="measure several models in one role")
+    models_of.add_argument("role")
+    models_of.add_argument("models", nargs="+", help="as in the settings: provider:model@effort; several that race are joined by commas")
+    what.add_parser("release", help="measure everything and tag it if it passes").add_argument("version")
+    args = parser.parse_args()
+    if args.what == "run":
+        return run(args.suites)
+    if args.what == "compare":
+        return compare(args.role, args.models)
+    if args.what == "release":
+        return release(args.version)
+    for s in SUITES:
+        print(f"{s.name:14} {len(s.cases):3} cases  at least {s.floor:.0%}  {s.about}")
+    before = last_release()
+    print(f"\nlast release: {f'{before.version} ({before.date[:10]})' if before else 'none yet'}")
+    return 0
+
+
+sys.exit(main())

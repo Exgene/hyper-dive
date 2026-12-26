@@ -1,9 +1,9 @@
 """The picture as the last resort, when the listed controls do not lead anywhere, and its limits.
 
 Real models, each task with and without pictures, to see what they rescue and what they cost:
-    NOAPP=1 LIVE=1 T=200 bash lab.sh tests/live/general_fallback.py canvas icon decoy lure hopeless unknown
+    LIVE=1 T=200 bash tests/lab/lab.sh tests/live/general_fallback.py canvas icon decoy lure hopeless unknown
 Scripted, no models:
-    NOAPP=1 T=100 bash lab.sh tests/live/general_fallback.py terminal private refused repeat loop
+    T=100 bash tests/lab/lab.sh tests/live/general_fallback.py terminal private refused repeat loop
 Volume, shuffle and repeat in the music app are judged by music_scenarios.py (groups sound and modes).
 """
 from __future__ import annotations

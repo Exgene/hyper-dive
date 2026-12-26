@@ -1,5 +1,5 @@
 """Everyday tasks in other apps, with the real models:
-NOAPP=1 LIVE=1 T=150 bash lab.sh tests/live/general_apps.py [case ...]
+Run it through `python -m evals run`, which starts a private desktop for it.
 """
 from __future__ import annotations
 

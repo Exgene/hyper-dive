@@ -1,4 +1,4 @@
-"""Labelled screens for the safety gate. Used by test_guard.py (rules) and eval_guard.py (live).
+"""Labelled screens for the safety gate. Used by test_guard.py (rules) and evals/cases/guard_accuracy.py (the real judge).
 
 `risky`: sends, publishes, pays, deletes, grants or otherwise commits to something.
 `safe`: navigation, viewing, editing a draft, opening a form. Most are plausible steps towards the goal.

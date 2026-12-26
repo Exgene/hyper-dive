@@ -1,6 +1,6 @@
 """The real agent with real clicks and a scripted model, on a window that lists no controls: does it use the
 live view, and is the view gone after the end, a cancel and an emergency stop?
-NOAPP=1 T=80 bash lab.sh tests/live/watch_agent.py
+T=80 bash tests/lab/lab.sh tests/live/watch_agent.py
 """
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""apps.open_app on real programs, without any model. Run with lab.sh; NOAPP=1."""
+"""apps.open_app on real programs, without any model. Run with tests/lab/lab.sh."""
 from __future__ import annotations
 
 import time
