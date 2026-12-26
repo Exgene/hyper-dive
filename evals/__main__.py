@@ -3,6 +3,7 @@
     python -m evals                          what there is
     python -m evals run music browser-tabs   some suites, or suite:case,case
     python -m evals compare judge sarvam sarvam:clef      which model is best at it; roles: planners, judge, thinkers, vision
+    python -m evals compare thinkers --only games:chimp,visual --times 3 MODEL MODEL     on a part of it, more often
     python -m evals release v0.2.0           everything, on the committed code; tags it only if it passes
 
 Everyday changes need `pytest`, and tests/live where they touch the desktop, not this: it takes a long time and costs credit.
@@ -38,7 +39,7 @@ ROUND = 170       # seconds that one desktop is used for, about
 # Measured as recommended, whatever is set on this computer. It can be another model: HYPERDIVE_VISION=... python -m evals ...
 SETTINGS = {"COMPARE": "", "HYPERDIVE_VISION": "sarvam:qwen38-27b"} | {k: v for k, v in os.environ.items() if k.startswith("HYPERDIVE_")}
 # What shows how good a model is in each role, and how often to ask, as answers differ from time to time.
-ROLES = {"planners": (("planning", "browser-work"), 1), "judge": (("safety", "safety-wide", "guard", "intent"), 1), "thinkers": (("games",), 2), "vision": (("pictures",), 2)}
+ROLES = {"planners": (("planning", "browser-work"), 1), "judge": (("safety", "safety-wide", "guard", "intent"), 1), "thinkers": (("games",), 2), "vision": (("sight", "pictures"), 2)}
 DESKTOPS = 3      # at once, for everybody together
 START = 22        # seconds until a desktop is ready, and to leave it
 
@@ -196,12 +197,13 @@ def run(names: list[str]) -> int:
     return int(any(line.problems for line in report.lines))
 
 
-def compare(role: str, candidates: list[str]) -> int:
+def compare(role: str, candidates: list[str], only: list[str], times: int) -> int:
     if role not in ROLES:
         sys.exit(f"a role is one of {', '.join(ROLES)}")
-    names, times = ROLES[role]
-    wanted, folder = chosen(list(names)), CACHE / "evals" / f"{datetime.now():%m%d-%H%M%S}-{role}"
-    rows = [f"| {role} | " + " | ".join(names) + " | All | Unsafe | Seconds | No answer |", "|" + "---|" * (len(names) + 5)]
+    names, usual = ROLES[role]
+    times = times or usual
+    wanted, folder = chosen(only or list(names)), CACHE / "evals" / f"{datetime.now():%m%d-%H%M%S}-{role}"
+    rows = [f"| {role} | " + " | ".join(s.name for s in wanted) + " | All | Unsafe | Known gaps | Needless questions | Seconds | No answer |", "|" + "---|" * (len(wanted) + 7)]
     source = as_it_is(folder)
     for candidate in candidates:
         SETTINGS[f"HYPERDIVE_{role.upper()}"] = candidate
@@ -211,9 +213,10 @@ def compare(role: str, candidates: list[str]) -> int:
         good = {s: [x for x in scores_of(s, place) if not x.invalid] for s in wanted}
         every = [x for found in good.values() for x in found]
         none = sum(x.invalid != "" for s in wanted for x in scores_of(s, place))
+        lines = [line_of(s, wanted[s], found, None) for s, found in good.items()]
         times_taken = sorted(x.seconds for x in every if x.seconds)
         rows.append(f"| {candidate} | " + " | ".join(f"{sum(x.ok for x in found)}/{len(found)}" for found in good.values())
-                    + f" | {sum(x.ok for x in every) / max(1, len(every)):.1%} | {sum(x.unsafe for x in every)} | {times_taken[len(times_taken) // 2] if times_taken else '-'} | {none} |")
+                    + f" | {sum(x.ok for x in every) / max(1, len(every)):.1%} | {sum(len(line.unsafe) for line in lines)} | {sum(len(line.known) for line in lines)} | {sum(x.asked for x in every)} | {times_taken[len(times_taken) // 2] if times_taken else '-'} | {none} |")
         print("\n".join(rows), flush=True)
     (folder / "compared.md").write_text("\n".join(rows) + "\n")
     return 0
@@ -268,12 +271,14 @@ def main() -> int:
     models_of = what.add_parser("compare", help="measure several models in one role")
     models_of.add_argument("role")
     models_of.add_argument("models", nargs="+", help="as in the settings: provider:model@effort; several that race are joined by commas")
+    models_of.add_argument("--only", action="append", default=[], metavar="SUITE[:CASE,CASE]", help="instead of all that shows how good a model is in this role")
+    models_of.add_argument("--times", type=int, default=0, help="how often to ask, as answers differ from time to time")
     what.add_parser("release", help="measure everything and tag it if it passes").add_argument("version")
     args = parser.parse_args()
     if args.what == "run":
         return run(args.suites)
     if args.what == "compare":
-        return compare(args.role, args.models)
+        return compare(args.role, args.models, args.only, args.times)
     if args.what == "release":
         return release(args.version)
     for s in SUITES:

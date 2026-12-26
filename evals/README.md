@@ -13,6 +13,7 @@ release, and is it at least as good as the last release?
 python -m evals                               # the suites and their pass marks
 python -m evals run music browser-tabs:close  # some of them, while working on just that
 python -m evals compare planners sarvam:qwen38-27b sarvam:glm5.3-flash   # which model is best in a role
+python -m evals compare vision --only sight --times 3 sarvam:gemma4 sarvam:qwen38-27b   # on a part, more often
 python -m evals release v0.2.0                # all of them; tags the commit only if it passes
 ```
 
