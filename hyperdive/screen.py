@@ -63,6 +63,7 @@ MAX_ELEMENTS, MAX_NODES, MAX_SECONDS = 160, 3000, 1.0
 ELSEWHERE = -100_000  # where things go whose place on the desktop is unknown
 LONG_PAGE = 0.1  # seconds to search it once; twice would take too long
 MAX_UNSEEN, MAX_WORDS, MAX_ASKED = 45, 60, 500
+WHOLE_TEXT = 1000  # letters of one text that are kept for the safety check
 
 
 class Node(NamedTuple):
@@ -106,6 +107,7 @@ class Element:
     box: Box | None = field(default=None, compare=False)  # on the desktop
     node: Node | None = field(default=None, compare=False, repr=False)
     beside: tuple[tuple[Node, str], ...] = field(default=(), compare=False, repr=False)  # what its context was read from
+    dialog: int = field(default=0, compare=False)  # which dialog it is in; 0 is none
 
     def at(self, value: float) -> tuple[int, int] | None:
         """Where to click on a slider or progress bar to get this value."""
@@ -130,6 +132,8 @@ class Words:
     after: int
     heading: bool = False
     read_from: tuple[tuple[Node, str], ...] = field(default=(), compare=False, repr=False)
+    whole: str = field(default="", compare=False, repr=False)  # the same, where the text for the planner is cut short
+    dialog: int = field(default=0, compare=False)  # which dialog it is in; 0 is none
 
 
 class Text(NamedTuple):
@@ -934,7 +938,7 @@ class Tree:
         questions: list[Call] = []
         for n in nodes:
             role = self.roles.get(n, 0)
-            questions.append(_text(n) if role == PARAGRAPH else _name(n))
+            questions.append(_text(n, WHOLE_TEXT) if role == PARAGRAPH else _name(n))
             if places or role not in WORDS:
                 questions.append(_box(n))
             if n not in unseen and role in HAS_STATE:
@@ -948,7 +952,7 @@ class Tree:
         for n in nodes:
             role = self.roles.get(n, 0)
             said = next(answers) or ""
-            item = Item(n, role, clean(said, 100 if role in WORDS else 80), seen=n not in unseen, raw=said if places and role in WORDS else "")
+            item = Item(n, role, clean(said, 100 if role in WORDS else 80), seen=n not in unseen, raw=said if role in WORDS else "")
             if places or role not in WORDS:
                 box = next(answers)
                 item = replace(item, box=Box(*box) if box else None)
@@ -1113,9 +1117,9 @@ def _all(n: Node, interface: str) -> Call:
     return Call(n, PROPERTIES, "GetAll", GLib.Variant("(s)", (interface,)))
 
 
-def _text(n: Node) -> Call:
+def _text(n: Node, limit: int = 200) -> Call:
     from gi.repository import GLib
-    return Call(n, TEXT, "GetText", GLib.Variant("(ii)", (0, 200)))
+    return Call(n, TEXT, "GetText", GLib.Variant("(ii)", (0, limit)))
 
 
 def _state(n: Node) -> Call:
@@ -1199,6 +1203,7 @@ class _Part:
     box: Box | None
     number: int = 0
     heading: str = ""
+    dialog: int = 0  # the number of the dialog that this is, or is in
 
     @property
     def label(self) -> str:
@@ -1259,7 +1264,7 @@ def _arrange(items: list[Item], covered: set[Node], window: Window) -> View:
         nonlocal shown
         label = parts[-1].label
         if label != shown:
-            out.append(Words(label or "(other)", 0, heading=True))
+            out.append(Words(label or "(other)", 0, heading=True, dialog=parts[-1].dialog))
             shown = label
         return parts[-1].number, parts[-1].heading
 
@@ -1271,7 +1276,7 @@ def _arrange(items: list[Item], covered: set[Node], window: Window) -> View:
                 enter(middle)
                 word = PARTS[i.role]
                 title = f"{word}: {i.name}" if i.name else word if i.role in POPUPS else parts[-1].title
-                parts.append(_Part(clean(title), i.box, len(titles)))
+                parts.append(_Part(clean(title), i.box, len(titles), dialog=len(titles) if i.role == DIALOG else parts[-1].dialog))
                 titles.append(clean(title))
                 if i.role == WEB_PAGE and i.name:  # so the browser's own controls stay apart
                     section()
@@ -1291,11 +1296,12 @@ def _arrange(items: list[Item], covered: set[Node], window: Window) -> View:
                 section()
                 if row and len(row.label) < 40:
                     row.add(i)
-                if out and isinstance(out[-1], Words) and not out[-1].heading:
+                whole = clean(i.raw or i.name, WHOLE_TEXT)
+                if out and isinstance(out[-1], Words) and not out[-1].heading and out[-1].dialog == parts[-1].dialog:
                     out[-1] = replace(out[-1], text=clean(f"{out[-1].text} · {i.name}", 160),
-                                      read_from=(*out[-1].read_from, (i.node, i.name)))
+                                      read_from=(*out[-1].read_from, (i.node, i.name)), whole=f"{out[-1].whole} · {whole}"[-4 * WHOLE_TEXT:])
                 else:
-                    out.append(Words(i.name, 0, read_from=((i.node, i.name),)))
+                    out.append(Words(i.name, 0, read_from=((i.node, i.name),), whole=whole, dialog=parts[-1].dialog))
             continue
         if not real:
             continue
@@ -1316,13 +1322,14 @@ def _arrange(items: list[Item], covered: set[Node], window: Window) -> View:
             row.add(i)
         last_name = i.name if i.seen else last_name
         if out and isinstance(out[-1], Words) and not out[-1].heading and i.seen:  # a label just before its field
-            rest = [t for t in out[-1].text.split(" · ") if not _repeats(t, i.name)]
-            out[-1:] = [replace(out[-1], text=" · ".join(rest))] if rest else []
+            rest, whole = ([t for t in text.split(" · ") if not _repeats(t, i.name)] for text in (out[-1].text, out[-1].whole))
+            out[-1:] = [replace(out[-1], text=" · ".join(rest), whole=" · ".join(whole))] if rest else []
         states = _states(i) + (("covered",) if i.node in covered else ())
         box = i.box
         if i.box.x < ELSEWHERE // 2:  # in a menu whose place is unknown: it can only be activated
             (x, y), box = (round(v) for v in everywhere.middle), None
-        element = Element(0, i.kind, i.name, x, y, states, _value(i), "", not (inside and i.seen), i.range, box, i.node)
+        element = Element(0, i.kind, i.name, x, y, states, _value(i), "", not (inside and i.seen), i.range, box, i.node,
+                          dialog=parts[-1].dialog)
         out.append(_Found(element, section(), row))
     return _number(out, titles)
 
@@ -1342,13 +1349,13 @@ def _number(out: list[_Found | Words], titles: list[str]) -> View:
     elements: list[Element] = []
     words: list[Words] = []
     previous: _Found | None = None  # the last name that is there only once
-    texts = 0
+    texts: Counter[bool] = Counter()  # in dialogs, and elsewhere: a long page must not leave out what a dialog says
     said: Words | None = None  # plain text since the last control
     for at, f in enumerate(out):
         if isinstance(f, Words):
-            texts += not f.heading
+            texts[f.dialog > 0] += not f.heading
             said = None if f.heading else f
-            if f.heading or texts <= MAX_WORDS:
+            if f.heading or texts[f.dialog > 0] <= MAX_WORDS:
                 words.append(replace(f, after=len(elements)))
             continue
         e = f.element
@@ -1370,4 +1377,4 @@ def _number(out: list[_Found | Words], titles: list[str]) -> View:
         said = None
         elements.append(replace(e, id=int(e.name) if e.name in own else first + len(elements), context=clean(context),
                                 beside=tuple(b for b in beside if b[0] != e.node)[:4]))
-    return View(elements, words, cut or texts > MAX_WORDS)
+    return View(elements, words, cut or max(texts.values(), default=0) > MAX_WORDS)
