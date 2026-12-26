@@ -595,10 +595,12 @@ class Popup(Gtk.Application):
         self._reach()
 
     def _reach(self) -> None:
-        """Only the card itself catches clicks, not the glow around it."""
+        """Only the card itself catches clicks, not the glow around it. While the agent works not even the card does:
+        what the agent clicks may lie under it."""
         if surface := self.win.get_surface():
             card = cairo.RectangleInt((CANVAS_W - CARD_W) // 2, CARD_TOP, CARD_W, int(self.look.height.target))
-            surface.set_input_region(cairo.Region(card) if self.look.visible else cairo.Region())
+            working = self.shown.state in (UiState.THINKING, UiState.ACTING)
+            surface.set_input_region(cairo.Region(card) if self.look.visible and not working else cairo.Region())
 
     def _take_keyboard(self) -> None:
         """Hold the keyboard only while you compose; never while the agent types."""
