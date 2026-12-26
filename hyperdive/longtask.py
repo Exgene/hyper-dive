@@ -10,6 +10,7 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -21,6 +22,9 @@ from .types import ChatMessage, Judge, Planner, ProviderError, Searcher
 IS_LONG = ("Is this a task of many steps over several minutes, such as playing a game, doing a series of tests or levels, "
            "or working through many items?",
            "Would someone new to it first have to find out how it works, and perhaps try several times, to do it well?")
+TO_LEARN = ("Does the user ask the assistant itself to study a website, to learn how it works or to make a skill for it, so that the assistant can use it "
+            "better later, rather than to do something there now or to teach the user something?")
+LEARNS = 0.7
 COPY = 0.15   # from here on a site is taken for an imitation: real ones got at most 0.05, copies at least 0.24
 PROVEN = 0.5  # how sure the judge must be of a result before it is told
 LONG = 0.6
@@ -101,10 +105,14 @@ async def _ask_surely(judge: Judge, state: str, questions: list[str]) -> list[fl
     return []
 
 
+async def kind_of(judge: Judge, goal: str) -> Literal["", "long", "learn"]:
+    """Not knowing is "": an ordinary request must not depend on this."""
+    *long, learn = await _ask_surely(judge, f"Request to a computer assistant: “{clean(goal, 500)}”", [*IS_LONG, TO_LEARN]) or [0.0]
+    return "learn" if learn >= LEARNS else "long" if long and sum(long) / len(long) >= LONG else ""
+
+
 async def is_long(judge: Judge, goal: str) -> bool:
-    """Not knowing is no: an ordinary request must not depend on this."""
-    answers = await _ask_surely(judge, f"Request to a computer assistant: “{clean(goal, 500)}”", list(IS_LONG))
-    return bool(answers) and sum(answers) / len(answers) >= LONG
+    return await kind_of(judge, goal) == "long"
 
 
 async def goes_on(judge: Judge, goal: str, before: str) -> bool:

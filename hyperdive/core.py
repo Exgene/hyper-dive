@@ -12,20 +12,31 @@ from collections.abc import AsyncIterator, Callable, Coroutine
 from . import hypr
 from .agent import Agent, Draft, Eyes, Talk, same_words
 from .audio import play
+from .commands import Command
 from .config import Config
 from .ears import Microphone, Voice, asks_to_stop, interruption, only_stops
 from .facts import Facts
 from .hands import DryHands
-from .longtask import LongTask, Try, goes_on, is_long
+from .guard import beyond_looking, in_page
+from .learn import Front, Learning, Use, improve
+from .longtask import LongTask, Try, goes_on, kind_of
 from .media import describe
 from .memory import Memory, Part
 from .player import Player
 from .providers import speakable, speech
-from .screen import apps, observe
+from .screen import Screen, apps, observe
+from .skills import site_of
 from .stop import StopWatch, watch
-from .types import Point, ProviderError, Providers, UiEvent, UiState, UiUpdate
-from .web import tabs
+from .types import Point, ProviderError, Providers, UiEvent, UiState, UiUpdate, Window
+from .web import Page, Tab, browser_of, pages, read, tabs
 from .voice import loudness
+
+
+def _page() -> Page:
+    """What the browser in front shows, if one is."""
+    now = next((w for w in hypr.windows() if w.active), None)
+    found = pages([now]) if now and browser_of(now) else []
+    return found[0] if found else Page(now or Window("", "", "", 0, 0, 0, 0, 0), "")
 
 
 class Core:
@@ -51,6 +62,9 @@ class Core:
         self.facts = Facts(providers.embedder, providers.thinker) if providers.embedder and providers.thinker else None
         self.requests: list[str] = []        # of this conversation, in the user's words
         self.learning: set[asyncio.Task[None]] = set()
+        self.uses: list[Use] = []            # of sites that were learned, in this conversation
+        self.improving: asyncio.Task[None] | None = None
+        self.study: Tab | None = None        # the tab in which a site is being learned
         self.player: Player | None = None    # remembers its programs from one try to the next
         self.heading: str | None = None      # of the long task that is being done
         self.front = ""
@@ -92,6 +106,8 @@ class Core:
 
     async def aclose(self) -> None:
         self.cancel()
+        if self.improving:
+            self.improving.cancel()
         if self.task:
             await asyncio.gather(self.task, return_exceptions=True)
         self._hush()
@@ -140,7 +156,9 @@ class Core:
     async def _session(self) -> None:
         """A conversation: requests follow each other until the user is silent or stops it."""
         final = UiState.HIDDEN
-        self.earlier, self.requests = [], []
+        self.earlier, self.requests, self.uses = [], [], []
+        if self.improving:  # it is only nice to have
+            self.improving.cancel()
         warming = asyncio.create_task(self._warm())
         why = "nothing was said"
         try:
@@ -196,6 +214,8 @@ class Core:
             self._disarm()
             if self.facts and self.requests:
                 self._about(self._learn(self.facts, self.requests))
+            if self.uses:  # now nobody waits for the models
+                self.improving = self._in_background(self._improve(self.uses), "skills")
             self._draft_from("")
             warming.cancel()
             self.hands.release()
@@ -247,7 +267,8 @@ class Core:
         long, _ = await asyncio.gather(self._long_task(goal), self._focus_back())
         self.goal = goal
         self._arm()
-        work = asyncio.create_task(self._work_long(long) if long else self._agent().run(goal, self.draft))
+        agent = self._agent()
+        work = asyncio.create_task(self._work_long(long) if long else agent.run(goal, self.draft))
         heard = self._watch_for_words(self._occupied, asks_to_stop if long else lambda text: True) if self.config.interrupt != "off" else None
         try:
             await asyncio.wait({work, heard} if heard else {work}, return_when=asyncio.FIRST_COMPLETED)
@@ -255,7 +276,10 @@ class Core:
                 self._hush()
                 print("interrupted: someone spoke", flush=True)
                 return "", heard.result()
-            return await work, None
+            result = await work
+            if not long and self.config.improve_skills and agent.site:
+                self.uses.append(Use(agent.site, goal, result, tuple(agent.on_site)))
+            return result, None
         finally:
             # Nothing may go on acting after this, whether the user spoke, stopped it or it ended.
             for t in (work, heard):
@@ -270,22 +294,89 @@ class Core:
                      see=observe, active=hypr.active_address, talk=self._talk(), max_steps=steps,
                      terminal=self.config.terminal, eyes=self._eyes(), auto=self.config.approve == "auto", notes=notes)
 
-    async def _long_task(self, goal: str) -> LongTask | None:
+    async def _long_task(self, goal: str) -> LongTask | Learning | None:
         if not self.config.long_tasks or not self.ai.thinker:
             return None
         if self.long and await goes_on(self.ai.judge, goal, self.long.goal):
             return self.long
-        if not await is_long(self.ai.judge, goal):
+        kind = await kind_of(self.ai.judge, goal)
+        if kind == "learn":
+            self.study = None
+            return Learning(goal, self.ai.thinker, self.ai.judge, self._visit, self._explore, self._head)
+        if not kind:
             return None
         self.long = LongTask(goal, self.ai.thinker, self.ai.judge, self.ai.searcher, self._go, self._head,
                              self.config.answers_in, self.config.long_minutes, self.memory if self.config.remember_plans else None)
         return self.long
 
-    async def _work_long(self, task: LongTask) -> str:
+    async def _explore(self, goal: str, site: str, notes: str, seconds: float) -> Try:
+        """One task while learning a site. Nobody is asked, and nothing is done that is more than looking."""
+        busy = False
+
+        async def refuse(label: str, why: str) -> bool:
+            nonlocal busy
+            busy = busy or why.startswith("safety check unavailable")
+            return False
+
+        async def no_answer(question: str) -> str:
+            return "nobody is here to answer; leave it"
+
+        async def within(cmd: Command, screen: Screen) -> str:
+            return beyond_looking(cmd, screen, site_of((await asyncio.to_thread(_page)).address), site)
+
+        def emit(kind: str, text: str) -> None:
+            if kind != "say":  # it reports at the end
+                self._emit(kind, text)
+        # Without what is known about the user: it must not end up on the site or in the notes.
+        agent = Agent(self.ai.planner, self.ai.judge, self.hands, emit, refuse, no_answer, see=observe, active=hypr.active_address,
+                      talk=Talk("English"), max_steps=14, terminal=self.config.terminal, eyes=self._eyes(), trial=notes, within=within)
+        tried = await self._tried(agent, goal, seconds)
+        if busy or any("it could not be checked" in line for line in tried.log):
+            raise ProviderError("the models are too busy")
+        return tried
+
+    async def _tried(self, agent: Agent, goal: str, seconds: float) -> Try:
+        try:
+            result = await asyncio.wait_for(agent.run(goal), seconds)
+        except TimeoutError:
+            result = "stopped: this took too long"
+        now = await asyncio.to_thread(observe)
+        return Try(result, list(agent.history), "" if now.blocked else now.text(), shown=set(agent.shown))
+
+    async def _visit(self, address: str) -> Front:
+        """Every visit has a tab of its own, and the one before it is closed."""
+        if address:
+            known = {t.node for t in await asyncio.to_thread(tabs)}
+            await asyncio.to_thread(self.hands.web, address)
+            former, self.study = self.study, next((t for t in await asyncio.to_thread(tabs) if t.selected and t.node not in known), None)
+            if former:
+                with contextlib.suppress(RuntimeError):
+                    await asyncio.to_thread(self.hands.close_tab, former)
+        for _ in range(20):
+            page = await asyncio.to_thread(_page)
+            if page.address and not page.loading:
+                break
+            await asyncio.sleep(0.2)
+        if not page.address:
+            return Front()
+        await asyncio.sleep(0.5)  # many pages fill themselves in after they have loaded
+        now = await asyncio.to_thread(observe)
+        if now.blocked:
+            return Front()
+        try:
+            text = await asyncio.to_thread(read, page.window)
+        except RuntimeError:
+            text = ""
+        controls = "\n".join(f"{e.role}: {e.name}" for e in now.elements if e.name and in_page(now, e))  # and no other window or tab
+        return Front(page.address, page.title, f"{controls[:4000]}\n{text}")
+
+    async def _work_long(self, task: LongTask | Learning) -> str:
         self._draft_from("")  # that one was for a request of a few steps
         try:
             result = await task.run()
-            self.long = self.player = None
+            if task is self.long:
+                self.long = None
+            self.player = None
             return result
         finally:  # stopped or interrupted: "go on" finds it in self.long
             self.heading = None
@@ -308,13 +399,7 @@ class Core:
                                 *(f"program {n} ran {r.seconds:.0f} s and ended {r.ended[:160]}, and then the page said: {r.page[:140]}" for n, r in enumerate(player.rounds[-8:], 1))],
                        "" if now.blocked else now.text(), player.best_page(), player.shown,
                        player.address, player.programs(8))
-        agent = self._agent(notes or "(nothing is known yet)", steps=80)
-        try:
-            result = await asyncio.wait_for(agent.run(goal), seconds)
-        except TimeoutError:
-            result = "stopped: this took too long"
-        now = await asyncio.to_thread(observe)
-        return Try(result, list(agent.history), "" if now.blocked else now.text(), shown=set(agent.shown))
+        return await self._tried(self._agent(notes or "(nothing is known yet)", steps=80), goal, seconds)
 
     def _eyes(self) -> Eyes | None:
         if not (self.ai.vision and self.config.pictures):
@@ -329,15 +414,23 @@ class Core:
         """Facts about the user come and go in the background: nobody waits for them, and no request fails without them."""
         if not self.config.remember_me:
             return work.close()
+        self._in_background(work, "facts")
 
+    async def _improve(self, uses: list[Use]) -> None:
+        for use in uses[-5:]:
+            if self.ai.thinker and (done := await improve(self.ai.thinker, self.ai.judge, use)):
+                print(f"skills: {done}", flush=True)
+
+    def _in_background(self, work: Coroutine[None, None, None], what: str) -> asyncio.Task[None]:
         async def run() -> None:
             try:
                 await work
             except Exception as e:
-                print(f"facts: {type(e).__name__}: {e}"[:300], flush=True)
+                print(f"{what}: {type(e).__name__}: {e}"[:300], flush=True)
         task = asyncio.create_task(run())
         self.learning.add(task)
         task.add_done_callback(self.learning.discard)
+        return task
 
     async def _learn(self, facts: Facts, said: list[str]) -> None:
         print(f"facts: {len(await facts.learn(said))} new", flush=True)
