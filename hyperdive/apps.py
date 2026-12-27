@@ -209,6 +209,12 @@ def _fitting(role: str) -> list[App]:
     return [_app(a) for a in sorted(found, key=lambda a: (a.get_boolean("Terminal"), not a.should_show(), a.get_id()))]
 
 
+@functools.lru_cache(maxsize=1)
+def terminals() -> frozenset[str]:
+    """What the windows of the installed terminals are called, as their desktop entries say."""
+    return frozenset(name.casefold() for app in _fitting("terminal") for name in (app.id, app.window_class) if name)
+
+
 SERVICE = re.compile(r"\s--?(?:\S*-)?(?:service|daemon)\b")  # shows no window
 STARTERS = {"uwsm", "uwsm-app", "app", "env", "nohup", "setsid", "exec"}
 

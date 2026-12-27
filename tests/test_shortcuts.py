@@ -203,7 +203,7 @@ def test_a_program_in_a_terminal_is_found_from_elsewhere_and_by_a_misheard_name(
             yield "go w2 other:0\ntype hello\nkey enter\nlook" if front[0] == "0x9" else "done said" if "typed and entered" in told[-1] else "type hello\nkey enter\nlook"
 
         async def judge(self, state, questions):
-            return [0.0] * len(questions)
+            return [0.4 if state.startswith("Open on") else 0.0 for _ in questions]
 
     async def yes(*_): return True
 
@@ -212,7 +212,7 @@ def test_a_program_in_a_terminal_is_found_from_elsewhere_and_by_a_misheard_name(
     senses = replace(Senses.of(see), running=shortcuts.running)
     run = Agent(Model(), Model(), Hands(), lambda *_: None, yes, yes, see=see, active=lambda: front[0], never=True, senses=senses)
     asyncio.run(asyncio.wait_for(run.run("say hello to claude in TeamX"), 25))
-    assert "go w2 other:0    (tmux: claude" in told[0] and "claude in tmux (misheard as “TeamX”)" in told[0]
+    assert "go w2 other:0    (tmux: claude" in told[0] and "TeamX (as heard." in told[0] and "it is “tmux”, a program that is open here, in which" in told[0]
     shown = subprocess.run(["tmux", "capture-pane", "-p", "-t", "other:0"], capture_output=True, text=True).stdout
     assert shown.count("got hello") == 1 and "typed in the wrong place" not in told
 
@@ -222,3 +222,22 @@ def test_a_program_in_a_terminal_is_found_from_elsewhere_and_by_a_misheard_name(
     ("could you go to tmux", {}), ("Could you play a song", {}), ("fix it in the Hyper Drive", {})])
 def test_only_what_is_written_like_a_name_may_be_misheard(text, meant):
     assert heard.meant(text, ["tmux", "claude", "helium"]) == meant
+
+
+def test_a_place_may_have_spaces_in_its_name():
+    screen = Screen([Window("0x1", "kitty", "tmux", 1, 0, 0, 1, 1, active=True)], [])
+    assert guard.rules(parse_line("go my work:0"), screen).action == "allow"
+    assert guard.rules(parse_line("go w1 my work:0"), screen).action == "allow" and parse_line("go w1 my work:0").within == "w1"
+    assert guard.rules(parse_line("go w7 my work:0"), screen).action == "deny"
+
+
+def test_what_a_word_that_sounds_like_a_program_is_taken_for():
+    class Judge:
+        def __init__(self, chance): self.chance = chance
+        async def judge(self, state, questions):
+            if self.chance is None:
+                raise ProviderError("busy")
+            return [self.chance] * len(questions)
+    for chance, sure in ((0.9, True), (0.4, False), (None, False)):
+        assert asyncio.run(heard.judged(Judge(chance), "remind me in August", {"August": "ghostty"}, "ghostty"))["August"].sure == sure
+    assert not asyncio.run(heard.judged(Judge(0.05), "remind me in August", {"August": "ghostty"}, "ghostty"))

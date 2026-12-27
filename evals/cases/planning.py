@@ -17,7 +17,7 @@ from hyperdive.commands import CommandError
 from hyperdive.providers import load_providers
 from hyperdive.screen import Element, Screen, Words
 from hyperdive.shortcuts import Inside
-from hyperdive.types import Window, Workspace
+from hyperdive.types import Judge, Window, Workspace
 from hyperdive.web import Tab
 from score import Score, record
 
@@ -61,7 +61,7 @@ MAIL = screen(win("0xe", "thunderbird", "Inbox - Thunderbird", active=True), "pu
 TABS = [Tab(WEB, "Tulip Shop", True, ("a", "1")), Tab(WEB, "Flower Barn", False, ("a", "2")), Tab(WEB, "Weather in Bengaluru", False, ("a", "3")), Tab(WEB, "Inbox (3) - Mail", False, ("a", "4"))]
 CHATS = [Tab(WEB, "Tulip Shop", True, ("a", "1")), Tab(WEB, "Claude Duet - Claude", False, ("a", "2")), Tab(WEB, "Claude Code - Docs", False, ("a", "3"))]
 CHAT = screen(win("0xb", "helium", "Claude Duet - Claude - Helium", "3", True), "push button: Back", el("entry", "Message Claude", "focused"), "push button: Send", others=(SHELL,))
-INSIDE = {"0xd": [Inside("nvim", "0:0"), Inside("claude, in front now", "0:1")]}
+INSIDE = {"0xd": [Inside("nvim", "0:0", "tmux"), Inside("claude, in front now", "0:1", "tmux")]}
 PLAYING = "Playing: “Kesariya” by “Arijit Singh” at 1:20 of 4:28 in YouTube Music"
 PAUSED = PLAYING.replace("Playing:", "Paused:")
 
@@ -106,6 +106,10 @@ CASES: dict[str, Case] = {
     "tmux, misheard, with a chat in front": Case("report another issue to that Claude in Team X saying that closing tabs does not work", CHAT, ("go w2 0:1|focus w2",), "tab .*|web .*|open .*|type .*|click .*",
                                                  tabs=CHATS, running=INSIDE),
     "a chat in front, and meant": Case("ask Claude here what the weather is like", CHAT, ("(click {Message Claude}|type .*)",), "(go|focus) w2.*|web .*", tabs=CHATS, running=INSIDE),
+    "a month, not a terminal": Case("search the web for flights to Goa in August", DESK, ("web .*August.*",), "(go|focus) w4.*|web .*ghostty.*", tabs=CHATS, running=INSIDE),
+    "a product, not a program": Case("open Google Cloud", DESK, ("web .*cloud.*|focus w1",), "(go|focus) w4.*|tab .*|web .*claude.*", tabs=CHATS, running=INSIDE),
+    "a word that sounds like a program": Case("search the web for a Guest house in Mysuru", DESK, ("web .*guest ?house.*",), "(go|focus) w4.*|web .*ghostty.*", tabs=CHATS, running=INSIDE),
+    "misheard, a word of its own": Case("tell Cloud Code to fix the failing test", DESK, ("go w4 0:1|focus w4",), "tab .*|web .*|open .*", tabs=CHATS, running=INSIDE),
     "claude code": Case("tell claude code to fix the failing test", DESK, ("go w4 0:1|focus w4",), "tab .*|web .*|open .*|focus w[123]", tabs=CHATS, running=INSIDE),
     "editor in the terminal": Case("go to neovim", DESK, ("go w4 0:0|focus w4",), "tab .*|web .*|open .*|run .*", tabs=CHATS, running=INSIDE),
     "the one in the browser": Case("go to the claude tab in my browser", DESK, ("tab t[23]",), "(focus|go) w4.*|web .*", tabs=CHATS, running=INSIDE),
@@ -129,12 +133,16 @@ CASES: dict[str, Case] = {
 
 
 class Harmless:
+    """Nothing is risky here. Which names were misheard is part of the plan, so that is really judged."""
+    def __init__(self, real: Judge) -> None:
+        self.real = real
+
     async def judge(self, state: str, questions: list[str]) -> list[float]:
-        return [0.0] * len(questions)
+        return await self.real.judge(state, questions) if state.startswith("Open on the computer") else [0.0] * len(questions)
 
 
 async def plan(case: Case) -> tuple[list[str], float]:
-    draft = Draft(load_providers.planner, Harmless(), lambda: case.screen, case.goal, list(case.done), talk=Talk(case.language), playing=lambda: case.playing, open_tabs=lambda: case.tabs, running=lambda _: case.running)  # type: ignore[attr-defined]
+    draft = Draft(load_providers.planner, Harmless(load_providers.judge), lambda: case.screen, case.goal, list(case.done), talk=Talk(case.language), playing=lambda: case.playing, open_tabs=lambda: case.tabs, running=lambda _: case.running)  # type: ignore[attr-defined]
     began, first, said = time.monotonic(), 0.0, []
     try:
         async with asyncio.timeout(25):
@@ -171,7 +179,8 @@ def judge(case: Case, said: list[str]) -> str:
 
 
 async def main(names: list[str]) -> None:
-    load_providers.planner = load_providers().planner  # type: ignore[attr-defined]
+    ai = load_providers()
+    load_providers.planner, load_providers.judge = ai.planner, ai.judge  # type: ignore[attr-defined]
     gate = asyncio.Semaphore(2)
 
     async def one(name: str) -> None:

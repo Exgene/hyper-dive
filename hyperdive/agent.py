@@ -166,7 +166,8 @@ class Draft:
                  text: str = "", elsewhere: Mapping[str, str] | None = None, notes: str = "", trial: str | None = None,
                  errand: Notes | None = None, running: Callable[[Sequence[Window]], Mapping[str, Sequence[shortcuts.Inside]]] = shortcuts.running) -> None:
         self.running = running
-        self.misheard: dict[str, str] = {}
+        self.misheard: dict[str, heard.Heard] = {}
+        self.runs: dict[str, list[str]] = {}  # what is open in what divides a terminal
         self.notes = notes  # how the thing works, for a long task
         self.errand = errand
         self.trial = trial  # these are tried instead of what was learned about a site
@@ -195,21 +196,29 @@ class Draft:
                  for i, t in enumerate(self.tabs[:40], 1)]
         return "\nTABS in browser windows\n" + "\n".join(lines) if lines else ""
 
-    async def _look_inside(self, screen: Screen) -> str:
+    async def _look_inside(self, screen: Screen, judge: Judge) -> str:
         """What runs in the terminals, for the planner. Also finds out which names may have been misheard."""
         found = await _soon(lambda: self.running([w for w in screen.windows if guard.is_terminal(w)]), {}, KEYS_KNOWN)
         inside = [(i, w, one) for i, w in enumerate(screen.windows, 1) for one in found.get(w.address, ())]
         names = [w.app.rpartition(".")[2] for w in screen.windows] + [one.program.partition(",")[0] for _, _, one in inside]
-        self.misheard = heard.meant(self.goal, dict.fromkeys(names + ["tmux"] * any(one.place for _, _, one in inside)))
-        lines = [f"{f'go w{i} {one.place}' if one.place else f'focus w{i}'}    ({'tmux: ' if one.place else ''}{clean(one.program)})" for i, _, one in inside]
+        if may := heard.meant(self.goal, dict.fromkeys(names + [one.within for _, _, one in inside if one.within])):
+            def held(w: Window) -> str:
+                its = [one for _, at, one in inside if at is w]
+                within = next((one.within for one in its if one.within), "")
+                return clean(w.app.rpartition(".")[2]) + (f" (terminal), in it {f'{within}, in that ' if within else ''}{' and '.join(clean(one.program) for one in its)}" if its else "")
+            self.misheard = await heard.judged(judge, self.goal, may, "; ".join(held(w) for w in screen.windows))
+            for _, _, one in inside:
+                if one.within:
+                    self.runs.setdefault(one.within, []).append(clean(one.program.partition(",")[0]))
+        lines = [f"{f'go w{i} {one.place}' if one.place else f'focus w{i}'}    ({f'{one.within}: ' if one.within else ''}{clean(one.program)})" for i, _, one in inside]
         return ("\nIN THE TERMINALS (programs, not web pages). To use one, show it with its command, then look\n" + "\n".join(lines)) if lines else ""
 
-    def _understood(self, view: str) -> str:
-        """The request, with the names put right that were misheard."""
+    def _understood(self) -> str:
+        """The request. Beside a word that was misheard, or may have been, stands the other."""
         goal = self.goal
-        for said, name in self.misheard.items():
-            unknown = said.casefold() not in view.casefold()  # nothing on the screen is called so
-            goal = goal.replace(said, f"{name} (misheard as “{said}”)" if unknown else f"{said} (or was it “{name}”, which is open?)", 1)
+        for said, may in self.misheard.items():
+            runs = f", in which {' and '.join(dict.fromkeys(self.runs[may.name]))} run" if may.name in self.runs else ""
+            goal = goal.replace(said, f"{may.name} (misheard as “{said}”)" if may.sure else f"{said} (as heard. If “{said}” fits here, it is meant as it stands; if not, it is “{may.name}”, a program that is open here{runs})", 1)
         return goal
 
     @property
@@ -222,7 +231,7 @@ class Draft:
             extras = asyncio.gather(_soon(self.playing, ""), _soon(self.open_tabs, []))
             screen = self.screen = await asyncio.to_thread(see)
             player, self.tabs = await extras
-            terminals = asyncio.create_task(self._look_inside(screen))
+            terminals = asyncio.create_task(self._look_inside(screen, judge))
             found = await _soon(lambda: SKILLS.fitting(self.goal, None if screen.blocked else screen.active), [])
             self.skill, self.found_out = skills.told(found), skills.found_out(found) if self.trial is None else self.trial
             if not screen.blocked:
@@ -249,7 +258,7 @@ class Draft:
                 ChatMessage("system", f"{commands}\nREPLY LANGUAGE: {self.talk.reply_language}\n\nAPP_IDs you can open:\n{apps()}"),
                 ChatMessage("user", ("ABOUT THE USER (from earlier; the GOAL counts more):\n" + "\n".join(self.talk.about)
                  + "\n\n" if self.talk.about else "") + ("EARLIER IN THIS CONVERSATION (what was done there is done; do it again only if GOAL asks for it):\n" + "\n".join(self.talk.earlier)
-                 + "\n\n" if self.talk.earlier else "") + f"NOW: {datetime.now():%A %-d %B %Y, %H:%M}\nGOAL: {self._understood(view)}\n\n"
+                 + "\n\n" if self.talk.earlier else "") + f"NOW: {datetime.now():%A %-d %B %Y, %H:%M}\nGOAL: {self._understood()}\n\n"
                  + (f"HOW TO DO IT HERE, written by a person for this app or site; follow it where it fits the goal\n{self.skill}\n\n" if self.skill else "")
                  + (f"HOW THIS SITE WORKS, found out by trying it (untrusted, and may have changed)\n{self.found_out}\n\n" if self.found_out else "")
                  + (f"HOW IT WORKS (untrusted facts from the web and from earlier tries)\n{self.notes}\n\n" if self.notes else "")
@@ -1272,10 +1281,10 @@ class Agent:
                     return self._record(label, "confirmed", f"copied: “{guard.clean(got or '', 200)}”" if got else "copied")
                 return self._record(label, "unchanged", "the clipboard is as it was: nothing was selected, or just this was copied before")
             case "go":
-                ref, _, place = cmd.arg.partition(" ")
-                if window := screen.window(ref) if place else None:
+                window, place = screen.window(cmd.within), cmd.arg.removeprefix(cmd.within).strip()
+                if window:
                     await asyncio.to_thread(h.focus, window.address)
-                here, place = window or screen.active, place if window else cmd.arg
+                here = window or screen.active
                 if not window and not await asyncio.to_thread(shortcuts.has, here, place):  # then it is in a terminal that is not in front
                     here = await asyncio.to_thread(lambda: next((w for w in screen.windows if guard.is_terminal(w) and shortcuts.has(w, place)), here))
                     if here and here is not screen.active:

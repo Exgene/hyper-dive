@@ -219,6 +219,7 @@ class Inside:
     """A program in a terminal, and what `go` needs to show it. Empty if it is in front in its window."""
     program: str
     place: str = ""
+    within: str = ""  # what divides the terminal into such places
 
 
 def running(windows: Sequence[Window]) -> dict[str, list[Inside]]:
@@ -226,7 +227,7 @@ def running(windows: Sequence[Window]) -> dict[str, list[Inside]]:
     found = {}
     for window in windows:
         shown = tmux.client(window)
-        inside = [Inside(what, place) for place, what in list(tmux.places(shown).items())[:MOST]] if shown else []
+        inside = [Inside(what, place, "tmux") for place, what in list(tmux.places(shown).items())[:MOST]] if shown else []
         inside += [Inside(name) for name in dict.fromkeys(_in_front(window)) if not name.startswith("tmux")]
         if inside:
             found[window.address] = inside

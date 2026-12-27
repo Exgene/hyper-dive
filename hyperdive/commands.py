@@ -45,6 +45,11 @@ class Command:
         return f"{self.verb} {self.arg}".strip()
 
     @property
+    def within(self) -> str:
+        """The window that `go` names, as in "go w4 0:1". Places can have spaces in their names too."""
+        return found[1] if self.verb == "go" and (found := re.fullmatch(r"(w\d+) \S.*", self.arg)) else ""
+
+    @property
     def tab(self) -> int | None:
         """Which entry of TABS this is about, counting from 0."""
         about = self.verb in {"tab", "close"} and TAB.fullmatch(self.arg.lower())

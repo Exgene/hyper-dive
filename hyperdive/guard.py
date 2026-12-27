@@ -12,7 +12,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from .commands import CLICKS, WINDOW_VERBS, Command
-from . import files, shortcuts
+from . import apps, files, shortcuts
 from .hands import key_names
 from .screen import Element, Screen, Words
 from .types import Judge, Window
@@ -147,7 +147,7 @@ def closes_tab(el: Element, screen: Screen) -> bool:
 
 
 def is_terminal(window: Window | None) -> bool:
-    return window is not None and (window.app.lower() == "st" or any(t in window.app.lower() for t in TERMINALS))
+    return window is not None and (window.app.casefold() in apps.terminals() or window.app.lower() == "st" or any(t in window.app.lower() for t in TERMINALS))
 
 
 def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = "", said: str = "") -> Verdict | None:
@@ -168,9 +168,8 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
         return _run_rules(cmd.arg)
     if cmd.verb == "close":
         return Verdict("ask", "unsaved work in it could be lost")
-    if cmd.verb == "go" and " " in cmd.arg:
-        window = screen.window(cmd.arg.split()[0])
-        return Verdict("allow", "only shows something else") if window else Verdict("deny", f"no window {cmd.arg}")
+    if cmd.verb == "go" and (ref := cmd.within):
+        return Verdict("allow", "only shows something else") if screen.window(ref) else Verdict("deny", f"no window {ref}")
     if screen.blocked and cmd.verb not in {"focus", "workspace", "open", "media"}:
         return Verdict("deny", "a private app is in front")
     if cmd.verb == "go":
