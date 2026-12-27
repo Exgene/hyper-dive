@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from .types import Transcriber
+from .types import ProviderError, Transcriber
 from .voice import SpeechDetector, crisp_decibels, microphone
 
 CHUNK_MS = 40
@@ -182,6 +182,8 @@ async def interruption(mic: Microphone, transcriber: Transcriber, language: str,
         try:
             if await _words(mic, transcriber, language, start, voice, busy, wanted):
                 return start
+        except (ProviderError, OSError) as e:  # it may work again for the next words; until then the keyboard and the mouse still stop it
+            print(f"listening for an interruption: {e}", flush=True)
         finally:
             voice.gain = 1.0
         detector, at = SpeechDetector(), max(at, mic.now - 1)

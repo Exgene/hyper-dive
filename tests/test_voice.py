@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from hyperdive import ears
 import math
 from array import array
 from collections.abc import AsyncIterator
@@ -9,7 +10,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from hyperdive.types import Transcript
+from hyperdive.types import ProviderError, Transcript
 from hyperdive.voice import (CHUNK, Reply, SessionLost, SpeechSession, Turn)
 
 CHUNK_MS = 40
@@ -183,3 +184,24 @@ async def test_a_longer_pause_setting_lets_the_user_think():
     async with asyncio.timeout(8):
         seen = [t async for t in turn.run()]
     assert [t.text for t in seen if t.kind == "final"] == ["delete all except photos"]
+
+
+async def test_listening_for_an_interruption_goes_on_after_the_provider_failed():
+    class Mic:
+        now, clean = 0, True
+        async def listen(self, since=None):
+            for n in range(400):
+                await asyncio.sleep(0)
+                loud = n % 60 > 20  # words with pauses between them
+                yield array("h", [int((9000 if loud else 20) * math.sin(i * (0.3 + 0.4 * (n % 3)))) for i in range(CHUNK // 2)]).tobytes()
+
+    class Fails:
+        tries = 0
+        async def listen(self, audio, language, pause_ms):
+            self.tries += 1
+            if self.tries == 1:
+                raise ProviderError("the connection was lost")
+            yield Transcript("partial", "wait stop please")
+    provider = Fails()
+    begun = await asyncio.wait_for(ears.interruption(Mic(), provider, "en-IN", ears.Voice(), lambda: False), 10)
+    assert provider.tries == 2 and begun >= 0
