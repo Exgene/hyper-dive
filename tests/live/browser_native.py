@@ -49,13 +49,13 @@ def main() -> None:
         tab, began = pick(name), time.monotonic()
         w = web.switch(tab)
         check(f"switch to {name}", name in front() and w.workspace == place, began)
-    tab, began = pick("Mysuru"), time.monotonic(); web.close(tab); took = time.monotonic() - began
+    tab, began = pick("Mysuru"), time.monotonic(); kit.hands().close_tab(tab); took = time.monotonic() - began
     until(lambda: len(tabs()) == 3, 1)
     check("close a background tab", sorted(t.title for t in tabs()) == ["Garden Wiki", "Tulip Shop", "YouTube"], time.monotonic() - took)
     quit_all(); started(site, "shop", "news", "wiki")
     tab, began = pick("Mysuru"), time.monotonic()
     try:
-        web.close(tab); error = ""
+        kit.hands().close_tab(tab); error = ""
     except RuntimeError as e:
         error = str(e)
     took = time.monotonic() - began
@@ -65,7 +65,7 @@ def main() -> None:
     e = next(e for e in kit.observe().elements if e.name == "edit"); kit.hands().click(e.x, e.y); time.sleep(.3)
     began = time.monotonic()
     try:
-        web.close(pick("Unsaved")); check("a page that asks before closing", False, began, "no error")
+        kit.hands().close_tab(pick("Unsaved")); check("a page that asks before closing", False, began, "no error")
     except RuntimeError as error:
         check("a page that asks before closing", "still open" in str(error), began, error)
     for url, about, answer in (("https://en.wikipedia.org/wiki/Mysore", "altitude of the city in metres", "above"),

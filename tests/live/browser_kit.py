@@ -2,11 +2,12 @@
 
 What really happened is read from the browser's own debugging port and from pages that report to a
 local server, never from the accessibility tree that the agent itself uses.
-BROWSER=chrome tests another browser than Helium.
+BROWSER=chrome tests another browser than Helium. TABS=side puts the tabs in a column, TABS=icons in a column of icons only.
 """
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import socket
 import subprocess
@@ -45,6 +46,10 @@ def install() -> None:
     """Desktop entries as on the user's computer: this browser declares web links but takes no %u.
     A new empty profile each time, so that no check sees the tabs or history of another."""
     ARGS[:] = [PROGRAM[NAME], f"--user-data-dir={ISO}/profile-{next(profiles)}", *PROGRAM_ARGS]
+    if NAME == "helium" and (tabs_at := os.environ.get("TABS", "")):
+        settings = Path(ARGS[1].partition("=")[2]) / "Default" / "Preferences"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"helium": {"browser": {"layout": 2, "vertical_collapsed": tabs_at == "icons"}, "completed_onboarding": True}}))
     entries = Path(os.environ["XDG_DATA_HOME"]) / "applications"
     entries.mkdir(parents=True, exist_ok=True)
     (entries / f"{ENTRY}.desktop").write_text(

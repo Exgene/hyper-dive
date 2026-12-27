@@ -250,6 +250,14 @@ class _Reader:
             return _join([p for p in pieces if p])
         return self._run(work, READ_SECONDS)
 
+    def closable(self, tab: Tab) -> bool:
+        """Whether its close button is there to be pressed. A browser can list one that it does not show, as for tabs
+        in a narrow column, and that does nothing."""
+        def work() -> bool:
+            states = self.tree._ask([_state(n) for n in self._matches(tab.node, BUTTON)[-1:]])
+            return bool(states and states[0] and states[0][0] & SHOWN)
+        return self._run(work)
+
     def press(self, tab: Tab, close: bool = False) -> bool:
         """The tab's own action, or that of its close button: the last one in it, after "mute"."""
         from gi.repository import GLib
@@ -297,24 +305,43 @@ def switch(tab: Tab, seconds: float = 2.0) -> Window:
     raise RuntimeError(f"could not switch to the tab {tab.title!r}")
 
 
-def close(tab: Tab, seconds: float = 2.0) -> None:
-    """Close exactly this tab with its own button. The tab that was selected stays selected."""
+def close(tab: Tab, by_key: Callable[[], None] | None = None, seconds: float = 2.0) -> None:
+    """Close exactly this tab with its own button, or if it shows none by the key for the tab in front.
+    The tab that was selected stays selected."""
     # A window on a hidden workspace draws nothing, and the tab stays listed until it has faded out.
     bring_to_front(tab.window)
     front = None if tab.selected else next((t for t in tabs(only=tab.window.address) if t.selected), None)
-    if _closed(tab, 0.5 if front else seconds):
+    if _reader().closable(tab) and _closed(tab, 0.5 if front else seconds):
         return
-    if front:  # a tab that was never shown may have a button that does not work yet
-        switch(tab)
-        if _closed(tab, seconds):
+    # A tab that was never shown may have a button that does not work yet.
+    window = switch(tab)
+    end = time.monotonic() + 0.3
+    while not (button := _reader().closable(tab)) and time.monotonic() < end:
+        time.sleep(0.05)
+    if button:
+        done = _closed(tab, seconds)
+    elif not by_key:
+        raise RuntimeError(f"the tab {tab.title!r} shows no close button")
+    else:  # it closes whatever is in front, so look once more
+        now = _same(tab, tabs(only=window.address))
+        if not now or not now.selected or not any(w.active and w.address == window.address for w in hypr.windows()):
+            raise RuntimeError(f"the tab {tab.title!r} did not stay in front")
+        by_key()
+        done = _gone(tab, seconds)
+    if done:
+        if front:
             switch(front)
-            return
+        return
     raise RuntimeError(f"the tab {tab.title!r} is still open; the page may be asking whether to leave")
 
 
 def _closed(tab: Tab, seconds: float) -> bool:
     if not _reader().press(tab, close=True):
         raise RuntimeError(f"the tab {tab.title!r} has no close button")
+    return _gone(tab, seconds)
+
+
+def _gone(tab: Tab, seconds: float) -> bool:
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if not _same(tab, tabs(only=tab.window.address)):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 
 from browser_kit import CLASS, NAME, Site, browse, browsers, front, hypr, kit, quit_all, seen, started, tabs, until
@@ -130,6 +131,21 @@ async def close_this() -> None:
     report("close this tab", run, titles() == ["Mysuru News", "Tulip Shop"], seen())
 
 
+async def close_icons() -> None:
+    """Tabs in a narrow column list a close button that is never shown and does nothing."""
+    os.environ["TABS"] = "icons"
+    try:
+        quit_all(); started(site, "shop", "news", "wiki")
+        run = await live("close the mysuru news tab")
+        await asyncio.sleep(.7)
+        report("close the right tab, column of icons", run, titles() == ["Garden Wiki", "Tulip Shop"] and "Wiki" in front(), seen())
+        run = await live("close this tab")
+        await asyncio.sleep(.7)
+        report("close this tab, column of icons", run, titles() == ["Tulip Shop"], seen())
+    finally:
+        del os.environ["TABS"]
+
+
 async def reopen() -> None:
     quit_all(); started(site, "shop", "news", "wiki")
     kit.hands().key("ctrl+w"); until(lambda: len(tabs()) == 2); await asyncio.sleep(.5)
@@ -173,7 +189,7 @@ async def there_and_back() -> None:
 
 
 CASES = {f.__name__: f for f in (cold, warm, app_elsewhere, new_tab, address, address_cold, by_name, search, search_here, switch, switch_far,
-                                 close, close_this, reopen, back,
+                                 close, close_this, close_icons, reopen, back,
                                  cheaper, carry, there_and_back)}
 if __name__ == "__main__":
     main(CASES)

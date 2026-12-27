@@ -387,7 +387,7 @@ class RealHands(DryHands):
         web.switch(tab)
 
     def close_tab(self, tab: web.Tab) -> None:
-        web.close(tab)
+        web.close(tab, lambda: self.key("ctrl+w"))
 
     def run(self, command: str, terminal: str) -> None:
         """Run it in a new terminal window that stays open, so the user sees what happened."""
