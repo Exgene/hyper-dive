@@ -69,6 +69,10 @@ class Try:
     address: str = ""  # where it turned out to be
     programs: list[Program | None] = field(default_factory=list)  # in the order in which the log numbers them
 
+    @property
+    def refused(self) -> bool:
+        return self.result.startswith("stopped: ") and self.result.endswith("was not approved")
+
 
 @dataclass
 class Progress:
@@ -160,6 +164,9 @@ class LongTask:
                 self.show(f"Part {number} of {len(self.parts)}{again}", part.part.title)
                 tried = await self.go(part.part, self._goal(part.part), part.notes(), min(self.PART_SECONDS, left))
                 part.tries += 1
+                if tried.refused:  # a no is a no, so it is not tried another way
+                    part.tries, part.result = self.TRIES, tried.result.removeprefix("stopped: ")
+                    break
                 self._learn(part, tried, await self._judged(part, tried))
         self._remember()
         return self.report()

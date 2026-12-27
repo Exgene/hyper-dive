@@ -19,7 +19,7 @@ from .commands import Command
 from .hands import DryHands, strokes
 from .memory import Program
 from .outcome import numbers
-from .screen import Box, Element, Screen, Text, observe
+from .screen import Box, Element, Screen, Text, clean, observe
 from .script import Finished, Item, Script, ScriptError, Stopped
 from .types import ChatMessage, Judge, Planner, ProviderError, Window
 from .watch import Frame, WatchError, Watcher
@@ -165,6 +165,7 @@ class Round:
     story: list[str] = field(default_factory=list)  # what the program and the page did, with the time
     page: str = ""    # what the page said when it ended
     seconds: float = 0.0  # how long it played
+    refused: str = ""  # what the user did not allow, which ended it
 
     @property
     def failed(self) -> bool:
@@ -468,6 +469,8 @@ class Page:
         self.fresh_at = -1  # the number of actions when it was last loaded again
         self.awaited = 0.0  # when something that the program waited for happened
         self.end = float("inf")
+        self.refused = ""  # what the user said no to
+        self.waited: Callable[[float], object] = lambda seconds: None  # told how long the user took to answer
         self.began = self.acted = time.monotonic()
         self.story: list[str] = []  # what it did and what the page did, with the time
         self.pieces: list[str] = page_words(screen, area)
@@ -760,10 +763,12 @@ class Page:
         if verdict.action == "ask":
             began = time.monotonic()
             if not self._wait_for(self.confirm(label, verdict.why)):
+                self.refused = label
                 self.stop.set()
                 raise Stopped
-            self.end += time.monotonic() - began
             self.acted = time.monotonic()
+            self.end += self.acted - began
+            self.waited(self.acted - began)
 
     def click(self, x: Any, y: float | None = None) -> None:
         named = isinstance(x, Control)
@@ -828,7 +833,8 @@ class Page:
         if focused and focused.role in guard.FIELDS:
             self._press(lambda: self.hands.type(words), f"type {words[:40]}")
             end = time.monotonic() + 1  # pasted text comes when the app gets to it, and Enter must not overtake it
-            while time.monotonic() < end and not any(words.strip() in e.value for e in self.look().elements if "focused" in e.states):
+            text = clean(words, len(words))
+            while time.monotonic() < end and not any(text in e.full or e.full != focused.full for e in self.look().elements if "focused" in e.states):
                 self.wait(0.01)
             return
         words = words.replace("\n", " ")
@@ -989,13 +995,15 @@ class Player:
             if before and latest.result and not any(" DID " in line and not line.endswith((RELOAD, TO_TOP)) for line in latest.story):
                 return before  # it did not play again, so it is content
             self.rounds.append(latest)
+            if latest.refused:
+                return f"stopped: {latest.refused} was not approved"
             if again and not latest.failed:
                 return latest.result or guard.clean(latest.page, 160)  # whoever asked decides whether it was good enough this time
         return self._best() or f"stopped: no result after {len(self.rounds)} programs"
 
     def programs(self, latest: int) -> list[Program | None]:
         """None for one that was not run, or is not worth running again as it is."""
-        return [Program(source=r.source, place=self.place) if r.seconds and len(r.source) <= 20_000 and not r.failed else None for r in self.rounds[-latest:]]
+        return [Program(source=r.source, place=self.place) if r.seconds and len(r.source) <= 20_000 and not r.failed and not r.refused else None for r in self.rounds[-latest:]]
 
     def best_page(self) -> str:
         """What the page said after the program that played longest."""
@@ -1146,6 +1154,7 @@ class Player:
                             lambda label: loop.call_soon_threadsafe(self.show, label) and None, self.never)
                 page.end = time.monotonic() + seconds
                 script = Script(source, page.abilities(), seconds + 120, stop)
+                page.waited = script.extend
                 try:
                     if fresh and web.browser_of(page.window):
                         page.restart()
@@ -1159,7 +1168,7 @@ class Player:
                     if "flashes(" not in source and (missed := shows(page)):
                         latest.story.append(f"NOTE flashes(), which this program did not use, would have returned: {missed}")
                     latest.story += [f"NOTE {how}" for how in list(script.exits.values())[-3:]] + page.passed  # at the end, where whoever judges the result looks
-                    latest.log, self.shown = page.log, self.shown | page.shown
+                    latest.log, self.shown, latest.refused = page.log, self.shown | page.shown, page.refused
                     self.hands.release()
 
         running = asyncio.create_task(asyncio.to_thread(work))
@@ -1171,7 +1180,7 @@ class Player:
             await asyncio.wait({running}, timeout=3)
             raise
         except Stopped:
-            latest.ended = "the time was over"
+            latest.ended = f"the user did not allow: {latest.refused}" if latest.refused else "the time was over"
         except (ScriptError, WatchError, RuntimeError, OSError) as e:
             latest.ended = f"with an error: {e}"
         latest.page = await asyncio.to_thread(self._words)
