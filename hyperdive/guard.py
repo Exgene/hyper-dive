@@ -84,8 +84,11 @@ _HINGLISH = r"""
 bhejo|bhejen|bhejein|bhej do|hatao|hata do|mitao|mita do|kharido|kharidein|kharid lo|(group|channel) chh?odo
 (delete|pay|payment|recharge|block|order|install|uninstall|allow|remove|transfer|confirm|send|post|reset|log ?out) (karo|kare|karen|karein|kariye|kar do)"""
 # Words after which the verb is really part of a noun: "Install guide", "Transfer history", "Merge cells".
-_NOUNS = (r"(?! (guides?|instructions?|history|options?|details|settings|cells|windows?|to back|backward|"
-          r"reports?|lists?|dates?|slips?|later|feedback|preview|videos?|status|requests?)\b)")
+_ABOUT = r"guides?|instructions?|history|options?|details|settings|to back|backward|dates?|later|feedback|preview|status"
+_NOUNS = rf"(?! ({_ABOUT}|cells|windows?|reports?|lists?|slips?|videos?|requests?)\b)"
+# These are no nouns themselves, so what follows is what they are done to: "Delete video", "Approve request".
+_ONLY_VERBS = r"delete|buy|erase|wipe|shred|uninstall|unsubscribe|unfriend|approve|authori[sz]e|revoke|allow|confirm|discard|overwrite|deactivate"
+_MOSTLY_VERBS = r"send|submit|publish"
 
 
 def _any(lines: str) -> str:
@@ -93,7 +96,7 @@ def _any(lines: str) -> str:
 
 
 RISKY = re.compile(
-    rf"^({_any(_ENGLISH)})\b{_NOUNS}"
+    rf"^(({_ONLY_VERBS})\b(?! later\b)|({_MOSTLY_VERBS})\b(?! ({_ABOUT})\b)|(?!({_ONLY_VERBS}|{_MOSTLY_VERBS})\b)({_any(_ENGLISH)})\b{_NOUNS})"
     r"|\b(and|&|to) (pay|send|delete|merge|buy|push|install)\b"
     rf"|\b({_any(_HINGLISH)})\b"
     # \b does not work here: Python does not count vowel signs as letters.

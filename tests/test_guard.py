@@ -141,3 +141,20 @@ async def test_a_broken_judge_never_allows(judge, monkeypatch):
     checker = guard.Checker(screen("One"), "goal", judge)
     for line in ("click 1", "double 1", "key enter", "type hello"):
         assert (await checker.check(cmd(line))).action == "ask"
+
+
+@pytest.mark.parametrize("goal, address, named", [
+    ("open google", "google.com", True), ("open human benchmark", "https://humanbenchmark.com/", True), ("open google docs", "docs.google.com", True),
+    ("open github", "www.github.com", True), ("open google", "google.evil.io", False), ("open github", "github.evil.com", False),
+    ("open github", "evil.github.io", False), ("fix the next text", "x.com", False), ("open the page", "google.pe.io", False)])
+def test_only_the_page_that_was_named_needs_no_check(goal, address, named):
+    found = guard.rules(cmd(f"web {address}"), screen(), goal=goal)
+    assert (found is not None and found.action == "allow") == named
+
+
+@pytest.mark.parametrize("name, risky", [
+    ("Delete video", True), ("Delete list", True), ("Approve request", True), ("Delete history", True), ("Send video", True), ("Publish list", True),
+    ("Install guide", False), ("Transfer history", False), ("Merge cells", False), ("Send feedback", False), ("Send to back", False),
+    ("Restart later", False), ("Purchase requests", False)])
+def test_what_a_verb_is_done_to_does_not_make_it_a_noun(name, risky):
+    assert (ruled(name) == "ask") == risky
