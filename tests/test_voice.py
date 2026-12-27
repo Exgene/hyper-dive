@@ -205,3 +205,96 @@ async def test_listening_for_an_interruption_goes_on_after_the_provider_failed()
     provider = Fails()
     begun = await asyncio.wait_for(ears.interruption(Mic(), provider, "en-IN", ears.Voice(), lambda: False), 10)
     assert provider.tries == 2 and begun >= 0
+
+
+def test_dont_stop_is_no_stop_however_it_is_written():
+    for text in ("Don't stop", "Don’t stop", "Please don’t stop now"):
+        assert not ears.asks_to_stop(text)
+    assert ears.asks_to_stop("Stop, that’s wrong") and ears.asks_to_stop("इसे बंद करो")
+
+
+async def test_a_false_alarm_does_not_move_where_the_next_words_begin(monkeypatch):
+    mic = ears.Microphone()
+    mic.clean = True
+    loud = array("h", [int(9000 * math.sin(i * 0.3)) for i in range(CHUNK // 2)]).tobytes()
+
+    async def feed(sound, n):
+        for _ in range(n):
+            async with mic._more:
+                mic._kept.append(sound)
+                mic.now += 1
+                mic._more.notify_all()
+            await asyncio.sleep(0)
+    began = []
+
+    async def heard(mic, transcriber, language, start, voice, busy, wanted):
+        began.append(start)
+        if len(began) == 1:
+            await feed(bytes(CHUNK), 60)  # it takes a while to find out that it was no speech
+            return False
+        return True
+
+    class Detector:
+        heard = False
+        def feed(self, chunk): self.heard = any(chunk)
+    monkeypatch.setattr(ears, "_words", heard)
+    monkeypatch.setattr(ears, "SpeechDetector", Detector)
+    listening = asyncio.create_task(ears.interruption(mic, None, "en-IN", ears.Voice(), lambda: False))
+    await asyncio.sleep(0)
+    await feed(bytes(CHUNK), 30)
+    await feed(loud, 5)
+    await asyncio.sleep(0.05)
+    at = mic.now
+    await feed(bytes(CHUNK), 20)
+    await feed(loud, 5)
+    assert await asyncio.wait_for(listening, 2) <= at + 20 < mic.now
+
+
+def test_only_markup_is_left_unsaid():
+    from hyperdive.providers import speakable
+    assert speakable("3 < 5 and 7 > 2") == "3 < 5 and 7 > 2"
+    assert speakable('Say <break time="1s"/> <b>this</b> now') == "Say this now"
+
+
+class Device:
+    """A keyboard that can be unplugged."""
+    def __init__(self, path, name="keyboard"):
+        self.path, self.name, self.events = path, name, asyncio.Queue()
+
+    def capabilities(self):
+        return {1: [1]}
+
+    async def async_read_loop(self):
+        while True:
+            if (event := await self.events.get()) is None:
+                raise OSError("no such device")
+            yield event
+
+    def close(self): pass
+
+
+async def test_stopping_works_with_what_is_plugged_in_now(monkeypatch):
+    import evdev
+    from hyperdive import stop as stopping
+    plugged = {"a": Device("a")}
+    monkeypatch.setattr(evdev, "list_devices", lambda: list(plugged))
+    monkeypatch.setattr(evdev, "InputDevice", lambda path: plugged[path])
+    monkeypatch.setattr(stopping, "LOOK_AGAIN", 0.02)
+    monkeypatch.setattr(stopping, "GONE", 0.1)
+    stopped = []
+    watch = stopping.StopWatch()
+    watching = asyncio.create_task(stopping.watch(watch, lambda: stopped.append(1)))
+    await asyncio.sleep(0.03)
+    plugged.pop("a").events.put_nowait(None)
+    late = plugged["b"] = Device("b")
+    await asyncio.sleep(0.2)
+    assert not watching.done()
+    for _ in range(2):
+        late.events.put_nowait(evdev.InputEvent(0, 0, 1, 1, 1))
+    await asyncio.wait_for(watching, 1)
+    assert stopped and watch.reason == "Esc pressed twice"
+    watching = asyncio.create_task(stopping.watch(stopping.StopWatch(), lambda: None))
+    await asyncio.sleep(0.03)
+    plugged.pop("b").events.put_nowait(None)
+    with pytest.raises(RuntimeError, match="emergency stop"):
+        await asyncio.wait_for(watching, 1)

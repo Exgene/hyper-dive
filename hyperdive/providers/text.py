@@ -14,11 +14,15 @@ RATE = 24000  # Hz, mono PCM16
 MAX_CHARS = 500  # in one request to a voice
 
 
+# "3 < 5 and 7 > 2" has none.
+TAG = re.compile(r"""</?[a-zA-Z][\w:-]*(\s+[\w:-]+(\s*=\s*("[^"]*"|'[^']*'|[^\s<>"']+)))*\s*/?>|<!--.*?-->|<https?://[^<>\s]*>""", re.DOTALL)
+
+
 def speakable(text: str) -> str:
     """Drop markup the voice would read out or act on. A line of a list ends like a sentence."""
     text = re.sub(r"(?<=[^\s.!?।:;,])[ \t]*\n\s*", ". ", text.strip())
     text = re.sub(r"(?<=[^\W\d])-(?=\d)", " ", text)  # Chandrayaan-3: the voice stumbles over a hyphen before a number
-    return " ".join(re.sub(r"<[^>]*>|\[[^\]]*\]|[*_`#]", " ", text).split())
+    return " ".join(TAG.sub(" ", re.sub(r"\[[^\]]*\]|[*_`#]", " ", text)).split())
 
 
 def pieces(text: str, size: int = MAX_CHARS) -> list[str]:

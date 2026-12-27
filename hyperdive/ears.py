@@ -12,11 +12,12 @@ import shutil
 import time
 from array import array
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
 
-from .types import ProviderError, Transcriber
+from .types import Transcriber
 from .voice import SpeechDetector, crisp_decibels, microphone
 
 CHUNK_MS = 40
@@ -37,11 +38,12 @@ STOP_WORDS = frozenset("""stop wait cancel quiet enough pause hold on shut up be
 FILLERS = frozenset("""okay ok yeah yes yep hmm hm mm mhm uh um oh ah huh thank you right
     हाँ हां हम्म अच्छा ठीक है ಹೌದು ಸರಿ ஆமா సరే""".split())
 POLITE = FILLERS | set("please hey hi can could you now just i said ab arre yaar no प्लीज अब अरे ದಯವಿಟ್ಟು ಈಗ".split())
-KEEP_ON = frozenset("dont don't not never मत नहीं mat nahi ಬೇಡ வேண்டாம் వద్దు".split())
+KEEP_ON = frozenset("dont not never मत नहीं mat nahi ಬೇಡ வேண்டாம் వద్దు".split())
 STOPPING = STOP_WORDS - set("hold on shut up be please okay ok no करो जाओ".split())
 
 
 def words(text: str) -> list[str]:
+    text = re.sub(r"(?<=\w)['’ʼ](?=\w)", "", text)  # don't and don’t
     return re.sub(r"[^\w\s]", "", text.lower().replace("\u0964", " ")).split() if text.isascii() else \
         re.sub(r"[\s.,!?;:\"'\u0964]+", " ", text.lower()).split()
 
@@ -62,7 +64,7 @@ def asks_to_stop(text: str) -> bool:
     """Stricter: talk near the computer must not end work of several minutes, only "stop", also with a reason after it."""
     said = [w for w in words(text) if w not in POLITE]
     # Indian languages put the verb last, so there a short sentence may also end with it.
-    said = said if len(said) <= 4 and not text.isascii() else said[:1]
+    said = said if len(said) <= 4 and not all(w.isascii() for w in said) else said[:1]
     return bool(set(said) & STOPPING) and not set(said) & KEEP_ON
 
 
@@ -119,7 +121,7 @@ class Microphone:
                 self._error = e
                 self._more.notify_all()
 
-    async def listen(self, since: int | None = None) -> AsyncIterator[bytes]:
+    async def listen(self, since: int | None = None) -> AsyncGenerator[bytes]:
         """Everything from chunk number `since` on, as far as it is still kept."""
         at = self.now if since is None else since
         while True:
@@ -139,7 +141,10 @@ class Microphone:
             await asyncio.gather(self._pump, return_exceptions=True)
         if self._canceller and self._canceller.returncode is None:
             self._canceller.terminate()
-            await self._canceller.wait()
+            try:
+                await asyncio.wait_for(self._canceller.wait(), 2)
+            except TimeoutError:
+                self._canceller.kill()
 
 
 @dataclass
@@ -165,29 +170,35 @@ async def interruption(mic: Microphone, transcriber: Transcriber, language: str,
     A sound only turns our own voice down. Words are what interrupts, so a cough, a door or what is
     left of the echo does not stop anything. `busy()` is true while someone else needs the microphone.
     `wanted` can ask for certain words."""
-    detector = SpeechDetector()
-    loud: deque[bool] = deque(maxlen=10)
     at = mic.now
-    async for chunk in mic.listen(at):
-        at += 1
-        if busy():
-            detector = SpeechDetector()
-            loud.clear()
-            continue
-        detector.feed(chunk)
-        loud.append(crisp_decibels(array("h", chunk)) >= LOUD_DB)
-        if not detector.heard or sum(loud) < LOUD_CHUNKS:
-            continue
-        start, voice.gain = max(0, at - LEAD_IN), 0.2
+    while True:
+        start = await _sound(mic, at, busy)
+        voice.gain = 0.2
         try:
             if await _words(mic, transcriber, language, start, voice, busy, wanted):
                 return start
-        except (ProviderError, OSError) as e:  # it may work again for the next words; until then the keyboard and the mouse still stop it
-            print(f"listening for an interruption: {e}", flush=True)
+        except Exception as e:  # it may work again for the next words. If the microphone is gone, the next look at it says so
+            print(f"listening for an interruption: {type(e).__name__}: {e}", flush=True)
         finally:
             voice.gain = 1.0
-        detector, at = SpeechDetector(), max(at, mic.now - 1)
-        loud.clear()
+        at = mic.now  # what came until now was heard already
+
+
+async def _sound(mic: Microphone, at: int, busy: Callable[[], bool]) -> int:
+    """Wait for a voice from chunk `at` on. Returns the number of the chunk where it began."""
+    detector = SpeechDetector()
+    loud: deque[bool] = deque(maxlen=10)
+    async with aclosing(mic.listen(at)) as sound:
+        async for chunk in sound:
+            at += 1
+            if busy():
+                detector = SpeechDetector()
+                loud.clear()
+                continue
+            detector.feed(chunk)
+            loud.append(crisp_decibels(array("h", chunk)) >= LOUD_DB)
+            if detector.heard and sum(loud) >= LOUD_CHUNKS:
+                return max(0, at - LEAD_IN)
     raise RuntimeError("the microphone stopped")
 
 
