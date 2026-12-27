@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Callable, Coroutine
+import traceback
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 
 from . import hypr
 from .agent import Agent, Draft, Eyes, Talk, same_words
@@ -42,13 +43,26 @@ def _page() -> Page:
     return found[0] if found else Page(now or Window("", "", "", 0, 0, 0, 0, 0), "")
 
 
+async def _surely(work: Awaitable[object]) -> bool:
+    """Tidy up to the end, also if the user presses stop once more meanwhile. Returns whether that happened."""
+    tidying, stopped = asyncio.ensure_future(work), False
+    while not tidying.done():
+        try:
+            await asyncio.wait({tidying})
+        except asyncio.CancelledError:
+            stopped = True
+    if not tidying.cancelled() and (e := tidying.exception()):
+        print(f"tidying up: {type(e).__name__}: {e}", flush=True)
+    return stopped
+
+
 class Core:
     def __init__(self, providers: Providers, hands: DryHands,
                  show: Callable[[UiUpdate], None]) -> None:
         self.ai, self.hands, self.show = providers, hands, show
         self.goal = ""
         self.journal = Journal()
-        self.doer: Agent | None = None       # of the request that is being carried out
+        self.doer: Agent | LongTask | Errand | Learning | None = None  # of the request that is being carried out
         self.config = Config()
         self.earlier: list[str] = []
         self.task: asyncio.Task | None = None
@@ -122,8 +136,7 @@ class Core:
         await asyncio.gather(*(p.aclose() for p in self._providers()), return_exceptions=True)
 
     def _providers(self):
-        ai = self.ai
-        return [p for p in (ai.planner, ai.judge, ai.transcriber, ai.speaker, ai.vision, ai.aim, ai.thinker, ai.searcher, ai.embedder) if p]
+        return self.ai.every()
 
     async def _warm(self) -> None:
         await asyncio.gather(*(p.warm() for p in self._providers() if p is not self.ai.searcher), return_exceptions=True)
@@ -169,6 +182,7 @@ class Core:
         try:
             self.config = Config.load()
             self.journal.on = self.config.keep_log
+            self.journal.tidy()
             if self.facts:
                 self._about(self.facts.load())
             result = ""
@@ -218,7 +232,9 @@ class Core:
                 self.ui(final, text="Stopped", sub=self.stop.reason)
             else:
                 final = UiState.HIDDEN
-        except (ProviderError, OSError, RuntimeError) as e:
+        except Exception as e:  # whatever it was, the user has to hear that it ended
+            if not isinstance(e, (ProviderError, OSError, RuntimeError)):
+                traceback.print_exc()
             why = str(e)[:160] or type(e).__name__
             final = UiState.ERROR
             self.ui(final, text="Something went wrong", sub=why)
@@ -234,7 +250,7 @@ class Core:
             warming.cancel()
             self.hands.release()
             if self.mic:
-                await self.mic.close()
+                await _surely(self.mic.close())
                 self.mic = None
             if final is UiState.HIDDEN:
                 self.ui(final)
@@ -282,7 +298,7 @@ class Core:
         self.goal = goal
         self._arm()
         agent = self._agent()
-        self.doer = None if long else agent
+        self.doer = long or agent
         work = asyncio.create_task(self._work_long(long) if long else agent.run(goal, self.draft))
         heard = self._watch_for_words(self._occupied, asks_to_stop if long else lambda text: True) if self.config.interrupt != "off" else None
         try:
@@ -292,6 +308,9 @@ class Core:
                 print("interrupted: someone spoke", flush=True)
                 self.journal.add("interrupted", "someone spoke")
                 return "", heard.result()
+            if not work.done() and heard:  # it ended by itself, so words stop nothing any more
+                print(f"listening for an interruption ended: {heard.exception()}", flush=True)
+                self.ui(UiState.ACTING, label=self.heading, text=goal, sub="I cannot hear you now. Press Esc twice to stop")
             result = await work
             if not long and self.config.improve_skills and agent.site:
                 self.uses.append(Use(agent.site, goal, result, tuple(agent.on_site)))
@@ -301,12 +320,18 @@ class Core:
             for t in (work, heard):
                 if t:
                     t.cancel()
-            await asyncio.gather(*(t for t in (work, heard) if t), return_exceptions=True)
+            stopped = await _surely(asyncio.gather(*(t for t in (work, heard) if t), return_exceptions=True))
             self.hands.release()
             self._disarm()
+            if stopped:
+                raise asyncio.CancelledError
 
     def _so_far(self) -> str:
-        return self.doer.so_far() if self.doer else self.long.agent.so_far() if isinstance(self.long, Errand) else "not known"
+        match self.doer:  # not self.long, which is gone as soon as it is finished
+            case Agent(): return self.doer.so_far()
+            case Errand(): return self.doer.agent.so_far()
+            case LongTask() if self.doer.parts: return self.doer.report()
+        return "not known"
 
     def _agent(self, notes: str = "", steps: int = 15, errand: Notes | None = None) -> Agent:
         # The quick planners take the first thing that fits. In an errand it is worth a second or two more to see them all.
@@ -445,8 +470,11 @@ class Core:
 
     async def _improve(self, uses: list[Use]) -> None:
         for use in uses[-5:]:
-            if self.ai.thinker and (done := await improve(self.ai.thinker, self.ai.judge, use)):
-                print(f"skills: {done}", flush=True)
+            try:
+                if self.ai.thinker and (done := await improve(self.ai.thinker, self.ai.judge, use)):
+                    print(f"skills: {done}", flush=True)
+            except Exception as e:  # the others may still work
+                print(f"skills: {type(e).__name__}: {e}"[:300], flush=True)
 
     def _in_background(self, work: Coroutine[None, None, None], what: str) -> asyncio.Task[None]:
         async def run() -> None:

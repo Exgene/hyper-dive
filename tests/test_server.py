@@ -280,3 +280,88 @@ async def test_the_next_request_knows_what_was_done_and_okay_is_none(start, monk
     kept = journal.told()
     assert "open it  (spoken)" in kept and "act         click “Open”" in kept and "not taken as a request" in kept
     assert oct(next(journal.folder().glob("*.jsonl")).stat().st_mode)[-3:] == "600"
+
+
+async def test_stopping_twice_still_tidies_up(start, monkeypatch):
+    closed = []
+
+    class Slow(Quiet):
+        async def close(self):
+            await asyncio.sleep(0.2)
+            closed.append(1)
+    monkeypatch.setattr(core, "Microphone", Slow)
+    s, _ = await start(heard="")
+    ui = await Ui().attach()
+    ui.send("toggle")
+    await ui.until("listening")
+    ui.send("dismiss")
+    await asyncio.sleep(0.05)
+    ui.send("dismiss")
+    await ui.until("hidden")
+    assert closed
+
+
+async def test_an_error_nobody_expected_is_told(start, monkeypatch):
+    s, _ = await start(heard="")
+
+    async def fails(*_, **__):
+        raise subprocess.CalledProcessError(1, "wl-copy")
+    monkeypatch.setattr(s.core, "_carry_out", fails)
+    ui = await Ui().attach()
+    ui.send("toggle")
+    await ui.until("listening")
+    ui.send("typing"); ui.send("submit", "open it")
+    assert "wl-copy" in (await ui.until("error"))["sub"]
+
+
+async def test_what_a_finished_errand_did_is_remembered(start):
+    s, _ = await start()
+    errand = core.Errand.__new__(core.Errand)
+    errand.agent = type("Doer", (), {"so_far": lambda self: "bought milk"})()
+    s.core.doer, s.core.long = errand, None
+    assert s.core._so_far() == "bought milk"
+
+
+async def test_one_skill_that_fails_does_not_keep_the_others_back(start, monkeypatch):
+    s, _ = await start()
+    s.core.ai = replace(s.core.ai, thinker=Planner(""))
+    tried = []
+
+    async def improve(thinker, judge, use):
+        tried.append(use)
+        if use == 1:
+            raise ValueError("bad answer")
+    monkeypatch.setattr(core, "improve", improve)
+    await s.core._improve([1, 2, 3])
+    assert tried == [1, 2, 3]
+
+
+async def test_a_late_popup_knows_whether_to_take_the_keyboard(start):
+    s, _ = await start(heard="")
+    first = await Ui().attach()
+    first.send("toggle")
+    told = await first.until("listening")
+    late = await (await Ui().attach()).until("listening")
+    assert (late["grab"], late["hint"]) == (told["grab"], told["hint"]) and told["hint"]
+
+
+def test_old_logs_go_also_when_nothing_is_written_down(monkeypatch, tmp_path):
+    import os
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    journal.folder().mkdir(parents=True)
+    old, new = journal.folder() / "2020-01-01.jsonl", journal.folder() / "2020-01-02.jsonl"
+    old.write_text(""); new.write_text("")
+    os.utime(old, (0, 0))
+    journal.Journal().tidy()
+    assert not old.exists() and new.exists()
+
+
+def test_no_key_is_needed_for_a_provider_that_is_not_used():
+    from hyperdive.providers import load_providers
+    roles = dict.fromkeys(("PLANNERS", "JUDGE", "TRANSCRIBER", "VISION", "THINKERS"), "ollama:some")
+    env = {f"HYPERDIVE_{k}": v for k, v in roles.items()} | {"HYPERDIVE_SPEAK": "0", "HYPERDIVE_SEARCH": "off"}
+    from hyperdive.types import ProviderError
+    with pytest.raises(ProviderError, match="transcriber"):  # the only role that ollama cannot fill
+        load_providers(env)
+    found = load_providers(env | {"HYPERDIVE_TRANSCRIBER": "sarvam", "SARVAM_API_KEY": "x", "HYPERDIVE_EMBEDDER": "off"})
+    assert found.embedder is None and len(found.every()) == 6

@@ -42,7 +42,7 @@ class Server:
         """Keep the full picture, so a UI that connects halfway can catch up."""
         base = UiUpdate() if update.state else self.shown
         self.shown = base.model_copy(update={
-            k: v for k in ("state", "text", "sub", "label") if (v := getattr(update, k)) is not None})
+            k: v for k in ("state", "text", "sub", "label", "hint", "grab") if (v := getattr(update, k)) is not None})
 
     async def client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:

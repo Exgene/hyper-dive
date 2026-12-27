@@ -48,15 +48,20 @@ class Journal:
             path = folder() / f"{now:%Y-%m-%d}.jsonl"
             if not path.exists():
                 path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                for old in path.parent.glob("*.jsonl"):
-                    if time.time() - old.stat().st_mtime > DAYS * 86400:
-                        old.unlink()
             with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as f:
                 f.write(line + "\n")
         except OSError as e:  # a full disk must not stop a request
             print(f"the log could not be written: {e}", flush=True)
             self.on = False
 
+    def tidy(self) -> None:
+        """Old ones go, also when nothing new is written down any more."""
+        for old in folder().glob("*.jsonl"):
+            try:
+                if time.time() - old.stat().st_mtime > DAYS * 86400:
+                    old.unlink()
+            except OSError as e:
+                print(f"an old log could not be deleted: {e}", flush=True)
 
     def _without_secrets(self, text: str) -> str:
         for secret in sorted(self.secrets, key=len, reverse=True):
