@@ -448,10 +448,11 @@ class Page:
 
     def __init__(self, screen: Screen, watcher: Watcher, hands: DryHands, goal: str, judge: Judge,
                  confirm: Callable[[str, str], Awaitable[bool]], loop: asyncio.AbstractEventLoop,
-                 stop: threading.Event, act: Callable[[str], None]) -> None:
+                 stop: threading.Event, act: Callable[[str], None], never: bool = False) -> None:
         window, area = screen.active, area_of(screen)
         if not window or not area:
             raise ScriptError("there is no window to play in")
+        self.never = never
         self.window, self.area, self.screen = window, area, screen
         self.watcher, self.hands, self.goal, self.judge = watcher, hands, goal, judge
         self.confirm, self.loop, self.stop, self.act = confirm, loop, stop, act
@@ -721,6 +722,8 @@ class Page:
         checker, where = guard.Checker(screen, self.goal, self.judge), await asyncio.to_thread(self._where)
         try:
             verdict = await checker.check(command)
+            if self.never:
+                verdict = await checker.unasked(command, str(command), verdict)
             if checker.ready and checker.ready.done() and not checker.ready.exception():  # the others were judged along the way
                 for number, slot in checker.slot.items():
                     e = screen.element(number)
@@ -749,7 +752,7 @@ class Page:
 
     def _allowed(self, screen: Screen, command: Command, label: str) -> None:
         verdict = self._wait_for(self._verdict(screen, command))
-        if verdict.action == "deny" or verdict.off_goal:
+        if verdict.action == "deny" or verdict.off_goal or self.never and verdict.leave:
             raise ScriptError(f"{label} is not allowed: {verdict.why}")
         # The user asked for this game to be played, so only what cannot be taken back is worth a question.
         if verdict.action == "ask" and not verdict.always and not self._wait_for(guard.irreversible(command, screen, self.judge)):
@@ -929,6 +932,7 @@ class Player:
     address: str = ""  # of the right page, once it was found
     recall: Callable[[str], Program | None] | None = None  # what worked at an address before
     place: tuple[int, int, int, int] = (0, 0, 0, 0)
+    never: bool = False  # nobody is asked anything
     rounds: list[Round] = field(default_factory=list)
     shown: set[str] = field(default_factory=set)
 
@@ -1139,7 +1143,7 @@ class Player:
                 raise ScriptError("there is no window to play in")
             with Watcher(screen.active, FPS) as watcher:
                 page = Page(screen, watcher, self.hands, goal, self.judge, self.confirm, loop, stop,
-                            lambda label: loop.call_soon_threadsafe(self.show, label) and None)
+                            lambda label: loop.call_soon_threadsafe(self.show, label) and None, self.never)
                 page.end = time.monotonic() + seconds
                 script = Script(source, page.abilities(), seconds + 120, stop)
                 try:

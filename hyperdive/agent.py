@@ -983,6 +983,8 @@ class Agent:
         by_keys = cmd.verb == "type" and self.on_page and self._no_keyboard(self.now or screen)
         if by_keys and verdict.action == "allow":
             verdict = guard.Verdict("ask", "there is no text field, and single keys can be commands of this page")
+        if self.never:
+            verdict = await draft.checker.unasked(cmd, label, verdict)
         if self.never and verdict.action == "ask" and (verdict.off_goal or verdict.leave):
             self._record(label, "skipped", f"not done: {verdict.why}. Go on without it, or use done", barred=True)
             return "look"

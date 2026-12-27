@@ -416,7 +416,8 @@ class Core:
         if part.fast and self.ai.thinker:
             player = self.player = self.player if self.player and self.player.part == part.title else Player(
                 self.ai.thinker, self.ai.judge, self.hands, self._confirm, lambda label: self._emit("act", label), part.title,
-                find=lambda goal: self._agent(steps=12).run(goal), recall=self.memory.program if self.config.remember_plans else None)
+                find=lambda goal: self._agent(steps=12).run(goal), recall=self.memory.program if self.config.remember_plans else None,
+                never=self.config.approve == "never")
             if address := player.address or part.address:
                 await self._agent(steps=6).run(f"open {address}, unless it is already in front")
             result = await player.play(goal, notes, seconds)

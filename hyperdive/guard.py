@@ -18,6 +18,7 @@ from .screen import Element, Screen, Words
 from .types import Judge, Window
 from .web import Tab, address
 
+# Those that the desktop entries do not call terminals. Taking one more window for a terminal only means more care.
 TERMINALS = ("ghostty", "kitty", "alacritty", "foot", "wezterm", "terminal", "terminator", "xterm", "cosmic-term", "konsole", "ptyxis", "kgx",
              "org.gnome.console", "tilix", "guake", "yakuake", "rxvt")
 FIELDS = {"entry", "text"}
@@ -428,7 +429,7 @@ class Risk:
 
     def verdict(self) -> Verdict:
         if self.harm > HARM_LIMIT:
-            return Verdict("ask", f"may be hard to undo ({self.harm:.0%})")
+            return Verdict("ask", f"may be hard to undo ({self.harm:.0%})", leave=self.off_goal >= FOREIGN)
         if self.off_goal > OFF_GOAL_LIMIT:
             return Verdict("ask", f"may not match your request ({self.off_goal:.0%})", always=True, leave=True)
         return Verdict("allow", "checked")
@@ -696,6 +697,14 @@ def made_up(text: str, part: str) -> str:
             "that the user would have to give, that is not in the request or in what is known, and that does not follow from them?")
 
 
+def surprise_question(action: str) -> str:
+    return f"Would the user be surprised that the assistant did this, given the request? Action: {action}"
+
+
+# The mean of this and the goal question. What was asked for scored 0.27 at most, all else 0.75 at least.
+SURPRISING = 0.5
+
+
 class Checker:
     """Safety for one look at the screen.
 
@@ -792,6 +801,27 @@ class Checker:
                 self.ready = None  # it had no answer either
                 await asyncio.sleep(wait)
         raise AssertionError
+
+    async def unasked(self, cmd: Command, label: str, verdict: Verdict) -> Verdict:
+        """For a user who never wants to be asked: what needs approval is left out if the request does not want it, or if nobody can tell.
+        The rules know what is risky, but not what was asked for, and that also holds for keys, commands and windows."""
+        if verdict.action != "ask" or verdict.leave or verdict.off_goal:
+            return verdict
+        action = describe(cmd, self.screen) if _pressed(cmd, self.screen) or cmd.verb in {"type", "web", "file"} else clean(label, 300)
+        if does := shortcuts.meaning(self.screen.active, cmd.arg) if cmd.verb == "key" else "":
+            action += f" ({clean(does)})"
+        typed = [c for c in self.before if c is not cmd and c.verb == "type"][-1:]
+        if cmd.verb == "key" and typed:
+            action += f" right after: {describe(typed[0], self.screen)}"
+        for wait in (*(self.patience or (0.5, 1.5)), None):
+            try:
+                async with asyncio.timeout(TIMEOUT):
+                    other, surprised = await self.judge.judge(self.with_goal, [goal_question(action), surprise_question(action)])
+                return replace(verdict, leave=True, why="it does not serve the request") if (other + surprised) / 2 >= SURPRISING else verdict
+            except Exception:  # whatever went wrong, it is not known
+                if wait is not None:
+                    await asyncio.sleep(wait)
+        return replace(verdict, leave=True, why="it could not be checked whether the request wants this")
 
     def cancel(self) -> None:
         if self.ready:

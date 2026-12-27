@@ -109,7 +109,7 @@ anything on the screen. It takes about 100 MB of memory while it is on.
 - `"ask"` (the default): before anything risky.
 - `"auto"`: only before what deletes, pays, cannot be judged or looks unsafe.
 - `"never"`: before nothing at all. It deletes, pays, sends and runs commands at once, and a web page that tricks it can make it do
-  so too. What does not serve your request, and what may already have been done, is left out instead of asked about. Esc twice, the
+  so too. What does not serve your request, what may already have been done, and what cannot be checked is left out instead of asked about. Esc twice, the
   mouse and your voice still stop it. Only use it where a mistake is no disaster.
 
 ## When something goes wrong

@@ -596,6 +596,31 @@ async def test_a_text_is_typed_again_when_everything_was_selected_for_it():
     assert text[0] == "buy milk", (h.log, a.history)
 
 
+PAY = Screen(screen().windows, [Element(1, "button", "Pay 4,500", 10, 20, ("focused",)), Element(2, "button", "Continue to seats", 10, 60)])
+
+
+@pytest.mark.parametrize("plan, surprising, done", [("key enter", 0.9, False), ("key enter", 0.1, True), ("run rm -rf build", 0.9, False), ("run rm -rf build", 0.1, True),
+                                                    ("key enter", None, False)])  # None: nobody can tell
+async def test_without_asking_only_what_the_request_wants_is_risked(plan, surprising, done, monkeypatch):
+    h, f = Hands(), Fake(f"{plan}\nlook", "done ok")
+    judge = f.judge
+
+    async def answer(state, questions):
+        if any("be surprised" in q for q in questions):
+            if surprising is None:
+                raise ProviderError("busy")
+            return [surprising] * len(questions)
+        return await judge(state, questions)
+    f.judge = answer
+    a = still(f, h, lambda: PAY, yes=False, never=True)
+    await a.run("find a flight, but stop before paying")
+    assert not a.asked and bool(h.log) == done
+
+
+async def test_a_click_that_is_risky_and_not_wanted_is_both():
+    assert guard.Risk(0.9, 0.95).verdict().leave and not guard.Risk(0.9, 0.1).verdict().leave
+
+
 async def test_a_password_is_taken_out_of_the_log(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     log = Journal()
