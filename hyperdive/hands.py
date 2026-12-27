@@ -25,16 +25,22 @@ KEYS = {"ctrl": "LEFTCTRL", "control": "LEFTCTRL", "shift": "LEFTSHIFT", "alt": 
         "end": "END", "pageup": "PAGEUP", "pagedown": "PAGEDOWN", "-": "MINUS", "=": "EQUAL",
         ",": "COMMA", ".": "DOT", "/": "SLASH", ";": "SEMICOLON", "'": "APOSTROPHE",
         "[": "LEFTBRACE", "]": "RIGHTBRACE", "\\": "BACKSLASH", "`": "GRAVE"}
-KEYS |= {"plus": "EQUAL", "equal": "EQUAL", "minus": "MINUS", "comma": "COMMA", "period": "DOT", "dot": "DOT",
+KEYS |= {"equal": "EQUAL", "minus": "MINUS", "comma": "COMMA", "period": "DOT", "dot": "DOT",
          "slash": "SLASH", "insert": "INSERT", "pgdn": "PAGEDOWN", "pgup": "PAGEUP", "page_down": "PAGEDOWN", "page_up": "PAGEUP"}
 KEYS |= {c: c.upper() for c in "abcdefghijklmnopqrstuvwxyz0123456789"}
 KEYS |= {f"f{i}": f"F{i}" for i in range(1, 13)}
 
 
 def key_names(combo: str) -> list[str]:
-    names = [KEYS.get(k.strip().lower()) for k in re.sub(r"\+\+$", "+plus", combo).split("+")]
-    if not names or None in names:
-        raise ValueError(f"unknown key: {combo}")
+    names: list[str] = []
+    for key in re.sub(r"(^|\+)\+$", r"\1plus", combo.strip()).lower().split("+"):
+        key = "+" if key.strip() == "plus" else key.strip()
+        if key in SHIFTED:  # it is only there together with shift
+            names += ["LEFTSHIFT"] * ("LEFTSHIFT" not in names)
+            key = SHIFTED[key]
+        if key not in KEYS:
+            raise ValueError(f"unknown key: {combo}")
+        names += [KEYS[key]] * (KEYS[key] not in names)
     return ["KEY_" + n for n in names]
 
 
@@ -174,8 +180,11 @@ class Clipboard:
     def _write(clip: Clip) -> None:
         # wl-copy stays behind to serve the data, so it must not hold a pipe we wait on.
         hint = ["--sensitive"] if clip.sensitive else []
-        subprocess.run(["wl-copy", *hint, "--type", clip.kind], input=clip.data, check=True,
-                       timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            subprocess.run(["wl-copy", *hint, "--type", clip.kind], input=clip.data, check=True,
+                           timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (subprocess.SubprocessError, OSError) as e:
+            raise RuntimeError("the clipboard could not be written") from e
 
 
 def _run(args: list[str], check: bool = True) -> subprocess.CompletedProcess[bytes]:
@@ -327,6 +336,7 @@ class RealHands(DryHands):
             self.release()
 
     def copied(self) -> str | None:
+        self.clipboard.settled()  # shortly after typing it still holds our own text
         return self.clipboard.text()
 
     def copy(self, text: str) -> None:
@@ -392,8 +402,10 @@ class RealHands(DryHands):
     def run(self, command: str, terminal: str) -> None:
         """Run it in a new terminal window that stays open, so the user sees what happened."""
         shell = os.environ.get("SHELL", "/bin/sh")
-        # The command is one argument to the shell and is never pasted into another command line.
-        self._start(apps.in_terminal([shell, "-ic", 'eval "$1"; exec "$0" -i', shell, command], terminal))
+        # The command is never pasted into another command line. Unlike "$1", variables are written the same way in fish.
+        # `env` sets them, as the environment of a terminal that is already running is not ours.
+        after = 'eval "$HYPERDIVE_RUN"; exec env -u HYPERDIVE_RUN -u HYPERDIVE_SHELL "$HYPERDIVE_SHELL" -i'
+        self._start(apps.in_terminal(["env", f"HYPERDIVE_RUN={command}", f"HYPERDIVE_SHELL={shell}", shell, "-ic", after], terminal))
 
     def _start(self, args: list[str], **extra: str) -> None:
         subprocess.Popen(args, env=without_keys(os.environ) | extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

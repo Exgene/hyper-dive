@@ -70,7 +70,7 @@ def _native(command: str) -> str | None:
         case ["xdotool", "key", *flags, combo] if all(f.startswith("--clear") for f in flags): return f"key {combo.lower()}"
         case ["xdg-open", url] if re.match(r"https?://", url): return f"web {url}"
         case ["gtk-launch", app]: return f"open {app}"
-        case ["lp" | "lpr", *_]: return "key ctrl+p"
+        case ["lp" | "lpr", *flags] if all(f.startswith("-") for f in flags): return "key ctrl+p"  # with a file it prints that one
         case ["xclip" | "xsel" | "wl-copy", *_, "<<<", text] | ["wl-copy", text] if not text.startswith("-"): return f"copy {text}"
     return None
 
@@ -157,7 +157,7 @@ def parse_line(line: str) -> Command | None:
     if verb == "type" and not arg.strip(' "“”'):  # it would only wipe what is selected
         raise CommandError("type needs text")
     if verb == "key":
-        arg = " ".join(re.sub(r"(?<=\w)\s*\+\s*(?=\S)", "+", arg).split())
+        arg = re.sub(r"\breturn\b", "enter", " ".join(re.sub(r"(?<=\w)\s*\+\s*(?=\S)", "+", arg).split()).lower())
     if verb == "open":
         arg = " ".join(arg.split())
     if verb == "scroll":
@@ -177,8 +177,9 @@ def parse_line(line: str) -> Command | None:
     return Command(verb, arg)
 
 
-def _is_command(line: str) -> bool:
-    if line.split()[0] not in ARITY:
+def _is_command(line: str, capitals: bool = False) -> bool:
+    verb = line.split()[0]
+    if (verb.lower() if capitals else verb) not in ARITY:
         return False
     try:
         return parse_line(line) is not None
@@ -193,6 +194,7 @@ class LineParser:
         self._buf = ""
         self._spoken: Command | None = None
         self._over = False  # after done, only its own text counts
+        self._capitals = False  # the verbs come as "Say" and "Click". Otherwise a line such as "Open issues: 3" is text
 
     def feed(self, text: str) -> list[Command]:
         self._buf += text
@@ -210,10 +212,10 @@ class LineParser:
         words, spoken = line.split(), self._spoken
         if self._over:
             return []
-        if spoken and words and spoken.verb == "done" and _is_command(line):
+        if spoken and words and spoken.verb == "done" and _is_command(line, self._capitals):
             self._spoken, self._over = None, True
             return [spoken]
-        if spoken and words and (words[0] not in ARITY or spoken.verb == "done"):
+        if spoken and words and (spoken.verb == "done" or words[0] not in ARITY and not (self._capitals and _is_command(line, True))):
             if not line.strip().startswith("```"):
                 self._spoken = Command(spoken.verb, f"{spoken.arg}\n{line.strip()}".strip())
             return []
@@ -222,5 +224,5 @@ class LineParser:
         self._spoken = None
         command = parse_line(line)
         if command and command.verb in {"say", "ask", "done"}:
-            self._spoken, command = command, None
+            self._spoken, command, self._capitals = command, None, not words[0].islower()
         return [c for c in (spoken, command) if c]
