@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 
 from .hands import RealHands
 
@@ -33,11 +34,15 @@ class StopWatch:
         self.reason = self.reason or "you clicked"
 
 
-async def watch(stop: StopWatch, on_stop) -> None:
+LOOK_AGAIN = 1.0  # seconds between two looks for devices that were plugged in
+GONE = 5.0  # seconds that the last keyboard may be away, as when a wireless one wakes up
+
+
+async def watch(stop: StopWatch, on_stop: Callable[[], object]) -> None:
     import evdev
     from evdev import ecodes as e
 
-    async def follow(dev):
+    async def follow(dev: evdev.InputDevice) -> None:
         absolute: dict[int, int] = {}
         async for ev in dev.async_read_loop():
             now = time.monotonic()
@@ -52,20 +57,54 @@ async def watch(stop: StopWatch, on_stop) -> None:
                 absolute.clear()  # finger lifted: next touch is a jump, not motion
             elif ev.type == e.EV_ABS and ev.code in (e.ABS_X, e.ABS_Y):
                 if e.BTN_TOUCH in dev.capabilities().get(e.EV_KEY, []):
-                    last = absolute.get(ev.code)
-                    absolute[ev.code] = ev.value
-                    if last is not None:
-                        stop.motion((ev.value - last) // 4, now)
+                    last = absolute.setdefault(ev.code, ev.value)
+                    if steps := int((ev.value - last) / 4):  # what is left over counts with the next one, in both directions
+                        absolute[ev.code] = last + 4 * steps
+                        stop.motion(steps, now)
+            if stop.reason:
+                return
+
+    following: dict[str, tuple[evdev.InputDevice, asyncio.Task[None]]] = {}
+    keyboards: set[str] = set()
+    ignored: set[str] = set()  # our own
+    keyboard_at: float | None = None
+    try:
+        while True:
+            for path, (dev, task) in list(following.items()):
+                if task.done():  # unplugged, so it may come back under the same name
+                    task.exception()
+                    dev.close()
+                    del following[path]
+                    keyboards.discard(path)
+            there = set(evdev.list_devices())
+            ignored &= there
+            for path in there - following.keys() - ignored:
+                try:
+                    dev = evdev.InputDevice(path)
+                except OSError:  # gone again, or not ours to read yet
+                    continue
+                if dev.name == RealHands.NAME:
+                    dev.close()
+                    ignored.add(path)
+                else:
+                    following[path] = dev, asyncio.create_task(follow(dev))
+                    if e.KEY_ESC in dev.capabilities().get(e.EV_KEY, []):
+                        keyboards.add(path)
+            now = time.monotonic()
+            if keyboards:
+                keyboard_at = now
+            elif keyboard_at is None or now - keyboard_at > GONE:
+                raise RuntimeError("cannot read your keyboard, so emergency stop would not work")
+            if following:
+                await asyncio.wait({task for _, task in following.values()}, timeout=LOOK_AGAIN, return_when=asyncio.FIRST_COMPLETED)
+            else:
+                await asyncio.sleep(LOOK_AGAIN)
             if stop.reason:
                 on_stop()
                 return
-
-    devices = [evdev.InputDevice(p) for p in evdev.list_devices()]
-    devices = [d for d in devices if d.name != RealHands.NAME]
-    if not any(e.KEY_ESC in d.capabilities().get(e.EV_KEY, []) for d in devices):
-        raise RuntimeError("cannot read your keyboard, so emergency stop would not work")
-    try:
-        await asyncio.gather(*(follow(d) for d in devices), return_exceptions=True)
     finally:
-        for d in devices:
-            d.close()
+        for dev, task in following.values():
+            task.cancel()
+        await asyncio.gather(*(task for _, task in following.values()), return_exceptions=True)
+        for dev, _ in following.values():
+            dev.close()
