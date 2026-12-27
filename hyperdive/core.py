@@ -560,6 +560,8 @@ class Core:
     # agent callbacks
 
     def _emit(self, kind: str, text: str) -> None:
+        if kind == "secret":
+            return self.journal.hide(text)
         if kind != "target":
             self.journal.add(kind, text)
         if kind == "act":

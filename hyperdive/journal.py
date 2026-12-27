@@ -15,6 +15,7 @@ from pydantic import BaseModel, ValidationError
 
 DAYS = 7
 LONGEST = 600  # characters of one entry
+SHORTEST = 3   # of a password that is looked for: less would be in every other word
 
 
 class Entry(BaseModel):
@@ -32,6 +33,7 @@ class Journal:
     def __init__(self) -> None:
         self.on = False
         self.request = 0
+        self.secrets: set[str] = set()
 
     def asked(self, goal: str, how: str) -> None:
         self.request += 1
@@ -41,7 +43,7 @@ class Journal:
         if not self.on:
             return
         now = datetime.now()
-        line = Entry(at=now, request=self.request, kind=kind, text=text[:LONGEST]).model_dump_json()
+        line = Entry(at=now, request=self.request, kind=kind, text=self._without_secrets(text)[:LONGEST]).model_dump_json()
         try:
             path = folder() / f"{now:%Y-%m-%d}.jsonl"
             if not path.exists():
@@ -56,13 +58,40 @@ class Journal:
             self.on = False
 
 
+    def _without_secrets(self, text: str) -> str:
+        for secret in sorted(self.secrets, key=len, reverse=True):
+            text = text.replace(secret, "(hidden)")
+        return text
+
+    def hide(self, secret: str) -> None:
+        """A password: it is not written down from now on, and taken out where it stands already, as in the request or an answer."""
+        if len(secret := secret.strip()) < SHORTEST or secret in self.secrets:
+            return
+        self.secrets.add(secret)
+        path = folder() / f"{datetime.now():%Y-%m-%d}.jsonl"
+        if not self.on or not path.exists():
+            return
+        lines = [e.model_copy(update={"text": self._without_secrets(e.text)}).model_dump_json() for e in _read(path)]
+        new = path.with_suffix(".new")
+        try:
+            with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.write("".join(line + "\n" for line in lines))
+            new.replace(path)
+        except OSError as e:
+            print(f"a password could not be taken out of the log: {e}", flush=True)
+
+
+def _read(path: Path) -> Iterator[Entry]:
+    for line in path.read_text().splitlines():
+        try:
+            yield Entry.model_validate_json(line)
+        except ValidationError:  # the computer was turned off in the middle of it
+            continue
+
+
 def entries() -> Iterator[Entry]:
     for path in sorted(folder().glob("*.jsonl")):
-        for line in path.read_text().splitlines():
-            try:
-                yield Entry.model_validate_json(line)
-            except ValidationError:  # the computer was turned off in the middle of it
-                continue
+        yield from _read(path)
 
 
 def told(last: int = 20, repeats: bool = False) -> str:

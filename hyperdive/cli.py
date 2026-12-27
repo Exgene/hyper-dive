@@ -17,7 +17,7 @@ ICONS = {"act": "→", "say": "💬", "deny": "✋", "error": "!", "time": "·"}
 
 
 def emit(kind: str, text: str) -> None:
-    if kind in {"target", "note", "plan"}:
+    if kind in {"target", "note", "plan", "secret"}:
         return
     print(f"{ICONS.get(kind, ' ')} {text}", flush=True)
 

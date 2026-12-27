@@ -4,8 +4,9 @@ from dataclasses import replace
 
 import pytest
 
-from hyperdive import agent as agents, picture
+from hyperdive import agent as agents, guard, picture
 from hyperdive.agent import Agent, Draft, Eyes
+from hyperdive.journal import Journal, told
 from hyperdive.hands import DryHands
 from hyperdive.screen import Element, Screen, Words
 from hyperdive.apps import App, Opened
@@ -593,3 +594,16 @@ async def test_a_text_is_typed_again_when_everything_was_selected_for_it():
     a = still(f, h, look, never=True)
     await a.run("change the note to buy milk")
     assert text[0] == "buy milk", (h.log, a.history)
+
+
+async def test_a_password_is_taken_out_of_the_log(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    log = Journal()
+    log.on = True
+    log.asked("sign in with the password hunter22", "spoken")
+    look = Screen(screen().windows, [Element(1, "password text", "Password", 10, 20, ("focused",))])
+    f, h = Fake("type hunter22\nlook", "done ok"), Hands()
+    a = still(f, h, lambda: look, never=True)
+    a.emit = lambda kind, text: log.hide(text) if kind == "secret" else log.add(kind, text)
+    await a.run("sign in with the password hunter22")
+    assert ("type", "hunter22") in h.log and "sign in with" in told() and "hunter22" not in told()

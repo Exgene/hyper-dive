@@ -731,6 +731,8 @@ class Agent:
             async for item in draft.commands():
                 cmd = item.command
                 self.now = self.now or draft.screen
+                if cmd.verb == "type" and self._asks_password():
+                    self.emit("secret", cmd.arg)  # first of all, so that nothing below writes it down
                 self.emit("plan", self._covered(str(cmd)))
                 self.picture, self.photo = self.picture or draft.image, draft.photo
                 # Numbers go stale once something was clicked, unless everything is still where it was, as on a keypad.
@@ -767,10 +769,12 @@ class Agent:
         self.emit("note", self._covered(f"{label}: not asked about, although {why}"))
         return True
 
+    def _asks_password(self) -> bool:
+        return self.now is not None and any(e.role == "password text" for e in self.now.elements)
+
     def _covered(self, text: str) -> str:
         """For the log: never what was typed while a password is asked for."""
-        asked = self.now and any(e.role == "password text" for e in self.now.elements)
-        return "type (hidden)" if asked and text.startswith("type ") else text
+        return "type (hidden)" if self._asks_password() and text.startswith("type ") else text
 
     def _record(self, label: str, kind: Kind, fact: str, barred: bool = False) -> Outcome:
         outcome = Outcome(label, kind, fact, label.partition(" ")[0], self.risky, barred)
@@ -986,10 +990,10 @@ class Agent:
             and not await guard.irreversible(cmd, screen, self.judge, (*draft.recent, *self.recent)[-3:])
         if verdict.action == "ask" and not alone and not await self.confirm(label, verdict.why):
             verdict = guard.Verdict("deny", "you said no")
-            self.emit("deny", f"{label}: {verdict.why}")
+            self.emit("deny", f"{self._covered(label)}: {verdict.why}")
             return f"stopped: {label} was not approved" + (f". {self._account()}" if self.errand else "")
         if verdict.action == "deny":
-            self.emit("deny", f"{label}: {verdict.why}")
+            self.emit("deny", f"{self._covered(label)}: {verdict.why}")
             self._record(label, "failed", f"REFUSED ({verdict.why})")
             return "look"
         # Checks and confirmations take time: make sure the same window is still in front.
@@ -1014,7 +1018,7 @@ class Agent:
         if self.began:
             self.emit("time", f"first action {1000 * (time.monotonic() - self.began):.0f} ms")
             self.began = 0.0
-        self.emit("act", label)
+        self.emit("act", self._covered(label))
         if target:
             self.emit("target", f"{target.x},{target.y}")
         self.native = False
