@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from enum import StrEnum
 from typing import Literal, Protocol
 
@@ -90,6 +90,10 @@ class Providers:
     thinker: Planner | None = None  # works out long tasks; may be slower than the planner. Its text is not commands
     searcher: Searcher | None = None  # looks things up for long tasks
     embedder: Embedder | None = None  # finds facts about the user by meaning
+
+    def every(self) -> list[Planner | Judge | Transcriber | Speaker | Searcher | Embedder]:
+        """Those that are in use."""
+        return [p for p in (getattr(self, f.name) for f in fields(self)) if p]
 
 
 @dataclass(frozen=True)

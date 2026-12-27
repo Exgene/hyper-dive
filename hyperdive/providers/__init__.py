@@ -37,4 +37,4 @@ def load_providers(env: Env = os.environ) -> Providers:
         searcher=InTurn([require(find(c.provider, env).searcher, "searcher", c)(c, env) for c in s.search])
         if s.search else None,
         embedder=require(find(s.embedder.provider, env).embedder, "embedder", s.embedder)(s.embedder, env)
-        if find(s.embedder.provider, env).embedder else None)
+        if s.embedder else None)

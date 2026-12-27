@@ -99,7 +99,7 @@ async def do(args) -> int:
                       talk=Talk(config.answers_in), terminal=config.terminal,
                       eyes=Eyes(ai.vision, aim=ai.aim, fps=config.vision_fps,
                                 pixels=config.vision_coordinates == "pixels")
-                      if ai.vision else None, auto=config.approve == "auto", never=config.approve == "never")
+                      if ai.vision and config.pictures else None, auto=config.approve == "auto", never=config.approve == "never")
         task = asyncio.create_task(agent.run(goal))
         if not hands.dry:
             arm()
@@ -116,9 +116,7 @@ async def do(args) -> int:
         if watcher:
             watcher.cancel()
         hands.close()
-        for p in (ai.planner, ai.judge, ai.transcriber, ai.speaker, ai.vision, ai.aim):
-            if p:
-                await p.aclose()
+        await asyncio.gather(*(p.aclose() for p in ai.every()), return_exceptions=True)
 
 
 def main() -> None:

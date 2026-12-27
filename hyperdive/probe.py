@@ -1,6 +1,7 @@
 """Are the chosen providers fast enough to feel live? Measures the calls the agent depends on."""
 from __future__ import annotations
 
+import asyncio
 import statistics
 import time
 from collections.abc import AsyncGenerator
@@ -81,8 +82,4 @@ async def run(rounds: int = 5) -> None:
         print(f"{'Judge':10}{statistics.median(times):>13.0f} ms{max(times):>9.0f} ms   "
               f"irreversible={risks[0]:.2f}, off_goal={risks[1]:.2f}")
     finally:
-        await ai.planner.aclose()
-        await ai.judge.aclose()
-        await ai.transcriber.aclose()
-        if ai.speaker:
-            await ai.speaker.aclose()
+        await asyncio.gather(*(p.aclose() for p in ai.every()), return_exceptions=True)

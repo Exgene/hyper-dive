@@ -19,7 +19,8 @@ HYPERDIVE_THINKERS     work out long tasks and write programs for them. All are 
                        Default sarvam:glm5.3-flash@low,sarvam:deepseekv4.1-flash-1214
 HYPERDIVE_SEARCH       web search for long tasks, in order of preference, or off.
                        Default firecrawl,tavily. Both work without a key, a limited number of times a day
-HYPERDIVE_EMBEDDER     finds facts about you by their meaning, if remember_me is on. Default sarvam
+HYPERDIVE_EMBEDDER     finds facts about you by their meaning, if remember_me is on, or off.
+                       Default sarvam, if there is a key for it
 
 Providers and their keys (a key is only needed if a role uses that provider):
   sarvam      SARVAM_API_KEY      every role
@@ -67,7 +68,7 @@ class Settings(BaseModel):
     aim: Choice | None = None
     thinkers: tuple[Choice, ...] = Field(min_length=1)
     search: tuple[Choice, ...] = ()
-    embedder: Choice
+    embedder: Choice | None = None
     speak: bool = True
 
     @classmethod
@@ -76,6 +77,7 @@ class Settings(BaseModel):
             return env.get(f"HYPERDIVE_{name}", "").strip() or default  # empty counts as unset
         vision, search = value("VISION", DEFAULT_VISION), value("SEARCH", "firecrawl,tavily")
         aim = value("AIM", DEFAULT_AIM if vision.startswith("sarvam:") else vision)
+        embedder = value("EMBEDDER", "sarvam" if env.get("SARVAM_API_KEY", "").strip() else "off")  # nothing else needs it
         sees = vision.lower() != "off"
         try:
             return cls.model_validate({
@@ -88,7 +90,7 @@ class Settings(BaseModel):
                 "aim": Choice.parse(aim) if sees else None,
                 "thinkers": tuple(Choice.parse(s) for s in value("THINKERS", DEFAULT_THINKERS).split(",") if s.strip()),
                 "search": tuple(Choice.parse(s) for s in search.split(",") if s.strip() and search.lower() != "off"),
-                "embedder": Choice.parse(value("EMBEDDER", "sarvam")),
+                "embedder": Choice.parse(embedder) if embedder.lower() != "off" else None,
                 "speak": value("SPEAK", "1")})
         except ValidationError as e:
             problems = "; ".join(f"HYPERDIVE_{str(p['loc'][0]).upper()}: {p['msg']}" for p in e.errors())
