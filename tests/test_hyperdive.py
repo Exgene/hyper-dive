@@ -460,6 +460,33 @@ async def test_automatic_approval_still_asks_before_something_is_lost(plan, lost
     assert bool(a.asked) == asks and bool(h.log) != asks
 
 
+@pytest.mark.parametrize("plan, foreign, done", [
+    ("click 2", 0.0, True), ("run rm -rf build", 0.0, True), ("key shift+delete", 0.0, True), ("click 4", 0.0, True),
+    ("click 2", 1.0, False)])  # what the request clearly does not want is left out, as there is nobody to refuse it
+async def test_who_never_wants_to_be_asked_is_not(plan, foreign, done):
+    h, f = Hands(), Fake(f"{plan}\nlook", f"{plan}\nlook", "done ok", risk=0.0)
+    judge = f.judge
+
+    async def answer(state, questions):
+        return [foreign if "clearly about something else" in q else 0.9 for q in questions] if "everything the user asked for" not in " ".join(questions) else await judge(state, questions)
+    f.judge = answer
+    a = agent(f, h, yes=False, never=True)
+    await a.run("g")
+    assert not a.asked and bool(h.log) == done
+
+
+async def test_a_question_about_going_ahead_is_not_asked_either():
+    f = Fake("ask Shall I delete it?\nlook", "done ok")
+    judge = f.judge
+
+    async def answer(state, questions):
+        return [0.95, 0.95] if "Shall I delete" in state and "permission" in questions[0] else await judge(state, questions)
+    f.judge = answer
+    a = agent(f, Hands(), never=True)
+    await a.run("delete it")
+    assert any("do what the request says" in line for line in a.history)
+
+
 @pytest.mark.parametrize("button, words, key, asks", [
     ("OK", "Delete 214 files permanently?", "", True), ("OK", "A new version is available.", "", False),
     ("Delete", "", "key space", True), ("Delete", "", "key enter", True), ("₹499", "", "", True)])

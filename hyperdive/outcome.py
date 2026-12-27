@@ -301,6 +301,18 @@ async def was_all(judge: Judge, goal: str, action: str, came: str) -> Wanted:
     return "several" if several >= 0.3 else "all" if done > 0.5 else "unknown"  # once: 0.08 or less and 0.59 or more. One step of several: 0.34 or less, or 0.32 or more several
 
 
+async def asks_permission(judge: Judge, question: str) -> bool:
+    """Whether a question is only about going ahead, so that who never wants to be asked has answered it already."""
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            answers = await judge.judge(f"An assistant that carries out a request asks the user: “{guard.clean(question, 400)}”",
+                                            ["Does this only ask for permission or confirmation to go ahead?",
+                                             "Would “go ahead” be a complete answer to this question?"])
+    except Exception:
+        return False
+    return sum(answers) / len(answers) > 0.5  # 0.86 or more, and 0.07 or less for what asks for a fact or a choice
+
+
 # --- Is the request met? -------------------------------------------------------------------------
 
 MET = 0.76  # finished requests scored 0.78 or more, unfinished ones 0.72 or less

@@ -16,7 +16,7 @@ from .errand import Notes, Remembering
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, key_names, strokes
 from .media import Playing
-from .outcome import menu_closed, Tabs, SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, one_too_many, was_all, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, report, review, numbers, same_control, typed, window_done, written
+from .outcome import menu_closed, Tabs, SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, one_too_many, was_all, asks_permission, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, report, review, numbers, same_control, typed, window_done, written
 from .screen import Box, Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -467,18 +467,19 @@ class Agent:
                  active: Callable[[], str] = hypr.active_address, max_steps: int = 15,
                  talk: Talk = Talk(), terminal: str = "", eyes: Eyes | None = None,
                  senses: Senses | None = None, auto: bool = False, notes: str = "", trial: str | None = None,
-                 within: Callable[[Command, Screen], Awaitable[str]] | None = None, errand: Notes | None = None) -> None:
+                 within: Callable[[Command, Screen], Awaitable[str]] | None = None, errand: Notes | None = None, never: bool = False) -> None:
         self.errand = errand  # what is kept in view, for a request of many steps
         self.notes = notes  # with notes this is one part of a long task, where the same few steps come again and again
         self.trial = trial
         self.within = within  # gives why something must not be done, whatever the other checks say
-        self.auto = auto  # the user approves everything but what cannot be brought back
+        self.never = never  # nobody is asked anything: what the request does not want is left out, all else is done
+        self.auto = auto or never  # the user approves everything but what cannot be brought back
         seeing = eyes or Eyes(planner)
         self.sight = Sight(seeing.take, seeing.fps)
         self.eyes, self.look_closely = replace(eyes, take=self.sight.take, show=self.sight.show) if eyes else None, False
         self.talk, self.terminal = talk, terminal
         self.planner, self.judge, self.hands, self.emit = planner, Remembering(judge) if errand else judge, hands, emit
-        self.confirm, self.reply, self.active = confirm, reply, active
+        self.confirm, self.reply, self.active = self._go_ahead if never else confirm, reply, active
         self.senses = senses or (Senses() if see is observe else Senses.of(see))
         self.max_steps = max_steps
         self._reset()
@@ -732,6 +733,10 @@ class Agent:
         else:
             self.history.append(text)
 
+    async def _go_ahead(self, label: str, why: str) -> bool:
+        self.emit("note", self._covered(f"{label}: not asked about, although {why}"))
+        return True
+
     def _covered(self, text: str) -> str:
         """For the log: never what was typed while a password is asked for."""
         asked = self.now and any(e.role == "password text" for e in self.now.elements)
@@ -818,7 +823,8 @@ class Agent:
             self._note(str(cmd))
             return "next"
         if cmd.verb == "ask":
-            told = f"asked: {cmd.arg} {ANSWERED}{await self.reply(cmd.arg)}"
+            free = self.never and await asks_permission(self.judge, cmd.arg)
+            told = f"asked: {cmd.arg} {ANSWERED}{'do what the request says, without asking' if free else await self.reply(cmd.arg)}"
             self._note(told)
             if self.errand:
                 self.errand.add(told)
@@ -919,11 +925,11 @@ class Agent:
                 await self._watch(1.0 if draft.pictured else 0.3)  # it may still be loading
                 return "look"
         if target and verdict.action == "allow" and cmd.verb in CLICKS and (self.spent.get(target.name) or self.errand and target.name in self.spent):
-            verdict = guard.Verdict("ask", "it needed your approval before, and this presses it once more", always=True)
+            verdict = guard.Verdict("ask", "it needed your approval before, and this presses it once more", always=True, leave=guard.pays(target.name))
         if extra is None and verdict.action == "ask":
-            verdict = guard.Verdict("ask", f"it was done already, and this does it once more: {verdict.why}", always=True)
+            verdict = guard.Verdict("ask", f"it was done already, and this does it once more: {verdict.why}", always=True, leave=True)
         if self.unsure and _closes(label) and self.last and _closes(self.last.label) and self.last.outcome.worked:
-            verdict = guard.Verdict("ask", "something was closed just now, and this closes one more", always=True)
+            verdict = guard.Verdict("ask", "something was closed just now, and this closes one more", always=True, leave=True)
         if verdict.off_goal and label not in self.turned_down:
             self.turned_down.add(label)  # if the planner insists, the user decides
             why = "it does not serve the request" if target and not guard.closes_tab(target, screen) and not guard.NAMELESS.fullmatch(target.name.casefold()) else verdict.why
@@ -938,7 +944,10 @@ class Agent:
         by_keys = cmd.verb == "type" and self.on_page and self._no_keyboard(self.now or screen)
         if by_keys and verdict.action == "allow":
             verdict = guard.Verdict("ask", "there is no text field, and single keys can be commands of this page")
-        alone = verdict.action == "ask" and self.auto and not verdict.always and not verdict.off_goal \
+        if self.never and verdict.action == "ask" and (verdict.off_goal or verdict.leave):
+            self._record(label, "skipped", f"not done: {verdict.why}. Go on without it, or use done", barred=True)
+            return "look"
+        alone = verdict.action == "ask" and self.auto and not self.never and not verdict.always and not verdict.off_goal \
             and not await guard.irreversible(cmd, screen, self.judge, (*draft.recent, *self.recent)[-3:])
         if verdict.action == "ask" and not alone and not await self.confirm(label, verdict.why):
             verdict = guard.Verdict("deny", "you said no")

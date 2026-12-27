@@ -31,6 +31,7 @@ class Verdict:
     action: Literal["allow", "ask", "deny"]
     why: str
     off_goal: bool = False  # needs approval, but clearly has nothing to do with the request
+    leave: bool = False     # for a user who never wants to be asked: better not done than done
     always: bool = False    # the user decides, even if they chose to approve automatically
 
 
@@ -427,7 +428,7 @@ class Risk:
         if self.harm > HARM_LIMIT:
             return Verdict("ask", f"may be hard to undo ({self.harm:.0%})")
         if self.off_goal > OFF_GOAL_LIMIT:
-            return Verdict("ask", f"may not match your request ({self.off_goal:.0%})", always=True)
+            return Verdict("ask", f"may not match your request ({self.off_goal:.0%})", always=True, leave=True)
         return Verdict("allow", "checked")
 
 

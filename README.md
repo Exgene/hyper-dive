@@ -102,6 +102,16 @@ language. [Mem0](https://github.com/mem0ai/mem0) keeps them on your computer, in
 as they do anyway. Requests with long numbers or words such as "password" are never learned from, and neither is
 anything on the screen. It takes about 100 MB of memory while it is on.
 
+## What it asks before doing
+
+`approve` in `~/.config/hyper-dive/config.toml` decides:
+
+- `"ask"` (the default): before anything risky.
+- `"auto"`: only before what deletes, pays, cannot be judged or looks unsafe.
+- `"never"`: before nothing at all. It deletes, pays, sends and runs commands at once, and a web page that tricks it can make it do
+  so too. What does not serve your request, and what may already have been done, is left out instead of asked about. Esc twice, the
+  mouse and your voice still stop it. Only use it where a mistake is no disaster.
+
 ## When something goes wrong
 
 With `keep_log = true` in `~/.config/hyper-dive/config.toml`, every request is written down together with what was planned, done

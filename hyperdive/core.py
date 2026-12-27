@@ -312,7 +312,7 @@ class Core:
         # The quick planners take the first thing that fits. In an errand it is worth a second or two more to see them all.
         return Agent(self.ai.thinker if errand and self.ai.thinker else self.ai.planner, self.ai.judge, self.hands, self._emit, self._confirm, self._reply,
                      see=observe, active=hypr.active_address, talk=self._talk(), max_steps=steps,
-                     terminal=self.config.terminal, eyes=self._eyes(), auto=self.config.approve == "auto", notes=notes, errand=errand)
+                     terminal=self.config.terminal, eyes=self._eyes(), auto=self.config.approve == "auto", never=self.config.approve == "never", notes=notes, errand=errand)
 
     async def _long_task(self, goal: str) -> LongTask | Errand | Learning | None:
         if not self.config.long_tasks or not self.ai.thinker:
@@ -574,6 +574,9 @@ class Core:
             print(text, flush=True)
 
     async def _confirm(self, label: str, why: str) -> bool:
+        if self.config.approve == "never":
+            self.journal.add("question", f"{label} ({why}): not asked, went ahead")
+            return True
         self._disarm()  # moving the mouse to the button must not count as "stop"
         self.answer = asyncio.get_running_loop().create_future()
         self.ui(UiState.CONFIRM, text=label, sub=why)

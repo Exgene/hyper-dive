@@ -46,6 +46,8 @@ async def do(args) -> int:
     stop, watcher = StopWatch(config.stop_on_mouse), None
 
     async def approve(label: str, why: str) -> bool:
+        if config.approve == "never" and not hands.dry:
+            return True
         if hands.dry:
             emit("deny", f"would ask you first: {label} ({why})")
             return True
@@ -97,7 +99,7 @@ async def do(args) -> int:
                       talk=Talk(config.answers_in), terminal=config.terminal,
                       eyes=Eyes(ai.vision, aim=ai.aim, fps=config.vision_fps,
                                 pixels=config.vision_coordinates == "pixels")
-                      if ai.vision else None)
+                      if ai.vision else None, auto=config.approve == "auto", never=config.approve == "never")
         task = asyncio.create_task(agent.run(goal))
         if not hands.dry:
             arm()
