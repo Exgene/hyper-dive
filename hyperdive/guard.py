@@ -253,11 +253,17 @@ def _web_rules(text: str, screen: Screen, tabs: Sequence[Tab], goal: str) -> Ver
         return Verdict("ask", reason, always=True)
     if url:
         parts = urlsplit(url)
-        labels = (parts.hostname or "").split(".")
-        named = max(labels[:-1] or labels, key=len)
-        if parts.path in {"", "/"} and not parts.query and not parts.fragment and named in "".join(_words(goal)):
+        # All of it and in whole words: google.evil.io is not Google, and an "x" somewhere in the request does not mean x.com.
+        labels = (parts.hostname or "").removeprefix("www.").split(".")
+        if parts.path in {"", "/"} and not parts.query and not parts.fragment and all(_named(label, _words(goal)) for label in labels[:-1] or labels):
             return Verdict("allow", "the page you named")
     return None
+
+
+def _named(label: str, said: list[str]) -> bool:
+    """Whether this part of an address is a word of the request, or several that follow each other: "human benchmark"."""
+    label = label.replace("-", "")
+    return any("".join(said[i:j]) == label for i in range(len(said)) for j in range(i + 1, min(len(said), i + 5) + 1))
 
 
 def _words(text: str) -> list[str]:
