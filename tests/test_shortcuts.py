@@ -1,4 +1,5 @@
 """The user's own keys: against a real tmux that is not theirs, and settings files as people write them."""
+from dataclasses import replace
 import asyncio
 import os
 import pty
@@ -10,7 +11,8 @@ import pytest
 
 from hyperdive.agent import Agent
 from hyperdive.hands import DryHands
-from hyperdive import guard, shortcuts, tmux
+from hyperdive.outcome import Senses
+from hyperdive import guard, heard, shortcuts, tmux
 from hyperdive.commands import parse_line
 from hyperdive.screen import Screen
 from hyperdive.types import ProviderError, Window
@@ -183,3 +185,40 @@ def test_what_was_said_in_a_terminal_is_said_once(terminal):
     said = asyncio.run(asyncio.wait_for(run.run("say hello there to the chat in the other session"), 25))
     shown = subprocess.run(["tmux", "capture-pane", "-p", "-t", "other:0"], capture_output=True, text=True).stdout
     assert shown.count("got hello there") == 1 and "typed and entered" in said
+
+
+def test_a_program_in_a_terminal_is_found_from_elsewhere_and_by_a_misheard_name(terminal):
+    window, press = terminal
+    subprocess.run(["tmux", "new-session", "-d", "-s", "other", "-n", "claude", "while read -r line; do echo got $line; done"], check=True)
+    chat, front, told = Window("0x9", "browser", "Claude", 2, 0, 0, 1, 1), ["0x9"], []
+
+    class Hands(DryHands):
+        def focus(self, address): front[0] = address
+        def type(self, text, terminal=False): press(text.encode()) if terminal else told.append("typed in the wrong place")
+        def key(self, combo): press(b"\r")
+
+    class Model:
+        async def stream(self, messages):
+            told.append(messages[-1].content)
+            yield "go w2 other:0\ntype hello\nkey enter\nlook" if front[0] == "0x9" else "done said" if "typed and entered" in told[-1] else "type hello\nkey enter\nlook"
+
+        async def judge(self, state, questions):
+            return [0.0] * len(questions)
+
+    async def yes(*_): return True
+
+    def see():
+        return Screen([replace(w, active=w.address == front[0]) for w in (chat, window)], [])
+    senses = replace(Senses.of(see), running=shortcuts.running)
+    run = Agent(Model(), Model(), Hands(), lambda *_: None, yes, yes, see=see, active=lambda: front[0], never=True, senses=senses)
+    asyncio.run(asyncio.wait_for(run.run("say hello to claude in TeamX"), 25))
+    assert "go w2 other:0    (tmux: claude" in told[0] and "claude in tmux (misheard as “TeamX”)" in told[0]
+    shown = subprocess.run(["tmux", "capture-pane", "-p", "-t", "other:0"], capture_output=True, text=True).stdout
+    assert shown.count("got hello") == 1 and "typed in the wrong place" not in told
+
+
+@pytest.mark.parametrize("text, meant", [
+    ("tell that Claude in TeamX", {"TeamX": "tmux"}), ("open it in Team X please", {"Team X": "tmux"}), ("ask Cloud Code to fix it", {"Cloud": "claude"}),
+    ("could you go to tmux", {}), ("Could you play a song", {}), ("fix it in the Hyper Drive", {})])
+def test_only_what_is_written_like_a_name_may_be_misheard(text, meant):
+    assert heard.meant(text, ["tmux", "claude", "helium"]) == meant

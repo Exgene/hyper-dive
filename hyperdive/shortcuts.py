@@ -20,7 +20,7 @@ import os
 import re
 import subprocess
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -195,6 +195,44 @@ def programs_in(window: Window) -> set[str]:
     return found | ({tmux.program(shown)} if (shown := tmux.client(window)) else set())
 
 
+def _in_front(window: Window) -> list[str]:
+    """The program that has the keyboard on each terminal of this window. Never what it shows."""
+    parents: dict[int, list[tuple[int, str, bool]]] = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            head, _, rest = stat.read_text().rpartition(")")
+        except OSError:  # it has just ended
+            continue
+        pid, _, name = head.partition(" (")
+        facts = rest.split()  # state, parent, group, session, terminal, group in front
+        parents.setdefault(int(facts[1]), []).append((int(pid), name, facts[2] == facts[5] == pid))
+    found, waiting = list[str](), [window.pid]
+    while waiting:
+        for pid, name, front in parents.get(waiting.pop(), []):
+            found += [name] if front else []
+            waiting.append(pid)
+    return found
+
+
+@dataclass(frozen=True)
+class Inside:
+    """A program in a terminal, and what `go` needs to show it. Empty if it is in front in its window."""
+    program: str
+    place: str = ""
+
+
+def running(windows: Sequence[Window]) -> dict[str, list[Inside]]:
+    """What runs in each of these terminals, by the address of the window. A title seldom says it."""
+    found = {}
+    for window in windows:
+        shown = tmux.client(window)
+        inside = [Inside(what, place) for place, what in list(tmux.places(shown).items())[:MOST]] if shown else []
+        inside += [Inside(name) for name in dict.fromkeys(_in_front(window)) if not name.startswith("tmux")]
+        if inside:
+            found[window.address] = inside
+    return found
+
+
 def _described(window: Window) -> list[Own]:
     path = _config() / "hyper-dive" / "shortcuts.toml"
     try:
@@ -245,6 +283,14 @@ def meaning(window: Window | None, press: str) -> str:
 
 def state(window: Window | None) -> str:
     return "; ".join(own.state for own in of(window) if own.state)
+
+
+def has(window: Window | None, place: str) -> bool:
+    return any(place in own.places() for own in of(window))
+
+
+def shows(window: Window | None, place: str) -> bool:
+    return any(own.places().get(place, "").endswith(", in front now") for own in of(window))
 
 
 def go(window: Window | None, place: str) -> str:

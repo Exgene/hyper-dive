@@ -168,6 +168,9 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
         return _run_rules(cmd.arg)
     if cmd.verb == "close":
         return Verdict("ask", "unsaved work in it could be lost")
+    if cmd.verb == "go" and " " in cmd.arg:
+        window = screen.window(cmd.arg.split()[0])
+        return Verdict("allow", "only shows something else") if window else Verdict("deny", f"no window {cmd.arg}")
     if screen.blocked and cmd.verb not in {"focus", "workspace", "open", "media"}:
         return Verdict("deny", "a private app is in front")
     if cmd.verb == "go":

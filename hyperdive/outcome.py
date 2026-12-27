@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from . import guard, hypr, media, screen as screens, web
+from . import guard, hypr, media, screen as screens, web, shortcuts
 from .commands import Command
 from .screen import Element, Node, Screen
 from .types import ChatMessage, Judge, Planner, Window
@@ -55,12 +55,13 @@ class Senses:
     sizes: Callable[[Sequence[screens.Node]], list[screens.Box | None]] = screens.sizes
     locate: Callable[[str], screens.Box | None] = screens.locate
     pages: Callable[[], Sequence[web.Page]] = lambda: web.pages(hypr.windows())
+    running: Callable[[Sequence[Window]], Mapping[str, Sequence[shortcuts.Inside]]] = shortcuts.running
 
     @staticmethod
     def of(see: Callable[[], Screen]) -> Senses:
         """Everything read through one function, for a screen that is not the real one."""
         return Senses(see, lambda before, timeout: see(), lambda a, b: "" if a.text() == b.text() else "the screen changed",
-                      lambda element: "", lambda: "", lambda: [], lambda: [], lambda window, about: "", lambda nodes: [], lambda text: None, lambda: [])
+                      lambda element: "", lambda: "", lambda: [], lambda: [], lambda window, about: "", lambda nodes: [], lambda text: None, lambda: [], lambda windows: {})
 
     async def track(self) -> media.Playing | None:
         """The player that matters most. Playback never gets in the way of a task."""

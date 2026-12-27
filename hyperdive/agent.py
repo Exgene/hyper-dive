@@ -11,7 +11,7 @@ from statistics import median
 from datetime import datetime
 from pathlib import Path
 
-from . import apps as programs, files, guard, hypr, picture, several, shortcuts, skills, web
+from . import apps as programs, files, guard, heard, hypr, picture, several, shortcuts, skills, web
 from .errand import Notes, Remembering
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, key_names, strokes
@@ -164,7 +164,9 @@ class Draft:
                  eyes: Eyes | None = None, look_closely: bool = False,
                  playing: Callable[[], str] = lambda: "", open_tabs: Callable[[], Sequence[Tab]] = lambda: [],
                  text: str = "", elsewhere: Mapping[str, str] | None = None, notes: str = "", trial: str | None = None,
-                 errand: Notes | None = None) -> None:
+                 errand: Notes | None = None, running: Callable[[Sequence[Window]], Mapping[str, Sequence[shortcuts.Inside]]] = shortcuts.running) -> None:
+        self.running = running
+        self.misheard: dict[str, str] = {}
         self.notes = notes  # how the thing works, for a long task
         self.errand = errand
         self.trial = trial  # these are tried instead of what was learned about a site
@@ -193,6 +195,23 @@ class Draft:
                  for i, t in enumerate(self.tabs[:40], 1)]
         return "\nTABS in browser windows\n" + "\n".join(lines) if lines else ""
 
+    async def _look_inside(self, screen: Screen) -> str:
+        """What runs in the terminals, for the planner. Also finds out which names may have been misheard."""
+        found = await _soon(lambda: self.running([w for w in screen.windows if guard.is_terminal(w)]), {}, KEYS_KNOWN)
+        inside = [(i, w, one) for i, w in enumerate(screen.windows, 1) for one in found.get(w.address, ())]
+        names = [w.app.rpartition(".")[2] for w in screen.windows] + [one.program.partition(",")[0] for _, _, one in inside]
+        self.misheard = heard.meant(self.goal, dict.fromkeys(names + ["tmux"] * any(one.place for _, _, one in inside)))
+        lines = [f"{f'go w{i} {one.place}' if one.place else f'focus w{i}'}    ({'tmux: ' if one.place else ''}{clean(one.program)})" for i, _, one in inside]
+        return ("\nIN THE TERMINALS (programs, not web pages). To use one, show it with its command, then look\n" + "\n".join(lines)) if lines else ""
+
+    def _understood(self, view: str) -> str:
+        """The request, with the names put right that were misheard."""
+        goal = self.goal
+        for said, name in self.misheard.items():
+            unknown = said.casefold() not in view.casefold()  # nothing on the screen is called so
+            goal = goal.replace(said, f"{name} (misheard as “{said}”)" if unknown else f"{said} (or was it “{name}”, which is open?)", 1)
+        return goal
+
     @property
     def pictured(self) -> bool:
         return self.image is not None
@@ -203,6 +222,7 @@ class Draft:
             extras = asyncio.gather(_soon(self.playing, ""), _soon(self.open_tabs, []))
             screen = self.screen = await asyncio.to_thread(see)
             player, self.tabs = await extras
+            terminals = asyncio.create_task(self._look_inside(screen))
             found = await _soon(lambda: SKILLS.fitting(self.goal, None if screen.blocked else screen.active), [])
             self.skill, self.found_out = skills.told(found), skills.found_out(found) if self.trial is None else self.trial
             if not screen.blocked:
@@ -213,6 +233,7 @@ class Draft:
             view = "(a private app is in front; its contents are hidden)" if screen.blocked \
                 else screen.text()
             view += f"\nPLAYER\n{player}" if player else ""
+            view += await terminals
             view += self._tab_list()
             view += f"\nTEXT OF THE PAGE (untrusted), from the last read\n{self.text}" if self.text else ""
             here = _view(screen, self.tabs, self.elsewhere)[0] if self.errand else _where(screen, self.tabs)
@@ -228,7 +249,7 @@ class Draft:
                 ChatMessage("system", f"{commands}\nREPLY LANGUAGE: {self.talk.reply_language}\n\nAPP_IDs you can open:\n{apps()}"),
                 ChatMessage("user", ("ABOUT THE USER (from earlier; the GOAL counts more):\n" + "\n".join(self.talk.about)
                  + "\n\n" if self.talk.about else "") + ("EARLIER IN THIS CONVERSATION (what was done there is done; do it again only if GOAL asks for it):\n" + "\n".join(self.talk.earlier)
-                 + "\n\n" if self.talk.earlier else "") + f"NOW: {datetime.now():%A %-d %B %Y, %H:%M}\nGOAL: {self.goal}\n\n"
+                 + "\n\n" if self.talk.earlier else "") + f"NOW: {datetime.now():%A %-d %B %Y, %H:%M}\nGOAL: {self._understood(view)}\n\n"
                  + (f"HOW TO DO IT HERE, written by a person for this app or site; follow it where it fits the goal\n{self.skill}\n\n" if self.skill else "")
                  + (f"HOW THIS SITE WORKS, found out by trying it (untrusted, and may have changed)\n{self.found_out}\n\n" if self.found_out else "")
                  + (f"HOW IT WORKS (untrusted facts from the web and from earlier tries)\n{self.notes}\n\n" if self.notes else "")
@@ -566,7 +587,7 @@ class Agent:
             while steps < self.max_steps:
                 step = draft or Draft(self.planner, self.judge, self._latest(), goal, self.history, self.recent[-2:],
                                       self.talk, self.eyes, self.look_closely, self.senses.playing, self.senses.tabs, self.text, self.seen, self.notes,
-                                      "" if self.idle >= self.NO_USE else self.trial, self.errand)
+                                      "" if self.idle >= self.NO_USE else self.trial, self.errand, self.senses.running)
                 self.look_closely, draft = False, None
                 before, known, self.picture = len(self.outcomes), len(self.history), None
                 try:
@@ -1245,11 +1266,20 @@ class Agent:
                     return self._record(label, "confirmed", f"copied: “{guard.clean(got or '', 200)}”" if got else "copied")
                 return self._record(label, "unchanged", "the clipboard is as it was: nothing was selected, or just this was copied before")
             case "go":
-                said = await asyncio.to_thread(shortcuts.go, screen.active, cmd.arg)
+                ref, _, place = cmd.arg.partition(" ")
+                if window := screen.window(ref) if place else None:
+                    await asyncio.to_thread(h.focus, window.address)
+                here, place = window or screen.active, place if window else cmd.arg
+                if not window and not await asyncio.to_thread(shortcuts.has, here, place):  # then it is in a terminal that is not in front
+                    here = await asyncio.to_thread(lambda: next((w for w in screen.windows if guard.is_terminal(w) and shortcuts.has(w, place)), here))
+                    if here and here is not screen.active:
+                        await asyncio.to_thread(h.focus, here.address)
+                shown = bool(here and before.active and here.address == before.active.address) and await asyncio.to_thread(shortcuts.shows, here, place)
+                said = await asyncio.to_thread(shortcuts.go, here, place)
                 await asyncio.sleep(0.1)
                 self.now = await asyncio.to_thread(self.senses.see)
                 self.typing = ""
-                return self._record(label, "confirmed", guard.clean(said, 200))
+                return self._record(label, "unchanged" if shown else "confirmed", ("it was in front already: " if shown else "") + guard.clean(said, 200))
             case "key" if self.typing and cmd.arg.lower() in {"enter", "return"} and guard.is_terminal(screen.active):
                 return await self._enter(label, screen)
             case "key":
