@@ -79,7 +79,7 @@ def parse_line(line: str) -> Command | None:
     if verb not in ARITY:
         raise CommandError(f"unknown command: {line[:80]!r}")
     if ARITY[verb] and not arg:
-        raise CommandError(f"{verb} needs an argument")
+        raise CommandError(f"{verb} needs an argument" + ("; to empty a field click it, then key ctrl+a, then key backspace" if verb == "type" else ""))
     if verb == "run" and (there := re.fullmatch(r"tmux (?:select-window|switch-client|switchc|selectw) -t ['\"]?=?([^\s'\";]+:[^\s'\";]+)['\"]?", arg)):
         return Command("go", there[1])  # which is what was meant
     if verb == "run" and re.match(r"tmux (send-keys|send|switch-client|select-window|select-pane|attach\S*)\b", arg):

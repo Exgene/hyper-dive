@@ -572,3 +572,24 @@ async def test_the_same_thing_is_not_added_twice_by_mistake(insists, pressed):
     a.senses = Senses.of(see)
     await a.run("send me the clay lamp")
     assert h.log.count(("click", 5, 1)) == pressed and set(a.asked) == {"click “Send” (Clay Lamp)"}
+
+
+async def test_a_text_is_typed_again_when_everything_was_selected_for_it():
+    text = ["old words"]
+
+    class Keys(Hands):
+        def type(self, s, terminal=False):
+            super().type(s, terminal)
+            text[0] = s if self.log[-2:-1] and "ctrl+a" in str(self.log[-2]) else text[0] + s
+
+    def look():
+        return Screen(screen().windows, [Element(1, "entry", "Note", 10, 20, ("focused",), value=text[0])])
+    h = Keys()
+    f = Fake("type buy milk\nlook", "key ctrl+a\ntype buy milk\nlook", "done ok")
+
+    async def answer(state, questions):  # the first try has not done it, and whether once more is wanted cannot be told
+        return [0.0] * len(questions)
+    f.judge = answer
+    a = still(f, h, look, never=True)
+    await a.run("change the note to buy milk")
+    assert text[0] == "buy milk", (h.log, a.history)

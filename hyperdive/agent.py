@@ -16,7 +16,7 @@ from .errand import Notes, Remembering
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, key_names, strokes
 from .media import Playing
-from .outcome import menu_closed, Tabs, SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, one_too_many, was_all, asks_permission, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, report, review, numbers, same_control, typed, window_done, written
+from .outcome import menu_closed, Tabs, SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, one_too_many, reloaded, was_all, asks_permission, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, report, review, numbers, same_control, typed, window_done, written
 from .screen import Box, Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -905,8 +905,13 @@ class Agent:
         if target and "disabled" in target.states and await self._disabled(target, screen):  # nobody needs to approve that
             self._record(label, "skipped", self.DISABLED, barred=True)
             return "look"
+        # What was typed before is still to be typed if everything in the field was selected for it, or if Enter then did nothing.
+        since = self.outcomes[max((i for i, o in enumerate(self.outcomes) if o.label == label), default=len(self.outcomes)) + 1:]
+        entered = [o.kind for o in since if o.label in {"key enter", "key return"}]
+        replaces = cmd.verb == "type" and not guard.is_terminal(screen.active) and (
+            bool(since) and since[-1].fact == CURSOR["ctrl+a"] or bool(entered) and {*entered} == {"unchanged"})
         extra = await one_too_many(self.judge, goal, self.pressed[label]) if cmd.verb == "key" and label in self.pressed else False
-        if not extra and self._was_done(cmd, target, label):
+        if not extra and not replaces and self._was_done(cmd, target, label):
             wanted = await was_all(self.judge, goal, label, self.deeds[label])
             if wanted == "all" or wanted == "unknown" and label in self.sent:  # what was sent to a terminal is not sent again on a guess
                 extra = True
@@ -921,7 +926,7 @@ class Agent:
             why = next((o.fact for o in reversed(self.outcomes) if o.label == label and o.kind in {"unseen", "failed"}), "")
             self._record(label, "skipped", f"not done again, it was tried {self.TRIES} times: {why}. Is there another way?")
             return "look"
-        if self._worked_already(cmd, target, label, screen):
+        if not replaces and self._worked_already(cmd, target, label, screen):
             self.reminded.add(label)  # if the planner insists, it may be wanted twice
             self._note(f"{label}: not done a second time, as it has worked before → {self.worked[label]}. Go on with what is still missing, or use done")
             return "look"
@@ -1242,8 +1247,9 @@ class Agent:
                     raise RuntimeError("a different window came to the front")
                 await asyncio.to_thread(h.drag, (target.x, target.y), end)
             case "copy":
-                await asyncio.to_thread(h.copy, cmd.arg)
-                return self._record(label, "confirmed", "it is on the clipboard now")
+                whole = await self._whole_address(cmd.arg, before)
+                await asyncio.to_thread(h.copy, whole or cmd.arg)
+                return self._record(label, "confirmed", f"it is on the clipboard now{f', as the whole address {guard.clean(whole, 200)}' if whole else ''}")
             case "scroll" if cmd.arg in {"top", "bottom"}:
                 way = page_entry(before)
                 if way or not before.pages or keyboard_in_page(before):
@@ -1374,6 +1380,8 @@ class Agent:
         if seen:
             pasted = "what had been copied was pasted: " if cmd.verb == "key" and kind.lower() in {"ctrl+v", "ctrl+shift+v"} else ""
             return self._record(label, "changed", pasted + seen)
+        if cmd.verb in {"click", "key"} and reloaded(before, self.now):
+            return self._record(label, "changed", "the page was loaded again")
         if drawn and self._in_front(screen) and (told := await self._redrawn(drawn)):
             return self._record(label, "changed", told)
         if cmd.verb == "click" and target.role in WRITABLE and any(
@@ -1395,6 +1403,15 @@ class Agent:
         if cmd.verb == "key" and kind.lower() in CURSOR and any("focused" in e.states and e.role in WRITABLE for e in self.now.elements):
             return self._record(label, "unseen", CURSOR[kind.lower()])
         return self._record(label, "unchanged", "nothing changed")
+
+    async def _whole_address(self, text: str, screen: Screen) -> str:
+        """The address of the page in front, if this is what the browser shows of it: it leaves out the beginning."""
+        def bare(address: str) -> str:
+            return address.partition("://")[2].removeprefix("www.").rstrip("/") if "://" in address else address.removeprefix("www.").rstrip("/")
+        if "://" in text or " " in text.strip() or not screen.active or not screen.pages:
+            return ""
+        page = next((p for p in await _soon(self.senses.pages, [], 0.5) if p.window.address == screen.active.address), None)
+        return page.address if page and page.address and bare(page.address) == bare(text.strip()) else ""
 
     def _still_open(self, chosen: Element) -> Element | None:
         """The drop-down list whose entry was chosen through the app, if it stayed open."""

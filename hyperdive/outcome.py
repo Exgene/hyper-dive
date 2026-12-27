@@ -273,6 +273,14 @@ async def means(judge: Judge, goal: str, player: str, questions: Sequence[str]) 
     return sum(answers) / len(questions) >= SURE
 
 
+def reloaded(before: Screen, now: Screen) -> bool:
+    """Whether the page was loaded again: it may look the same, but nothing of it is what it was."""
+    def parts(screen: Screen) -> set[Node]:
+        return {e.node for e in screen.elements if e.node and guard.in_page(screen, e)} | {w.read_from[0][0] for w in screen.words if w.read_from}
+    old, new = parts(before), parts(now)
+    return bool(before.pages and now.pages and old and new) and before.pages == now.pages and not old & new
+
+
 async def one_too_many(judge: Judge, goal: str, does: str) -> bool | None:
     """Whether a shortcut that has worked would now do more than was asked for. None: nobody can tell."""
     try:
