@@ -184,9 +184,8 @@ def accept_key(how: str) -> str:
 
 
 def holds(there: Element, path: Path) -> bool:
-    """Whether the field has this path. What it says is cut off where it is long."""
-    text = clean(str(path))
-    return bool(there.value) and there.value == text
+    """Whether the field has this path."""
+    return bool(there.full) and there.full == clean(str(path), len(str(path)))
 
 
 def field(screen: Screen) -> Element | None:
@@ -199,8 +198,8 @@ def chosen(screen: Screen) -> list[str]:
     A name that is only written, and not in the list, is that of a new file."""
     rows = [e.name for e in screen.elements if e.role in ROWS]
     if there := field(screen):
-        if (path := Path(there.value).expanduser()).is_absolute():
+        if (path := Path(there.full).expanduser()).is_absolute():
             return [path.name] if path.is_file() else []
-        if there.value:
-            return [there.value] if there.value in rows else []
+        if there.full:
+            return [there.full] if there.full in rows or there.value in rows else []
     return [e.name for e in screen.elements if e.role in ROWS and "selected" in e.states and re.search(r"\.\w{1,8}$", e.name)]

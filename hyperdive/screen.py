@@ -64,6 +64,7 @@ MAX_ELEMENTS, MAX_NODES, MAX_SECONDS = 160, 3000, 1.0
 ELSEWHERE = -100_000  # where things go whose place on the desktop is unknown
 LONG_PAGE = 0.1  # seconds to search it once; twice would take too long
 MAX_UNSEEN, MAX_WORDS, MAX_ASKED = 45, 60, 500
+IN_FIELD = 1000  # letters that are read of what a field holds
 WHOLE_TEXT = 1000  # letters of one text that are kept for the safety check
 
 
@@ -109,6 +110,11 @@ class Element:
     node: Node | None = field(default=None, compare=False, repr=False)
     beside: tuple[tuple[Node, str], ...] = field(default=(), compare=False, repr=False)  # what its context was read from
     dialog: int = field(default=0, compare=False)  # which dialog it is in; 0 is none
+    whole: str = field(default="", compare=False, repr=False)  # what a field holds where `value` is cut off
+
+    @property
+    def full(self) -> str:
+        return self.whole or self.value
 
     def at(self, value: float) -> tuple[int, int] | None:
         """Where to click on a slider or progress bar to get this value."""
@@ -596,6 +602,7 @@ class Item:
     value: str = ""
     seen: bool = True
     raw: str = ""  # a text in full, with its spaces
+    whole: str = ""  # what a field holds, if that is more than `value` has
 
     @property
     def kind(self) -> str:
@@ -997,7 +1004,7 @@ class Tree:
             if role in HAS_VALUE:
                 questions.append(_all(n, VALUE) if self.asks_value else Call(n, ACCESSIBLE, "GetAttributes"))
             if role in HAS_TEXT:
-                questions.append(_text(n))
+                questions.append(_text(n, IN_FIELD))
         answers = iter(self._ask(questions))
         items: list[Item] = []
         for n in nodes:
@@ -1013,7 +1020,7 @@ class Tree:
                 facts = next(answers) or {}
                 item = replace(item, range=_range(facts), value=clean(str(facts.get("valuetext", ""))))
             if role in HAS_TEXT:
-                item = replace(item, value=clean(self._with_parts(n, next(answers) or "")) or item.value)
+                item = self._written(item, next(answers) or "")
             items.append(item)
         above: Item | None = None
         for i in items:
@@ -1022,6 +1029,14 @@ class Tree:
             elif above and _repeats(i.name, above.name) or i.name and not any(c.isalnum() for c in i.name):
                 self.labels.add(i.node)
         return self._place(self._name_all(items), window, scale)
+
+    def _written(self, item: Item, text: str) -> Item:
+        """What a field holds. The model is shown its beginning, but whether typed text arrived can only be told from all of it."""
+        whole = clean(self._with_parts(item.node, text), IN_FIELD)
+        if len(text) >= IN_FIELD:  # then its end, where most typing goes, and its length, which any typing changes
+            size = int((self._ask([_all(item.node, TEXT)])[0] or {}).get("CharacterCount", 0))
+            whole += f" … {clean(self._ask([_text(item.node, size, max(0, size - IN_FIELD))])[0] or '', IN_FIELD)} ({size})"
+        return replace(item, value=clean(whole) or item.value, whole=whole if len(whole) > len(clean(whole)) else "")
 
     def _with_parts(self, node: Node, text: str, deep: int = 3) -> str:
         """An editor keeps each line in an object of its own, and its text only has a mark where that is."""
@@ -1168,9 +1183,9 @@ def _all(n: Node, interface: str) -> Call:
     return Call(n, PROPERTIES, "GetAll", GLib.Variant("(s)", (interface,)))
 
 
-def _text(n: Node, limit: int = 200) -> Call:
+def _text(n: Node, limit: int = 200, start: int = 0) -> Call:
     from gi.repository import GLib
-    return Call(n, TEXT, "GetText", GLib.Variant("(ii)", (0, limit)))
+    return Call(n, TEXT, "GetText", GLib.Variant("(ii)", (start, limit)))
 
 
 def _state(n: Node) -> Call:
@@ -1380,7 +1395,7 @@ def _arrange(items: list[Item], covered: set[Node], window: Window) -> View:
         if i.box.x < ELSEWHERE // 2:  # in a menu whose place is unknown: it can only be activated
             (x, y), box = (round(v) for v in everywhere.middle), None
         element = Element(0, i.kind, i.name, x, y, states, _value(i), "", not (inside and i.seen), i.range, box, i.node,
-                          dialog=parts[-1].dialog)
+                          dialog=parts[-1].dialog, whole=i.whole)
         out.append(_Found(element, section(), row))
     return _number(out, titles)
 

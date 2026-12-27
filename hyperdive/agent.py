@@ -167,6 +167,7 @@ class Draft:
                  errand: Notes | None = None, running: Callable[[Sequence[Window]], Mapping[str, Sequence[shortcuts.Inside]]] = shortcuts.running) -> None:
         self.running = running
         self.misheard: dict[str, heard.Heard] = {}
+        self.turned: int | None = None  # the tab that this plan has gone to so far
         self.runs: dict[str, list[str]] = {}  # what is open in what divides a terminal
         self.notes = notes  # how the thing works, for a long task
         self.errand = errand
@@ -293,7 +294,7 @@ class Draft:
         """The next or previous tab of the window in front. After the last comes the first."""
         front = self.screen.active
         mine = [i for i, t in enumerate(self.tabs) if front and t.window.address == front.address]
-        at = next((n for n, i in enumerate(mine) if self.tabs[i].selected), None)
+        at = next((n for n, i in enumerate(mine) if (self.tabs[i].selected if self.turned is None else i == self.turned)), None)
         if at is None:
             raise CommandError("there is no browser tab in front")
         return Command("tab", f"t{mine[(at + (1 if way == 'next' else -1)) % len(mine)] + 1}", way)
@@ -356,6 +357,8 @@ class Draft:
                 command = await asyncio.to_thread(self._copy_tab)
             if command.verb == "tab" and command.tab is None:
                 command = self._beside(command.arg)
+            if command.verb == "tab":
+                self.turned = command.tab  # the next step starts from there
             if command.verb == "tap":
                 command = self._spot(command)
             # Start every check now, so a chain of actions waits for one round trip, not many.
@@ -898,7 +901,7 @@ class Agent:
                 and self.last.screen is not screen):  # twice within one plan is on purpose
             self._note(f"{label}: not repeated, it has worked. Use done, unless the user asked for it more than once")
             return "look"
-        if cmd.step and self.last and self.last.screen is not screen and self.stepped == cmd.step:
+        if cmd.step and self.last and self.stepped == cmd.step:
             if not await means(self.judge, goal, await asyncio.to_thread(self.senses.playing), SEVERAL_STEPS):
                 return f"{self.last.label} is in front now"
         if cmd.verb != "key":

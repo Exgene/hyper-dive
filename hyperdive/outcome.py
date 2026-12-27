@@ -175,19 +175,22 @@ def only_selected(seen: str) -> bool:
 def typed(text: str, before: Screen, after: Screen) -> bool | None:
     """Whether a field now holds this text. None if no field here tells."""
     fields = [e for e in after.elements if e.role in WRITABLE]
-    held = {(e.node, e.role, e.name): e.value for e in before.elements}
+    held = {(e.node, e.role, e.name): e.full for e in before.elements}
     # Not one that held it all along, such as the address bar with a number that is also in the address.
-    if any(guard.fold(text)[:40] in guard.fold(e.value) and ("focused" in e.states or held.get((e.node, e.role, e.name), "") != e.value)
+    if any(guard.fold(text)[:40] in guard.fold(e.full) and ("focused" in e.states or held.get((e.node, e.role, e.name), "") != e.full)
            for e in fields):
         return True
     focused = [e for e in fields if "focused" in e.states]
-    return False if any(held.get((e.node, e.role, e.name), "") == e.value for e in focused) else None
+    return False if any(held.get((e.node, e.role, e.name), "") == e.full for e in focused) else None
 
 
 def held(text: str, before: Screen, after: Screen) -> str:
     """What the field holds now. Text goes to where the cursor is, so it may have come beside what was there."""
-    field = next((e for e in after.elements if e.role in WRITABLE and "focused" in e.states and guard.fold(text)[:40] in guard.fold(e.value)), None)
-    old = next((e.value for e in before.elements if field and e.node == field.node and e.role == field.role), "")
+    field = next((e for e in after.elements if e.role in WRITABLE and "focused" in e.states and guard.fold(text)[:40] in guard.fold(e.full)), None)
+    was = next((e for e in before.elements if field and e.node == field.node and e.role == field.role), None)
+    old = was.value if was else ""
+    if field and was and old and old == field.value and was.full != field.full:
+        return "a field now holds it, after what was there before"
     if not field or not old or old == field.value:
         return "a field now holds it"
     return f"the field now holds “{guard.clean(field.value)}”; before it was “{guard.clean(old)}”"
