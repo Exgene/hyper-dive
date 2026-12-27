@@ -52,6 +52,12 @@ def only_stops(text: str) -> bool:
     return 0 < len(said) <= 4 and set(said) <= STOP_WORDS and bool(set(said) & STOPPING)
 
 
+def asks_nothing(text: str) -> bool:
+    """"Okay" or "thank you" after something was done. As a request it only made the planner do the last one again."""
+    said = words(text)
+    return not said or set(said) <= FILLERS | set("thanks very much so nice great good cool perfect awesome धन्यवाद शुक्रिया ಧನ್ಯವಾದ நன்றி".split())
+
+
 def asks_to_stop(text: str) -> bool:
     """Stricter: talk near the computer must not end work of several minutes, only "stop", also with a reason after it."""
     said = [w for w in words(text) if w not in POLITE]

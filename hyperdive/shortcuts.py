@@ -46,6 +46,9 @@ class Own:
     keys: tuple[Shortcut, ...]
     all_of_them: bool = False   # otherwise only what the user has changed; the usual ones still work
     state: str = ""             # what it shows, if it tells
+    places: Callable[[], dict[str, str]] = dict              # what else it has open: how to name it for `go`, and what it is
+    go: Callable[[str], None] | None = None                 # show one of them
+    where: Callable[[str], str] = lambda text: ""            # a mark of where this text of ours stands; changes when it is entered
 
 
 def _config() -> Path:
@@ -67,7 +70,8 @@ def _shortcuts(pairs: Iterator[tuple[str, str, str]]) -> tuple[Shortcut, ...]:
 def _tmux(window: Window) -> Own | None:
     shown = tmux.client(window)
     keys = _shortcuts((press, does, "") for press, does in tmux.bindings()) if shown else ()
-    return Own("tmux", keys, True, tmux.state(shown)) if shown and keys else None
+    return Own("tmux", keys, True, tmux.state(shown), lambda: tmux.places(shown), lambda place: tmux.go(shown, place),
+               lambda text: tmux.where(shown, text)) if shown and keys else None
 
 
 def _ghostty(window: Window) -> Own | None:
@@ -229,6 +233,7 @@ def told(window: Window | None) -> str:
         rest = "Its usual keys do not work, only these" if own.all_of_them else "The user has set these keys, which count more than the usual ones"
         parts.append(f"KEYS OF {own.program}{f', which shows {own.state}' if own.state else ''}\n{rest}. "
                      "Press several in a row with a single command, such as key ctrl+a c.\n"
+                     + ("What is open there; one of these commands shows it here:\n" + "\n".join(f"go {name}    ({what})" for name, what in list(own.places().items())[:MOST]) + "\n" if own.go and own.places() else "")
                      + "\n".join(f"key {k.press}: {k.does[:LONGEST]}{f' (when {k.when[:LONGEST]})' if k.when else ''}" for k in own.keys[:MOST]))
     return "\n\n".join(parts)
 
@@ -240,3 +245,20 @@ def meaning(window: Window | None, press: str) -> str:
 
 def state(window: Window | None) -> str:
     return "; ".join(own.state for own in of(window) if own.state)
+
+
+def go(window: Window | None, place: str) -> str:
+    """Show it, and say what it is."""
+    for own in of(window):
+        if own.go and (what := own.places().get(place)):
+            own.go(place)
+            return f"{own.program} shows {place} now: {what.removesuffix(', in front now')}"
+    raise RuntimeError(f"nothing here is called {place}")
+
+
+def front(window: Window | None) -> str:
+    return next((f"{own.program} {name}, {what.removesuffix(', in front now')}" for own in of(window) for name, what in own.places().items() if what.endswith(", in front now")), "")
+
+
+def where(window: Window | None, text: str) -> str:
+    return next((at for own in of(window) if (at := own.where(text))), "")

@@ -17,7 +17,7 @@ ICONS = {"act": "→", "say": "💬", "deny": "✋", "error": "!", "time": "·"}
 
 
 def emit(kind: str, text: str) -> None:
-    if kind == "target":
+    if kind in {"target", "note", "plan"}:
         return
     print(f"{ICONS.get(kind, ' ')} {text}", flush=True)
 
@@ -136,6 +136,9 @@ def main() -> None:
     v.add_argument("--volume", type=float, default=1.0)
     sub.add_parser("config", help="show the settings in use and where they are kept")
     sub.add_parser("see", help="print what the planner would be told about your screen")
+    g = sub.add_parser("log", help="show the last requests and what was done (needs keep_log = true)")
+    g.add_argument("--last", type=int, default=20)
+    g.add_argument("--repeats", action="store_true", help="only where something was done more than once")
     b = sub.add_parser("probe", help="measure AI speed and accuracy")
     b.add_argument("--rounds", type=int, default=5)
     args = p.parse_args()
@@ -157,6 +160,9 @@ def main() -> None:
             print(f"# {config_path()}")
             for name, value in Config.load().model_dump().items():
                 print(f"{name} = {value!r}  # {Config.model_fields[name].description}")
+        elif args.cmd == "log":
+            from .journal import told
+            print(told(args.last, args.repeats))
         elif args.cmd == "see":
             s = observe()
             print("(private app in front)" if s.blocked else s.text())

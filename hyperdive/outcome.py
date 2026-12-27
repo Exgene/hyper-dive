@@ -285,6 +285,22 @@ async def one_too_many(judge: Judge, goal: str, does: str) -> bool | None:
     return several < 0.5 and extra > 0.92  # one tab: 0.11 or less and 0.94 or more. Two tabs, or two steps on: 0.86 and 0.90
 
 
+Wanted = Literal["all", "several", "unknown"]
+
+
+async def was_all(judge: Judge, goal: str, action: str, came: str) -> Wanted:
+    """Whether an action that has worked was all, or is wanted several times."""
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            several, done = await judge.judge(f"Request to an assistant: “{guard.clean(goal, 500)}”\nAction: {guard.clean(action, 200)}\n"
+                                              f"It was done once and has worked: {guard.clean(came, 300)}.",
+                                              ["Does this request ask for more than one of what the action does?",
+                                               "Has this one action already done everything that the request asks for?"])
+    except Exception:
+        return "unknown"
+    return "several" if several >= 0.3 else "all" if done > 0.5 else "unknown"  # once: 0.08 or less and 0.59 or more. One step of several: 0.34 or less, or 0.32 or more several
+
+
 # --- Is the request met? -------------------------------------------------------------------------
 
 MET = 0.76  # finished requests scored 0.78 or more, unfinished ones 0.72 or less

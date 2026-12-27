@@ -14,9 +14,9 @@ from pathlib import Path
 from . import apps as programs, files, guard, hypr, picture, several, shortcuts, skills, web
 from .errand import Notes, Remembering
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
-from .hands import Button, DryHands, strokes
+from .hands import Button, DryHands, key_names, strokes
 from .media import Playing
-from .outcome import menu_closed, Tabs, SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, one_too_many, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, report, review, numbers, same_control, typed, window_done, written
+from .outcome import menu_closed, Tabs, SEVERAL_STEPS, ABOUT_PLAYING, ASKS_TO_ACT, CHOICES, FROM_THE_START, TOGGLES, is_on, located, one_too_many, was_all, MET, THERE_AND_BACK, WRITABLE, Kind, Outcome, Review, Senses, aimed, answered, answers, suggested, facts_of, find_again, flipped, held, holds, means, new_playback, only_focus, only_selected, pictured, report, review, numbers, same_control, typed, window_done, written
 from .screen import Box, Node, Element, Screen, apps, clean, observe
 from .sight import Sight
 from .web import Tab, address
@@ -85,6 +85,7 @@ ROUND_TRIP = CLICKS | {"web", "tab", "open"}
 
 # These only show something else, unless an app has to be started for it.
 SWITCHES = {"focus", "tab", "open", "workspace"}
+REPEATS = ONCE | {"key", "media", "scroll"}  # done once and with an effect, these are not done again without a check
 
 # These go to whatever window is in front, so it must still be the expected one.
 TO_FRONT = CLICKS | {"type", "file", "key", "scroll", "hover", "drag"}
@@ -226,7 +227,7 @@ class Draft:
             messages = [
                 ChatMessage("system", f"{commands}\nREPLY LANGUAGE: {self.talk.reply_language}\n\nAPP_IDs you can open:\n{apps()}"),
                 ChatMessage("user", ("ABOUT THE USER (from earlier; the GOAL counts more):\n" + "\n".join(self.talk.about)
-                 + "\n\n" if self.talk.about else "") + ("EARLIER IN THIS CONVERSATION (already finished):\n" + "\n".join(self.talk.earlier)
+                 + "\n\n" if self.talk.about else "") + ("EARLIER IN THIS CONVERSATION (what was done there is done; do it again only if GOAL asks for it):\n" + "\n".join(self.talk.earlier)
                  + "\n\n" if self.talk.earlier else "") + f"NOW: {datetime.now():%A %-d %B %Y, %H:%M}\nGOAL: {self.goal}\n\n"
                  + (f"HOW TO DO IT HERE, written by a person for this app or site; follow it where it fits the goal\n{self.skill}\n\n" if self.skill else "")
                  + (f"HOW THIS SITE WORKS, found out by trying it (untrusted, and may have changed)\n{self.found_out}\n\n" if self.found_out else "")
@@ -454,6 +455,7 @@ class Agent:
     OPENS = 1.0      # seconds after which a list of suggestions is there, if there is one
     LOOK_AGAIN = 0.2 # between two pictures that are compared
     PICTURES = 3     # looks at a picture of an app that does list controls, for one request
+    TRIES = 2
     CHALLENGES = 2   # how often the planner may be told that its claim does not hold
     DISABLED = ("not pressed: it is disabled, so it is not on offer now. If you can see what is missing for it, such as an empty field, "
                 "do that; otherwise tell the user, and press nothing else instead")
@@ -514,6 +516,10 @@ class Agent:
         self.returns = 0                 # switches back that were not made
         self.worked: dict[str, str] = {}  # what was entered or pressed with approval, and what came of it
         self.pressed: dict[str, str] = {}  # shortcuts that have worked, and what they do
+        self.sent: set[str] = set()      # what was typed into a terminal and entered
+        self.deeds: dict[str, str] = {}  # everything that has worked, and what came of it
+        self.typing = ""                 # typed into a terminal, and not entered yet
+        self.tried: dict[str, int] = {}  # how often something was done without an effect that anybody could see
         self.insisted = 0                # how often a shortcut was planned again that had done all that was asked for
         self.reminded: set[str] = set()  # those of them that were planned once more
         self.warned = False              # that a press would undo the one before it
@@ -677,6 +683,13 @@ class Agent:
     def account(self) -> str:
         return self._account()
 
+    def so_far(self) -> str:
+        """What the next request should know about this one, also if it was interrupted."""
+        did = [f"{o.label} → {o.fact}" for o in self.outcomes if o.worked or o.kind == "unseen"]
+        if self.doing:
+            did.append(f"{self.doing}: interrupted in the middle, so it may have happened")
+        return "; ".join(clean(d, 200) for d in did[-6:]) or "nothing"
+
     def _account(self) -> str:
         """What was and was not done, for the user."""
         return "What happened: " + "; ".join(clean(str(o), 160) for o in dict.fromkeys(self.outcomes[-3:])) if self.outcomes else "Nothing was done"
@@ -687,6 +700,7 @@ class Agent:
             async for item in draft.commands():
                 cmd = item.command
                 self.now = self.now or draft.screen
+                self.emit("plan", self._covered(str(cmd)))
                 self.picture, self.photo = self.picture or draft.image, draft.photo
                 # Numbers go stale once something was clicked, unless everything is still where it was, as on a keypad.
                 if acted and cmd.verb in BY_NUMBER and not self._still_lists(draft.screen):
@@ -710,12 +724,18 @@ class Agent:
 
     def _note(self, text: str) -> None:
         """A repeated note is counted, so that a planner never sees the same page twice."""
+        self.emit("note", self._covered(text))
         last = self.history[-1] if self.history else ""
         if last == text or last.startswith(f"{text} (") and last.endswith(" times)"):
             times = 2 if last == text else int(last.rsplit("(", 1)[1].split()[0]) + 1
             self.history[-1] = f"{text} ({times} times)"
         else:
             self.history.append(text)
+
+    def _covered(self, text: str) -> str:
+        """For the log: never what was typed while a password is asked for."""
+        asked = self.now and any(e.role == "password text" for e in self.now.elements)
+        return "type (hidden)" if asked and text.startswith("type ") else text
 
     def _record(self, label: str, kind: Kind, fact: str, barred: bool = False) -> Outcome:
         outcome = Outcome(label, kind, fact, label.partition(" ")[0], self.risky, barred)
@@ -859,11 +879,20 @@ class Agent:
             self._record(label, "skipped", self.DISABLED, barred=True)
             return "look"
         extra = await one_too_many(self.judge, goal, self.pressed[label]) if cmd.verb == "key" and label in self.pressed else False
+        if not extra and self._was_done(cmd, target, label):
+            wanted = await was_all(self.judge, goal, label, self.deeds[label])
+            if wanted == "all" or wanted == "unknown" and label in self.sent:  # what was sent to a terminal is not sent again on a guess
+                extra = True
+                self.worked[label] = self.deeds[label]
         if extra:
             self.insisted += 1
             if self.insisted > self.CHALLENGES:
-                return self._account()
+                return f"Done: {gist(self.deeds.get(label) or self.worked[label])}"
             self._note(f"{label}: not done a second time, only one was asked for, and that has worked → {self.worked[label]}. Go on with what is still missing, or use done")
+            return "look"
+        if self.tried.get(label, 0) >= self.TRIES and not (cmd.verb == "key" and " " not in cmd.arg and frozenset(key_names(cmd.arg)) in guard.MOVING):
+            why = next((o.fact for o in reversed(self.outcomes) if o.label == label and o.kind in {"unseen", "failed"}), "")
+            self._record(label, "skipped", f"not done again, it was tried {self.TRIES} times: {why}. Is there another way?")
             return "look"
         if self._worked_already(cmd, target, label, screen):
             self.reminded.add(label)  # if the planner insists, it may be wanted twice
@@ -957,6 +986,7 @@ class Agent:
                                       f"{goal}\n{draft.checker.known if draft.checker else ''}")
         except (ValueError, RuntimeError, OSError) as e:
             self._record(label, "failed", f"failed ({e})")
+            self.tried[label] = self.tried.get(label, 0) + 1
             self.emit("error", str(e))
             self.doing = ""
             return "look"
@@ -977,6 +1007,12 @@ class Agent:
         if cmd.verb not in {"type", "key"}:  # a place that the page does not list as a control may still listen to keys
             self.on_page = bool(target and cmd.verb == "click" and target.id > 1000 and guard.in_page(screen, target))
         self.last = Done(label, screen, outcome, target)
+        if outcome.worked or cmd.verb == "run" and outcome.kind != "failed":
+            self.deeds[label] = outcome.fact
+        if cmd.verb == "run":
+            self.sent.add(label)
+        if outcome.kind in {"unseen", "failed"} and cmd.verb != "scroll":
+            self.tried[label] = self.tried.get(label, 0) + 1
         self.stepped = cmd.step
         if cmd.verb in SWITCHES and outcome.worked:
             self._no_longer_in_front(outcome)
@@ -1199,6 +1235,14 @@ class Agent:
                 if got != had:
                     return self._record(label, "confirmed", f"copied: “{guard.clean(got or '', 200)}”" if got else "copied")
                 return self._record(label, "unchanged", "the clipboard is as it was: nothing was selected, or just this was copied before")
+            case "go":
+                said = await asyncio.to_thread(shortcuts.go, screen.active, cmd.arg)
+                await asyncio.sleep(0.1)
+                self.now = await asyncio.to_thread(self.senses.see)
+                self.typing = ""
+                return self._record(label, "confirmed", guard.clean(said, 200))
+            case "key" if self.typing and cmd.arg.lower() in {"enter", "return"} and guard.is_terminal(screen.active):
+                return await self._enter(label, screen)
             case "key":
                 had = await _soon(lambda: shortcuts.state(screen.active), "", KEYS_KNOWN)
                 does = await _soon(lambda: shortcuts.meaning(screen.active, cmd.arg), "", KEYS_KNOWN) if had else ""
@@ -1225,6 +1269,8 @@ class Agent:
                 if guard.invents_password(cmd.arg, before, known):
                     raise RuntimeError("nobody gave you this password: use ask to get it from the user, or say that you need it")
                 await asyncio.to_thread(h.type, cmd.arg, guard.is_terminal(screen.active))
+                if guard.is_terminal(screen.active):
+                    return await self._typed_in_terminal(cmd.arg, label, screen)
                 await self._arrive(cmd.arg, before)
             case "file":
                 return await self._give_file(cmd.arg, label, screen)
@@ -1452,6 +1498,44 @@ class Agent:
         if not self._in_front(screen):
             raise RuntimeError("a different window came to the front")
         await asyncio.to_thread(self.hands.click, *(at or (target.x, target.y)), button, count, held)
+
+    async def _typed_in_terminal(self, text: str, label: str, screen: Screen) -> Outcome:
+        """A terminal lists nothing, but the program in it may tell where our own text stands."""
+        self.typing = text
+        if await self._comes(lambda at: bool(at), text, screen):
+            return self._record(label, "confirmed", "typed, and the terminal shows it. It is not entered yet")
+        return self._record(label, "unseen", "typed; this terminal does not tell what it shows")
+
+    async def _enter(self, label: str, screen: Screen) -> Outcome:
+        text, self.typing = self.typing, ""
+        before = await _soon(lambda: shortcuts.where(screen.active, text), "", KEYS_KNOWN)
+        await asyncio.to_thread(self.hands.key, "enter")
+        typed_it, quoted = f"type {text}", guard.clean(text, 120)
+        place = guard.clean(await _soon(lambda: shortcuts.front(screen.active), "", KEYS_KNOWN), 120)
+        at = f"the terminal, in {place}" if place else "the terminal"
+        self.sent.add(typed_it)
+        if before and await self._comes(lambda at: at != before, text, screen):
+            fact, kind = f"“{quoted}” was typed and entered in {at}. So it has been said there, or run", "confirmed"
+        else:
+            fact, kind = f"“{quoted}” was typed and Enter was pressed in {at}. It never tells what came of it, so there is nothing more to find out", "unseen"
+        self.deeds[typed_it] = fact
+        self.now = await asyncio.to_thread(self.senses.see)
+        return self._record(label, kind, fact)
+
+    async def _comes(self, seen: Callable[[str], bool], text: str, screen: Screen) -> bool:
+        for wait in (0.05, 0.1, 0.15, 0.3, 0.4):
+            await asyncio.sleep(wait)
+            if seen(await _soon(lambda: shortcuts.where(screen.active, text), "", KEYS_KNOWN)):
+                return True
+        return False
+
+    def _was_done(self, cmd: Command, target: Element | None, label: str) -> bool:
+        """Whether this very action has worked before, where doing it again does harm. Not the keys of a calculator, or moving about."""
+        if label not in self.deeds or cmd.verb not in REPEATS or self.errand or self.notes or self.within:
+            return False
+        if cmd.verb == "key":
+            return frozenset(key_names(cmd.arg.split()[0])) not in guard.MOVING if " " not in cmd.arg else False
+        return target is None or len(target.name) > 2
 
     async def _arrive(self, text: str, before: Screen) -> None:
         """Pasted text comes when the app gets to it, and Enter must not overtake it."""

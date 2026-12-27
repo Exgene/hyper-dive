@@ -160,3 +160,26 @@ prefix = "alt+a"
     assert "KEYS OF Sleeper" in said and "key ctrl+x s: save" in said and "key f5: run it" in said and "KEYS OF tmux" in said
     assert "Broken" not in said and "Other" not in said
     assert "key alt+a ctrl+q: quit" in shortcuts.told(Window("0x4", "Gimp", "t", 1, 0, 0, 1, 1, active=True))
+
+
+def test_what_was_said_in_a_terminal_is_said_once(terminal):
+    window, press = terminal
+    subprocess.run(["tmux", "new-session", "-d", "-s", "other", "-n", "chat", "while read -r line; do echo got $line; done"], check=True)
+
+    class Hands(DryHands):
+        def type(self, text, terminal=False): press(text.encode())
+        def key(self, combo): press(b"\r")
+
+    class Insists:
+        async def stream(self, messages):
+            yield "go other:0\ntype hello there\nkey enter\nlook"
+
+        async def judge(self, state, questions):  # never sure that all is done
+            return [0.0] * len(questions)
+
+    async def yes(*_): return True
+    run = Agent(Insists(), Insists(), Hands(), lambda *_: None, yes, yes, see=lambda: Screen([window], []), active=lambda: "0x1", auto=True)
+    assert "go other:0    (chat" in shortcuts.told(window)
+    said = asyncio.run(asyncio.wait_for(run.run("say hello there to the chat in the other session"), 25))
+    shown = subprocess.run(["tmux", "capture-pane", "-p", "-t", "other:0"], capture_output=True, text=True).stdout
+    assert shown.count("got hello there") == 1 and "typed and entered" in said

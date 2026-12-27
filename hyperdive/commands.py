@@ -16,6 +16,7 @@ ARITY = {
     "workspace": 1, "move": 1, "place": 1, "float": 1, "fullscreen": 1, "close": 1,  # windows
     "tap": 1, "see": 0, "media": 1,
     "web": 1, "tab": 1, "read": 0,                                 # pages and tabs of the user's browser
+    "go": 1,                                            # something else that is open in the program in front
     "file": 1,                                          # in a file dialog: open or save, and which
     "run": 1,                                           # a command in a visible terminal
     "say": 1, "ask": 1, "done": 0, "look": 0,
@@ -79,6 +80,8 @@ def parse_line(line: str) -> Command | None:
         raise CommandError(f"unknown command: {line[:80]!r}")
     if ARITY[verb] and not arg:
         raise CommandError(f"{verb} needs an argument")
+    if verb == "run" and re.match(r"tmux (send-keys|send|switch-client|select-window|select-pane|attach\S*)\b", arg):
+        raise CommandError("a new terminal cannot do that for the one in front: show it with go or its keys, then type, then key enter")
     if verb == "run" and (ours := _native(arg)):
         return parse_line(ours)
     if verb in CLICKS:
@@ -113,6 +116,8 @@ def parse_line(line: str) -> Command | None:
         if verb != "place" and not WORKSPACE.fullmatch(words[-1]):
             raise CommandError(f"no workspace {words[-1]!r}")
         arg = " ".join(words)
+    if verb == "go":
+        arg = arg.strip("\"'“”").rstrip(" :.,")
     if verb == "tab" and (link := re.fullmatch(r"open \[?(\d+)\]?", arg.lower())):
         return Command("click", link[1], aside=True)
     if verb == "tab" and not TAB.fullmatch(arg := arg.lower()) and arg not in {"next", "previous", "copy"}:

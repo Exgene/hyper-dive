@@ -15,7 +15,8 @@ from .audio import play
 from .commands import Command
 from .config import Config
 from .errand import Errand, Notes
-from .ears import Microphone, Voice, asks_to_stop, interruption, only_stops
+from .journal import Journal
+from .ears import Microphone, Voice, asks_nothing, asks_to_stop, interruption, only_stops
 from .facts import Facts
 from .hands import DryHands
 from .guard import beyond_looking, in_page
@@ -46,6 +47,8 @@ class Core:
                  show: Callable[[UiUpdate], None]) -> None:
         self.ai, self.hands, self.show = providers, hands, show
         self.goal = ""
+        self.journal = Journal()
+        self.doer: Agent | None = None       # of the request that is being carried out
         self.config = Config()
         self.earlier: list[str] = []
         self.task: asyncio.Task | None = None
@@ -165,6 +168,7 @@ class Core:
         why = "nothing was said"
         try:
             self.config = Config.load()
+            self.journal.on = self.config.keep_log
             if self.facts:
                 self._about(self.facts.load())
             result = ""
@@ -181,18 +185,25 @@ class Core:
                 since = None
                 if not goal:
                     break
+                spoken = not (self.typed and self.typed.done())
+                self.journal.asked(goal, "spoken" if spoken else "typed")
                 if only_stops(goal) and self.earlier:
+                    result = ""
+                    continue
+                if spoken and self.earlier and not result.rstrip().endswith("?") and asks_nothing(goal):
+                    self.journal.add("note", "not taken as a request")
                     result = ""
                     continue
                 self.requests.append(goal)
                 result, since = await self._carry_out(goal)
                 if since is not None:
-                    self.earlier.append(f"user: {goal}\nresult: the user interrupted before this was finished")
+                    self.earlier.append(f"user: {goal}\nresult: interrupted by the user. Done until then: {self._so_far()}")
                     result = ""
                     continue
+                self.journal.add("result", result)
                 final = UiState.ERROR if result.startswith("stopped") else UiState.DONE
                 self.ui(final, text=result)
-                self.earlier.append(f"user: {goal}\nresult: {result}")
+                self.earlier.append(f"user: {goal}\nresult: {result}\ndone for it: {self._so_far()}")
                 voice = self._speak(result) if final is UiState.DONE and result != "done" else self.voice
                 if not self.config.follow_up_seconds:
                     why = "finished"
@@ -213,6 +224,7 @@ class Core:
             self.ui(final, text="Something went wrong", sub=why)
         finally:
             print(f"closed: {why}", flush=True)
+            self.journal.add("closed", why)
             self._disarm()
             if self.facts and self.requests:
                 self._about(self._learn(self.facts, self.requests))
@@ -270,6 +282,7 @@ class Core:
         self.goal = goal
         self._arm()
         agent = self._agent()
+        self.doer = None if long else agent
         work = asyncio.create_task(self._work_long(long) if long else agent.run(goal, self.draft))
         heard = self._watch_for_words(self._occupied, asks_to_stop if long else lambda text: True) if self.config.interrupt != "off" else None
         try:
@@ -277,6 +290,7 @@ class Core:
             if not work.done() and heard and not heard.exception():
                 self._hush()
                 print("interrupted: someone spoke", flush=True)
+                self.journal.add("interrupted", "someone spoke")
                 return "", heard.result()
             result = await work
             if not long and self.config.improve_skills and agent.site:
@@ -290,6 +304,9 @@ class Core:
             await asyncio.gather(*(t for t in (work, heard) if t), return_exceptions=True)
             self.hands.release()
             self._disarm()
+
+    def _so_far(self) -> str:
+        return self.doer.so_far() if self.doer else self.long.agent.so_far() if isinstance(self.long, Errand) else "not known"
 
     def _agent(self, notes: str = "", steps: int = 15, errand: Notes | None = None) -> Agent:
         # The quick planners take the first thing that fits. In an errand it is worth a second or two more to see them all.
@@ -537,6 +554,8 @@ class Core:
     # agent callbacks
 
     def _emit(self, kind: str, text: str) -> None:
+        if kind != "target":
+            self.journal.add(kind, text)
         if kind == "act":
             self.ui(UiState.ACTING, label=self.heading, text=self.goal, sub=text)
         elif kind == "target":
@@ -557,6 +576,7 @@ class Core:
         finally:
             self.answer = None
         self.ui(UiState.ACTING if ok else UiState.ERROR, text=self.goal)
+        self.journal.add("question", f"{label} ({why}): {'yes' if ok else 'no'}")
         await asyncio.sleep(0.25)
         self._arm()
         return ok
@@ -567,6 +587,7 @@ class Core:
         since = await self._say_out(voice) if (voice := self._speak(question)) else None
         answer = await self._get_request(question, question=True, since=since)
         self.ui(UiState.THINKING, text=answer)
+        self.journal.add("question", f"{question} {answer}")
         await asyncio.sleep(0.12)
         self._arm()
         return answer or "(no answer)"

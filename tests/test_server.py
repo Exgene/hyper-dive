@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from hyperdive import core, server
+from hyperdive import core, journal, server
 from hyperdive.client import socket_path
 from hyperdive.hands import DryHands
 from hyperdive.screen import Element, Screen
@@ -251,3 +251,32 @@ async def test_long_answers_are_said_to_the_end_and_never_over_each_other(start,
         while not said or "Part z" not in said[-1]:
             await asyncio.sleep(0.01)
     assert said[0] == "One moment." and " ".join(said[1:]) == ". ".join(lines)
+
+
+async def test_the_next_request_knows_what_was_done_and_okay_is_none(start, monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("HYPERDIVE_KEEP_LOG", "true")
+    s, hands = await start()
+    asked = []
+
+    class Speaks(Ear):
+        said = iter(["open it", "Okay, thank you.", "and what now"])
+        async def listen(self, audio, language, pause_ms):
+            if not (text := next(self.said, "")):
+                await asyncio.Event().wait()
+            yield Transcript("final", text)
+
+    class Notes(Planner):
+        async def stream(self, messages):
+            asked.append(messages[-1].content)
+            yield "click 1\ndone ok" if len(asked) == 1 else "done nothing"
+    s.core.ai = replace(s.core.ai, transcriber=Speaks(""), planner=Notes(""))
+    ui = await Ui().attach()
+    ui.send("toggle")
+    async with asyncio.timeout(12):
+        while len(asked) < 2:
+            await asyncio.sleep(0.05)
+    assert len(hands.log) == 1 and "GOAL: and what now" in asked[-1] and "done for it: click “Open” →" in asked[-1]
+    kept = journal.told()
+    assert "open it  (spoken)" in kept and "act         click “Open”" in kept and "not taken as a request" in kept
+    assert oct(next(journal.folder().glob("*.jsonl")).stat().st_mode)[-3:] == "600"

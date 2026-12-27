@@ -36,6 +36,7 @@ class Config(BaseModel):
         "ask", description="ask before what is risky, or only before what deletes, pays or cannot be judged")
     stop_on_mouse: int = Field(300, ge=0, description="mouse travel that stops the agent; 0 turns it off")
 
+    keep_log: bool = Field(False, description="write down requests and actions for a week, on this computer, to find out what went wrong")
     long_tasks: bool = Field(True, description="look things up, plan and try again for what takes many minutes")
     remember_plans: bool = Field(True, description="keep plans and programs that worked, on this computer, for the next time")
     improve_skills: bool = Field(True, description="correct what it learned about a website from how requests there go")

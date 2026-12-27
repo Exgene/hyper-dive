@@ -128,6 +128,7 @@ def _keys(*combos: str) -> set[frozenset[str]]:
 SAFE_KEYS = _keys("tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "esc",
                   "ctrl+c", "ctrl+plus", "ctrl+f", "ctrl+l", "ctrl+t", "ctrl+a", "ctrl+home", "ctrl+end", "ctrl+tab",
                   "ctrl+shift+tab", "ctrl+z", "alt+left", "alt+right", "f5", "f11", "ctrl+=", "ctrl+-", "ctrl+0")
+MOVING = _keys("tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "esc", "enter", "return", "space", "backspace", "delete")
 RISKY_KEYS = _keys("shift+delete", "ctrl+enter", "alt+f4", "ctrl+q", "ctrl+w", "ctrl+f4", "ctrl+shift+w", "ctrl+shift+delete", "ctrl+alt+delete")
 
 
@@ -168,6 +169,8 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
         return Verdict("ask", "unsaved work in it could be lost")
     if screen.blocked and cmd.verb not in {"focus", "workspace", "open", "media"}:
         return Verdict("deny", "a private app is in front")
+    if cmd.verb == "go":
+        return Verdict("allow", "only shows something else")
     if cmd.verb in {"hover", "drag"} and not screen.element(cmd.arg.split()[0]):
         return Verdict("deny", f"no element {cmd.arg.split()[0]}")
     if cmd.verb == "drag" and not drop_target(cmd, screen):

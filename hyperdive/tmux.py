@@ -83,6 +83,30 @@ def state(shown: Client) -> str:
     return f"session “{shown.session}”, windows (its tabs): {', '.join(windows)}"
 
 
+def places(shown: Client) -> dict[str, str]:
+    """Every window of every session, and what runs there."""
+    found = (line.split("\t") for line in _ask("list-windows", "-a", "-F", "#{session_name}\t#{window_index}\t#{window_active}\t#{window_name}\t#{pane_current_command}"))
+    return {f"{f[0]}:{f[1]}": (f[3] if f[3] == f[4] else f"{f[3]}, running {f[4]}") + (", in front now" if f[0] == shown.session and f[2] == "1" else "")
+            for f in found if len(f) == 5}
+
+
+def go(shown: Client, place: str) -> None:
+    done = subprocess.run(["tmux", "switch-client", "-c", shown.name, "-t", f"={place}"], capture_output=True, text=True, timeout=2)
+    if done.returncode:
+        raise RuntimeError(done.stderr.strip() or f"no {place}")
+
+
+def where(shown: Client, text: str) -> str:
+    """Where a text that we typed ourselves stands last, and where the cursor is. Empty if it is not to be seen.
+    What else the terminal shows is looked through here and goes nowhere."""
+    at = f"={shown.session}:"
+    needle = "".join(text.split())[:24]
+    rows = ["".join(line.split()) for line in _ask("capture-pane", "-p", "-J", "-t", at)]
+    row = max((i for i, line in enumerate(rows) if needle and needle in line), default=-1)
+    cursor = _ask("display-message", "-p", "-t", at, "#{pane_id} #{cursor_x},#{cursor_y} #{history_size}")
+    return f"{row} {cursor[0]} {sum(needle in line for line in rows)}" if row >= 0 and cursor else ""
+
+
 def program(shown: Client) -> str:
     """What runs in the pane in front."""
     return next(iter(_ask("display-message", "-p", "-t", f"={shown.session}:", "#{pane_current_command}")), "")
