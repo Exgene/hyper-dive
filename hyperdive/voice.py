@@ -2,8 +2,10 @@
 
 A short pause already asks the speech provider for the finished text, so it is in hand when the
 full pause has passed. If the user carries on instead, everything said so far is sent again as
-one new utterance, which a provider reads much faster than real time. The final text therefore
-comes from a single pass over the whole sentence, and no word can be lost or doubled at a join.
+one new utterance, which a provider reads much faster than real time. The final text of a short
+request therefore comes from a single pass over it, and no word is lost or doubled at a join.
+Who speaks for long without stopping is not sent again from the start at every breath: what was
+said up to a pause is kept as text, and only what follows is sent.
 """
 from __future__ import annotations
 
@@ -28,7 +30,9 @@ FLUSH_MS = 160          # pause after which the text so far is requested
 MASKED_EXTRA_MS = 200   # wait longer when noise hides the weak edges of words
 STALE_EXTRA_MS = 340    # and longer still when it is too loud to hear pauses: words arrive late
 WORDLESS_MS = 5000      # sound kept while no words have been recognised
-RESEND_LIMIT_MS = 15_000    # longer stretches are kept as text instead of being sent again
+RESEND_LIMIT_MS = 8_000     # longer stretches are kept as text instead of being sent again
+LONGEST_MS = 14_000         # who does not pause for so long is cut at the quietest moment: Sarvam divides at 19 s by itself, and counts on
+CUT_WITHIN_MS = 3000        # looked for in the last seconds
 LEAD_IN_MS = 300
 REPLY_TIMEOUT = 6.0
 
@@ -156,6 +160,14 @@ class SpeechDetector:
         self.silence_ms = max(self.silence_ms, self.STEADY_FRAMES * FRAME_MS)
 
 
+def quietest(pcm: bytes | bytearray, after: int) -> int:
+    """Where to cut, in bytes: the middle of the quietest 100 ms."""
+    start = max(0, after) // _FRAME * _FRAME
+    levels = [_decibels(array("h", bytes(pcm[i:i + _FRAME]))) for i in range(start, len(pcm) - _FRAME + 1, _FRAME)]
+    least = min(range(2, len(levels) - 2), key=lambda i: sum(levels[i - 2:i + 3]), default=len(levels))
+    return start + least * _FRAME
+
+
 class SessionLost(Exception):
     """The connection dropped; a new one may work."""
 
@@ -227,6 +239,7 @@ class Turn:
         self._shown = ""
         self._longest = 0            # most text recognised so far, in letters
         self._unchanged_ms = 0       # audio since that grew
+        self._went_on = False        # the user spoke on while the text of a long stretch was awaited
         self._stale = False          # asked because the words stopped, not because of a pause
 
     async def run(self) -> AsyncIterator[Transcript]:
@@ -239,7 +252,10 @@ class Turn:
                     async with asyncio.timeout_at(self._deadline):
                         item = await self._inputs.get()
                 except TimeoutError:
-                    raise ProviderError("speech recognition did not answer in time") from None
+                    if self._retried:
+                        raise ProviderError("speech recognition did not answer in time") from None
+                    await self._reopen(SessionLost("no answer in time"))
+                    continue
                 try:
                     if isinstance(item, bytes):
                         await self._on_audio(item)
@@ -318,6 +334,7 @@ class Turn:
         """Start an utterance with all the audio held so far."""
         assert self._session
         self._asked_at = self._deadline = self._reply = None
+        self._went_on = False
         self._utterance = await self._session.start(self._language)
         if self._audio:
             await self._session.send(bytes(self._audio))
@@ -342,21 +359,41 @@ class Turn:
                 await self._ask()
             elif self._longest and self._unchanged_ms >= self._stale_ms:
                 await self._ask(stale=True)
+            elif self._longest and len(self._audio) >= LONGEST_MS * BYTES_PER_MS:
+                await self._cut()
         elif not self._stale and self._detector.silence_ms < FLUSH_MS:
-            await self._resume()
+            if self._reply is None and self._long():
+                self._went_on = True  # its text is on the way; what is said meanwhile is held here
+            else:
+                await self._resume()
+
+    async def _cut(self) -> None:
+        """Ask for the text up to the quietest moment just now, and hold what follows until it is here."""
+        assert self._session
+        at = quietest(self._audio, len(self._audio) - CUT_WITHIN_MS * BYTES_PER_MS)
+        await self._session.finish()  # or the provider would add what comes now to it
+        self._utterance = await self._session.start(self._language)
+        await self._session.send(bytes(self._audio[:at]))
+        await self._ask()
+        self._asked_at, self._went_on = at, True
+
+    def _long(self) -> bool:
+        return self._asked_at is not None and self._asked_at > RESEND_LIMIT_MS * BYTES_PER_MS
 
     async def _resume(self) -> None:
         assert self._asked_at is not None
-        if self._reply is not None and self._asked_at > RESEND_LIMIT_MS * BYTES_PER_MS:
+        if self._reply is not None and self._long():
             self._kept = self._joined(self._reply)
             del self._audio[:self._asked_at]
+            self._longest, self._unchanged_ms = len(_letters(self._kept)), 0  # what was recognised beyond the cut comes again
+            self._retried = False  # a new stretch, which may lose its connection as well
         await self._begin()
 
     async def _on_audio_end(self, end: _AudioEnd) -> None:
         if end.error:
             raise end.error
         self._audio_ended = True
-        if self._asked_at is not None and self._asked_at < len(self._audio):
+        if self._asked_at is not None and self._asked_at < len(self._audio) and not self._went_on:
             await self._begin()
         if self._asked_at is None:
             await self._ask()
@@ -380,6 +417,9 @@ class Turn:
         self._deadline = None
         if self._audio_ended:
             self._reply = words
+            if self._went_on:
+                await self._resume()
+                await self._ask()
             return None
         if not words and not self._kept:
             # A noise, not words. Keep only enough sound not to clip a word starting right now.
@@ -391,10 +431,20 @@ class Turn:
         if self._note_growth(words) and self._stale:
             await self._begin()  # the words had not stopped, they were only late
             return None
+        if self._went_on:
+            self._reply = words
+            await self._resume()
+            return self._show(self._kept)
         self._stale = self._unchanged_ms >= self._stale_ms
         self._reply = words
         text = self._joined(words)
         if text == self._shown or self._final() is not None:
+            return None
+        self._shown = text
+        return Transcript("partial", text)
+
+    def _show(self, text: str) -> Transcript | None:
+        if len(text) <= len(self._shown):
             return None
         self._shown = text
         return Transcript("partial", text)

@@ -524,11 +524,14 @@ class Core:
 
         settling: asyncio.Task | None = None
 
+        heard_so_far = ""
+
         async def run() -> str:
-            nonlocal settling
+            nonlocal settling, heard_so_far
             async for heard in self.ai.transcriber.listen(self._mic(since), self.config.language, self.config.pause_ms):
                 text = heard.text
                 if text:
+                    heard_so_far = text
                     spoke.set()
                     self.ui(text=text, sub=note)
                 if settling:
@@ -545,6 +548,9 @@ class Core:
                 await asyncio.wait({job, gate}, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
                 gate.cancel()
             return await job if spoke.is_set() or job.done() else ""
+        except ProviderError:
+            self.journal.add("note", f"heard until then: {heard_so_far}")
+            raise
         finally:
             job.cancel()
             if settling:

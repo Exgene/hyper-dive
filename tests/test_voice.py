@@ -132,6 +132,36 @@ async def test_long_turn_joins_stretches_without_loss(monkeypatch: pytest.Monkey
     assert seen[-1] == Transcript("final", "delete all except photos")
 
 
+@dataclass
+class SlowSession(FakeSession):
+    """Answers later than the speaker goes on, and falls silent when a single stretch gets long."""
+    async def finish(self) -> None:
+        at, pcm = len(self.utterances) - 1, self.utterances[-1]
+
+        async def answer():
+            await asyncio.sleep(0.01)
+            if len(pcm) < 32 * 2500:
+                self.out.put_nowait(Reply(at, "finished", spoken(pcm)))
+        self.answering = asyncio.create_task(answer())
+
+
+@pytest.mark.parametrize("gap", [80, 200])  # without a pause, and with breaths too short for an answer
+async def test_who_talks_on_and_on_is_heard_to_the_end(monkeypatch: pytest.MonkeyPatch, gap: int):
+    for name, value in {"RESEND_LIMIT_MS": 800, "LONGEST_MS": 2000, "CUT_WITHIN_MS": 700, "REPLY_TIMEOUT": 0.5}.items():
+        monkeypatch.setattr(f"hyperdive.voice.{name}", value)
+    session, said = SlowSession(), [4000, 8000, 12000, 16000] * 8
+    pcm = silence(400) + say(*said, gap=gap) + silence(2500)
+    seen, _ = await hear(pcm, session)
+    assert seen[-1] == Transcript("final", " ".join(["delete all except photos"] * 8))
+    assert sum(map(len, session.utterances)) < 4 * len(pcm)
+
+
+async def test_no_answer_in_time_is_asked_for_again(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("hyperdive.voice.REPLY_TIMEOUT", 0.05)
+    seen, _ = await hear(silence(400) + say(4000, 8000) + silence(4000), FakeSession(mute=True), FakeSession())
+    assert seen[-1] == Transcript("final", "delete all")
+
+
 async def test_noise_without_words_keeps_listening():
     session = FakeSession(deaf=True)
     clock = Clock()
