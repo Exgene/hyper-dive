@@ -102,6 +102,13 @@ language. [Mem0](https://github.com/mem0ai/mem0) keeps them on your computer, in
 as they do anyway. Requests with long numbers or words such as "password" are never learned from, and neither is
 anything on the screen. It takes about 100 MB of memory while it is on.
 
+## When something goes wrong
+
+With `keep_log = true` in `~/.config/hyper-dive/config.toml`, every request is written down together with what was planned, done
+and seen. `uv run python -m hyperdive log` prints the last ones, and `log --repeats` only those in which something was done more
+than once. It is off by default, stays on this computer in `~/.local/state/hyper-dive/log`, and is deleted after about a week.
+It holds what you asked for, what was typed for you and texts from the screen, so look through it before you share it.
+
 ## License
 
 [MIT](LICENSE)
