@@ -157,6 +157,8 @@ def go_to(target: str) -> None:
         if screen.overlay.name:
             dispatch(f'hl.dsp.workspace.toggle_special("{screen.overlay.name.removeprefix("special:").removeprefix("special")}")')
         return
+    if screen and target == SPECIAL and screen.overlay.name in {SPECIAL, f"{SPECIAL}:{SPECIAL}"}:
+        return  # it is shown already, and once more would hide it
     dispatch("hl.dsp.workspace.toggle_special()" if target == SPECIAL else f"hl.dsp.focus({{ {where} }})")
 
 

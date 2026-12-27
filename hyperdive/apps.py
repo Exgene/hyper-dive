@@ -387,10 +387,10 @@ def window_of(app: App | str, windows: list[Window]) -> Window | None:
 def _terminal_with(app: App, windows: list[Window]) -> Window | None:
     """The terminal window in which it runs, also inside tmux."""
     from .guard import is_terminal  # these need this module themselves
-    from .shortcuts import programs_in
+    from .shortcuts import runs
     if not (program := app.program):
         return None
-    inside = [w for w in windows if is_terminal(w) and program.name[:15] in programs_in(w)]  # the kernel cuts names
+    inside = [w for w in windows if is_terminal(w) and runs(program.name, w)]
     # One terminal program may have several windows. Then only the title can tell which one it is.
     return next((w for w in inside if sum(o.pid == w.pid for o in windows) == 1 or program.name in _spoken(w.title)), None)
 

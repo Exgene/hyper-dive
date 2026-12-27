@@ -27,7 +27,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from . import tmux
-from .hands import combo_of
+from .hands import combo_of, key_names
 from .types import Window
 
 MOST, LONGEST = 130, 70  # keys, and characters of what one does
@@ -112,9 +112,15 @@ def _vscode(window: Window) -> Own | None:
     for file in _config().glob("*/User/keybindings.json"):
         folder = re.sub(r"[^a-z]", "", file.parts[-3].casefold())
         if folder and (folder == name or folder in {"code", "codeoss"} and name in {"code", "codeoss", "codeurlhandler"}):
-            rows = _json(file)
-            return Own(file.parts[-3], _shortcuts((_presses(str(r.get("key", ""))), str(r.get("command", "")), str(r.get("when", "")))
-                                                  for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)))
+            rows, found = _json(file), list[tuple[str, str, str]]()
+            for r in (rows if isinstance(rows, list) else []):
+                if isinstance(r, dict):
+                    press, does = _presses(str(r.get("key", ""))), str(r.get("command", ""))
+                    if does.startswith("-"):  # takes that one away again
+                        found = [f for f in found if f[1] != does[1:] or press and f[0] != press]
+                    else:
+                        found.append((press, does, str(r.get("when", ""))))
+            return Own(file.parts[-3], _shortcuts(iter(found)))
     return None
 
 
@@ -164,7 +170,7 @@ class Described(BaseModel):
         return self
 
     def fits(self, window: Window) -> bool:
-        return window.app.casefold() == self.window.casefold() if self.window else self.runs in programs_in(window)
+        return window.app.casefold() == self.window.casefold() if self.window else runs(self.runs, window)
 
     def text(self) -> str:
         if self.file:
@@ -175,6 +181,11 @@ class Described(BaseModel):
         first = f"{_presses(self.prefix)} " if self.prefix else ""
         found = (m.groupdict() for m in map(self.line.search, self.text().splitlines()) if m)
         return _shortcuts(((press := _presses(m["keys"], self.between)) and first + press, m["does"], m.get("when") or "") for m in found)
+
+
+def runs(name: str, window: Window) -> bool:
+    """Whether a program of this name runs in a terminal window. The kernel cuts names after 15 letters, and tmux does not."""
+    return bool({name, name[:15]} & programs_in(window))
 
 
 def programs_in(window: Window) -> set[str]:
@@ -277,9 +288,17 @@ def told(window: Window | None) -> str:
     return "\n\n".join(parts)
 
 
+def _same(one: str, other: str) -> bool:
+    """% and shift+5 are the same key."""
+    try:
+        return [{*key_names(k)} for k in one.split()] == [{*key_names(k)} for k in other.split()]
+    except ValueError:
+        return False
+
+
 def meaning(window: Window | None, press: str) -> str:
     """What the user reads before allowing it."""
-    return next((f"in {own.program}: {k.does[:LONGEST]}" for own in of(window) for k in own.keys if k.press == press.lower()), "")
+    return next((f"in {own.program}: {k.does[:LONGEST]}" for own in of(window) for k in own.keys if _same(k.press, press)), "")
 
 
 def state(window: Window | None) -> str:

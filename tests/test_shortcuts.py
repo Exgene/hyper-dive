@@ -241,3 +241,45 @@ def test_what_a_word_that_sounds_like_a_program_is_taken_for():
     for chance, sure in ((0.9, True), (0.4, False), (None, False)):
         assert asyncio.run(heard.judged(Judge(chance), "remind me in August", {"August": "ghostty"}, "ghostty"))["August"].sure == sure
     assert not asyncio.run(heard.judged(Judge(0.05), "remind me in August", {"August": "ghostty"}, "ghostty"))
+
+
+def test_a_program_with_a_long_name_has_its_own_keys(monkeypatch):
+    window = Window("0x1", "kitty", "t", 1, 0, 0, 1, 1)
+    monkeypatch.setattr(shortcuts, "programs_in", lambda w: {"a-very-long-nam"})
+    assert shortcuts.runs("a-very-long-name-indeed", window) and not shortcuts.runs("a-very-short", window)
+
+
+def test_a_key_that_vscode_was_told_to_forget_is_not_offered(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    (tmp_path / "Code/User").mkdir(parents=True)
+    (tmp_path / "Code/User/keybindings.json").write_text(
+        '[{"key": "ctrl+1", "command": "one"}, {"key": "ctrl+2", "command": "two"}, {"key": "ctrl+1", "command": "-one"}, {"key": "ctrl+9", "command": "-nine"}]')
+    own = shortcuts._vscode(Window("0x1", "Code", "t", 1, 0, 0, 1, 1))
+    assert [(k.press, k.does) for k in own.keys] == [("ctrl+2", "two")]
+
+
+def test_the_special_workspace_that_is_shown_is_not_hidden(monkeypatch):
+    from hyperdive import hypr
+    sent = []
+    monkeypatch.setattr(hypr, "dispatch", sent.append)
+    for overlay, count in (("special:special", 0), ("", 1), ("special:music", 1)):
+        sent.clear()
+        monkeypatch.setattr(hypr, "_request", lambda _: '[{"focused": true, "name": "DP-1", "id": 0, "x": 0, "y": 0, "width": 10, "height": 10, "scale": 1.0,'
+                            f'"activeWorkspace": {{"id": 1, "name": "1"}}, "specialWorkspace": {{"id": 0, "name": "{overlay}"}}}}]')
+        hypr.go_to("special")
+        assert len(sent) == count
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])
+def test_a_command_runs_in_the_shell_of_the_user(shell, monkeypatch, tmp_path):
+    from hyperdive import apps
+    from hyperdive.hands import RealHands
+    if not (path := shutil.which(shell)):
+        pytest.skip(f"no {shell} here")
+    monkeypatch.setenv("SHELL", path)
+    monkeypatch.setattr(apps, "in_terminal", lambda command, terminal: command)
+    hands, started = RealHands.__new__(RealHands), []
+    hands._start = started.append
+    hands.run(f"echo 'it is $5' > {tmp_path}/out", "")
+    subprocess.run(started[0], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, env=os.environ | {"HOME": str(tmp_path)})
+    assert (tmp_path / "out").read_text() == "it is $5\n"
