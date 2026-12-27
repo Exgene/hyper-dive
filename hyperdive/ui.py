@@ -93,7 +93,7 @@ def send(event: UiEvent) -> None:
 
 @dataclass
 class Shown:
-    """What the popup says. None leaves a field alone, but a new state clears what it does not mention."""
+    """What the popup says. None leaves a field alone, but a message with a state clears what it does not mention."""
     state: UiState = UiState.HIDDEN
     text: str = ""
     sub: str = ""
@@ -102,7 +102,7 @@ class Shown:
     def apply(self, m: UiUpdate) -> bool:
         """Returns whether the state changed."""
         changed = m.state is not None and m.state is not self.state
-        if changed:
+        if m.state is not None:
             self.state = m.state
             self.text = self.sub = self.label = ""
         self.text = self.text if m.text is None else m.text
@@ -415,15 +415,15 @@ class Popup(Gtk.Application):
             return True
         char = Gdk.keyval_to_unicode(val)
         plain = not mods & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SUPER_MASK)
-        if self.shown.state is UiState.LISTENING and self.shown.text and not self.typing and plain and char >= 32:
-            self._edit_transcript(chr(char) if val != Gdk.KEY_BackSpace else "")
+        if self.shown.state is UiState.LISTENING and self.shown.text and not self.typing and plain and (char >= 32 or val == Gdk.KEY_BackSpace):
+            self._edit_transcript(self.shown.text[:-1] if val == Gdk.KEY_BackSpace else self.shown.text + chr(char))
             return True
         return False
 
-    def _edit_transcript(self, extra: str) -> None:
+    def _edit_transcript(self, text: str) -> None:
         """Start typing over what was heard, to correct or extend it."""
         self.typing = True
-        self.entry.set_text(self.shown.text + extra)
+        self.entry.set_text(text)
         self._refresh(False)
         self.entry.grab_focus_without_selecting()
         self.entry.set_position(-1)
@@ -471,7 +471,8 @@ class Popup(Gtk.Application):
         if m.hint is not None:
             self.entry.set_placeholder_text(m.hint)
         changed = self.shown.apply(m)
-        if changed:
+        anew = changed or m.state is UiState.LISTENING  # the next request, after an "okay" that was none
+        if anew:
             self.grab = m.grab is not False
         if self.shown.state is UiState.HIDDEN:
             if changed:
@@ -480,12 +481,14 @@ class Popup(Gtk.Application):
         if changed:
             self.look.style = STYLES[self.shown.state]
             self.look.level_to = m.level or 0.0
+        if anew:
             self.typing = False
             with self.entry.handler_block(self.typed_id):
                 self.entry.set_text("")
         self._refresh(changed)
-        if changed:
+        if anew:
             self._take_keyboard()
+        if changed:
             self._show()
         self._hurry()  # the card may have to grow
 

@@ -6,6 +6,7 @@ import pytest
 
 from hyperdive import agent as agents, guard, picture
 from hyperdive.agent import Agent, Draft, Eyes
+from hyperdive.commands import LineParser, parse_line
 from hyperdive.journal import Journal, told
 from hyperdive.hands import DryHands
 from hyperdive.screen import Element, Screen, Words
@@ -632,3 +633,134 @@ async def test_a_password_is_taken_out_of_the_log(monkeypatch, tmp_path):
     a.emit = lambda kind, text: log.hide(text) if kind == "secret" else log.add(kind, text)
     await a.run("sign in with the password hunter22")
     assert ("type", "hunter22") in h.log and "sign in with" in told() and "hunter22" not in told()
+
+
+async def test_two_steps_through_the_tabs_go_two_tabs_on():
+    from hyperdive.web import Tab
+    front = screen().windows[0]
+    d = Draft(Fake("done"), Fake(), screen, "g", [])
+    d.screen, d.checker, d.tabs = screen(), guard.Checker(screen(), "g", Fake()), [Tab(front, f"T{i}", i == 0, None) for i in range(4)]
+    await d._add([parse_line("tab next"), parse_line("tab next"), parse_line("tab previous")])
+    assert [d.items.get_nowait().command.arg for _ in range(3)] == ["t2", "t3", "t2"]
+    d.cancel()
+
+
+def test_typing_at_the_end_of_a_long_field_is_seen():
+    from hyperdive.outcome import typed
+    old = "word " * 60
+    def look(text): return Screen(screen().windows, [Element(1, "text", "Note", 1, 1, ("focused",), text[:80], whole=text)])
+    assert typed("goodbye", look(old), look(old + "goodbye")) is True
+    assert typed("goodbye", look(old), look(old)) is False
+
+
+def test_keys_that_need_shift_get_it():
+    from hyperdive.hands import key_names
+    assert key_names("+") == key_names("plus") == ["KEY_LEFTSHIFT", "KEY_EQUAL"] and key_names("?") == ["KEY_LEFTSHIFT", "KEY_SLASH"]
+    assert key_names("ctrl++") == key_names("ctrl+shift+=") and key_names("ctrl+=") == ["KEY_LEFTCTRL", "KEY_EQUAL"]
+    with pytest.raises(ValueError):
+        key_names("ctrl+")
+
+
+def test_lines_mean_what_was_written():
+    assert str(parse_line("run lp")) == "key ctrl+p" and str(parse_line("run lp notes.txt")) == "run lp notes.txt"
+    assert str(parse_line("key Return")) == str(parse_line("key Enter")) == "key enter"
+    def read(text):
+        parser = LineParser()
+        return [str(c) for c in parser.feed(text) + parser.close()]
+    assert read("Say Hello\nClick 3\nDone ok") == ["say Hello", "click 3", "done ok"]
+    assert read("say Hello\nOpen issues are 3\nclick 3") == ["say Hello\nOpen issues are 3", "click 3"]
+
+
+def test_a_clipboard_that_fails_is_an_ordinary_error(monkeypatch):
+    import subprocess
+    from hyperdive import hands
+    def fails(*a, **k): raise subprocess.TimeoutExpired("wl-copy", 5)
+    monkeypatch.setattr(hands.subprocess, "run", fails)
+    with pytest.raises(RuntimeError, match="clipboard"):
+        hands.Clipboard().put("x")
+
+
+def test_just_after_typing_the_clipboard_is_that_of_the_user(monkeypatch):
+    from hyperdive.hands import Clip, Clipboard, RealHands
+    there = [Clip("text/plain", b"mine")]
+    monkeypatch.setattr(Clipboard, "_read", staticmethod(lambda: there[-1]))
+    monkeypatch.setattr(Clipboard, "_write", staticmethod(there.append))
+    h = RealHands.__new__(RealHands)
+    h.clipboard = Clipboard()
+    h.clipboard.lend("typed by the agent")
+    h.clipboard.give_back_soon()
+    assert h.copied() == "mine"
+
+
+def test_a_window_nobody_looked_at_for_a_while_can_be_watched_again(monkeypatch):
+    from hyperdive import sight
+    class Watched:
+        def __init__(self, window, fps): self.window, self.problem = window, ""
+        def __enter__(self): return self
+        def close(self): pass
+    monkeypatch.setattr(sight, "Watcher", Watched)
+    s, window = sight.Sight(lambda w: None), screen().windows[0]
+    s.live = True
+    for problem, again in (("nobody looked for a while", True), ("the stream broke", False)):
+        s._watch(window).problem = problem
+        assert bool(s._watch(window)) == again
+
+
+async def test_no_to_one_action_ends_the_whole_part():
+    from hyperdive.longtask import LongTask, Progress, Try
+    from hyperdive.memory import Part
+    goes = []
+    async def go(part, goal, notes, seconds):
+        goes.append(1)
+        return Try("stopped: click “Pay” was not approved")
+    task = LongTask("g", None, None, None, go, lambda *a: None)
+    task.parts = [Progress(Part(title="Shop", goal="g"))]
+    assert "was not approved" in await task.run() and len(goes) == 1
+
+
+async def test_a_program_ends_for_good_when_the_user_says_no(monkeypatch):
+    from hyperdive import player
+    p = player.Player.__new__(player.Player)
+    async def give(value): return value
+    written = []
+    async def write(goal, notes): written.append(1); return "x"
+    p.part, p.find, p.recall, p.rounds, p.show, p.address = "", None, None, [], lambda *_: None, ""
+    p._loaded, p._may_play, p._write = lambda: give(screen()), lambda s: give(True), write
+    p._address, p._tab = lambda: "", lambda: None
+    async def run(*a, **k): return player.Round("x", [], "refused", refused="click “Pay”")
+    p._run = run
+    monkeypatch.setattr(player, "area_of", lambda s: None)
+    monkeypatch.setattr(player.guard, "is_terminal", lambda w: False)
+    assert await p.play("g", "", 100) == "stopped: click “Pay” was not approved" and written == [1]
+
+
+@pytest.mark.parametrize("pictures", [False, True])
+async def test_the_command_line_sends_no_pictures_unless_allowed(pictures, monkeypatch):
+    import argparse
+    from hyperdive import cli
+    from hyperdive.config import Config
+    from hyperdive.types import Providers
+    class Ai(Fake):
+        closed = 0
+        async def aclose(self): Ai.closed += 1
+    ai, eyes = Providers(*(Ai() for _ in range(9))), []
+    class Doer:
+        def __init__(self, *a, eyes=None, **k): seen.append(eyes)
+        async def run(self, goal): return "ok"
+    seen = eyes
+    monkeypatch.setattr(cli, "load_providers", lambda: ai)
+    monkeypatch.setattr(cli, "Agent", Doer)
+    monkeypatch.setattr(cli.Config, "load", classmethod(lambda c: Config(pictures=pictures)))
+    monkeypatch.setattr(cli.hypr, "active_address", lambda: "0x1")
+    await cli.do(argparse.Namespace(goal=["hi"], real=False, voice=False, lang=None))
+    assert bool(seen[0]) == pictures and Ai.closed == 9
+
+
+def test_a_new_message_leaves_no_old_words():
+    from hyperdive.types import UiState, UiUpdate
+    from hyperdive.ui import Shown
+    s = Shown()
+    s.apply(UiUpdate(state=UiState.LISTENING, text="okay"))
+    assert not s.apply(UiUpdate(state=UiState.LISTENING, sub="Anything else?")) and (s.text, s.sub) == ("", "Anything else?")
+    s.apply(UiUpdate(text="next"))
+    assert (s.text, s.sub) == ("next", "Anything else?")
