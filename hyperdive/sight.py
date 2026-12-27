@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 from . import picture
 from .types import Window
-from .watch import Box, Frame, Watcher, WatchError, jpeg
+from .watch import IDLE, Box, Frame, Watcher, WatchError, jpeg
 
 REACT = 1.6  # seconds an app gets to show the first effect of a click
 AGAIN = 0.25  # seconds between two pictures that show whether something keeps changing
@@ -44,7 +44,7 @@ class Sight:
     def _watch(self, window: Window) -> Watcher | None:
         with self.lock:
             if self.watcher and (self.watcher.window.address != window.address or self.watcher.problem):
-                if self.watcher.problem:
+                if self.watcher.problem and self.watcher.problem != IDLE:  # that one can be watched again
                     self.refused.add(self.watcher.window.address)
                 self._stop()
             if not self.watcher and self.live and window.address not in self.refused:

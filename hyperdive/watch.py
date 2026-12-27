@@ -36,6 +36,7 @@ TICK = 1.2         # or a caret or a clock, with never more than this
 SMALL = 100        # pixels: less than this, such as a caret, is not worth a second picture
 PULSE = 0.3        # while things keep moving, keep a picture this often
 REMEMBER = 15.0    # seconds that kept pictures are of any use
+IDLE = "nobody looked for a while"
 UNUSED = 60.0      # seconds without a question: whoever wanted this is gone, so stop looking
 STRIP = 320        # pixels to both sides of a target that must also look the same: the rest of its row
 
@@ -530,7 +531,7 @@ class Watcher:
 
     def _patience(self) -> float:
         if (left := self._asked + UNUSED - time.monotonic()) <= 0:
-            raise WatchError("nobody looked for a while")
+            raise WatchError(IDLE)
         return left
 
     def _forget(self, problem: str) -> None:
