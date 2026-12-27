@@ -67,7 +67,7 @@ def main() -> None:
     try:
         kit.hands().close_tab(pick("Unsaved")); check("a page that asks before closing", False, began, "no error")
     except RuntimeError as error:
-        check("a page that asks before closing", "still open" in str(error), began, error)
+        check("a page that asks before closing", "asks whether to leave" in str(error), began, error)
     for url, about, answer in (("https://en.wikipedia.org/wiki/Mysore", "altitude of the city in metres", "above"),
                                ("https://en.wikipedia.org/wiki/Mysore", "Dasara festival", "Dasara")):
         window = web.go(url).window; time.sleep(2)

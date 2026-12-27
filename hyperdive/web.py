@@ -173,7 +173,7 @@ def pages(windows: list[Window], app: App | None = None) -> list[Page]:
 
 # --- Tabs ----------------------------------------------------------------------------------------
 
-PAGE_TAB, BUTTON, WEB_PAGE, PLAIN_TEXT = 37, 43, 95, 116  # AT-SPI roles
+ALERT, DIALOG, PAGE_TAB, BUTTON, WEB_PAGE, PLAIN_TEXT = 2, 16, 37, 43, 95, 116  # AT-SPI roles
 BUSY, SELECTED, SHOWN = 1 << 3, 1 << 23, 1 << 25
 MAX_TABS, MAX_PIECES, READ_SECONDS = 60, 6000, 2.0
 
@@ -258,6 +258,13 @@ class _Reader:
             return bool(states and states[0] and states[0][0] & SHOWN)
         return self._run(work)
 
+    def asks(self, window: Window) -> bool:
+        """Whether the browser shows a dialog of its own."""
+        def work() -> bool:
+            frame = self.tree._frame(window, _alone(window, hypr.windows()))
+            return bool(frame and any(self._matches(frame[0], role, SHOWN) for role in (ALERT, DIALOG)))
+        return self._run(work)
+
     def press(self, tab: Tab, close: bool = False) -> bool:
         """The tab's own action, or that of its close button: the last one in it, after "mute"."""
         from gi.repository import GLib
@@ -328,11 +335,11 @@ def close(tab: Tab, by_key: Callable[[], None] | None = None, seconds: float = 2
             raise RuntimeError(f"the tab {tab.title!r} did not stay in front")
         by_key()
         done = _gone(tab, seconds)
-    if done:
-        if front:
-            switch(front)
-        return
-    raise RuntimeError(f"the tab {tab.title!r} is still open; the page may be asking whether to leave")
+    asks = not done and _reader().asks(window)
+    if front and not asks:  # a question of the page can only be answered while its tab is in front
+        switch(front)
+    if not done:
+        raise RuntimeError(f"the tab {tab.title!r} is still open; " + ("the page is in front now and asks whether to leave" if asks else "it did not close"))
 
 
 def _closed(tab: Tab, seconds: float) -> bool:
