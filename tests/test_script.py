@@ -78,3 +78,21 @@ while True:
 """, {}, 2.0)
     script.run()
     assert list(script.exits.values()) == ["the loop in line 5 ended in round 1 at line 7, after “average” was found in “your average time will be shown”"]
+
+
+@pytest.mark.parametrize("source, answer", [
+    ("d, left = [0, 0, 0], [1, 2]\nd[left.pop()] += 5\nresult(str(d) + str(left))", "[0, 0, 5][1]"),
+    ("def start():\n    global x\n    x = 3\nstart()\nresult(x)", "3"),
+    ("x = 1\ndef a():\n    x = 2\n    def b():\n        global x\n        x = 5\n    b()\n    return x\nresult(str(a()) + str(x))", "25"),
+    ("def a():\n    n = 1\n    def b():\n        nonlocal n\n        n += 1\n    b()\n    return n\nresult(a())", "2"),
+    ("try:\n    [1][5]\nexcept IndexError as e:\n    result('it said ' + e)", "it said list index out of range"),
+    ("result(str(float('3.5') + 1) + str(bool([])) + str(isinstance(2.5, float)))", "4.5FalseTrue"),
+])
+def test_it_means_what_python_means(source, answer):
+    assert run(source) == answer
+
+
+def test_waiting_for_the_user_is_not_its_own_time():
+    script = Script("ask()\nresult('ended')", {"ask": lambda: (time.sleep(0.3), script.extend(0.3)) and None,
+                                              "result": lambda text: (_ for _ in ()).throw(Finished(text))}, 0.2)
+    assert script.run() == "ended"

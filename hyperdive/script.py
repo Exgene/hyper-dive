@@ -74,10 +74,10 @@ class _Return(Exception):
 class _Scope:
     names: dict[str, Any]
     outer: _Scope | None = None
-    shared: set[str] = field(default_factory=set)  # declared global or nonlocal
+    shared: dict[str, _Scope] = field(default_factory=dict)  # declared global or nonlocal, and whose they are
 
     def holding(self, name: str) -> _Scope | None:
-        scope: _Scope | None = self
+        scope: _Scope | None = self.shared.get(name, self)
         while scope and name not in scope.names:
             scope = scope.outer
         return scope
@@ -117,6 +117,10 @@ class Script:
             raise ScriptError(f"line {self.line}: {type(e).__name__}: {str(e)[:200]}") from None
         return ""
 
+    def extend(self, seconds: float) -> None:
+        """It was not its fault that it had to wait."""
+        self.end += seconds
+
     def check(self) -> None:
         if self.stop.is_set() or time.monotonic() > self.end:
             raise Stopped
@@ -140,7 +144,7 @@ class Script:
                 raise ScriptError("the number is too long")
             return self._sized(int(value))
         return {"len": len, "range": rounds, "min": min, "max": max, "abs": abs, "round": round, "sum": sum, "any": any, "all": all,
-                "int": whole, "float": float, "str": lambda v="": self._sized(str(v)), "bool": bool, "sorted": ordered,
+                "int": whole, "float": lambda v=0.0: float(v), "str": lambda v="": self._sized(str(v)), "bool": lambda v=False: bool(v), "sorted": ordered,
                 "list": listed(list), "set": listed(set), "tuple": listed(tuple), "dict": listed(dict),
                 "reversed": lambda v: list(v)[::-1], "enumerate": lambda v, start=0: list(enumerate(v, start)),
                 "zip": lambda *v: list(zip(*v)), "getattr": self._read, "isinstance": self._is,
@@ -198,7 +202,11 @@ class Script:
                 if s.value:
                     self._assign(s.target, self._value(s.value, scope), scope)
             case ast.AugAssign():
-                self._assign(s.target, self._binary(s.op, self._value(s.target, scope), self._value(s.value, scope)), scope)
+                if isinstance(s.target, ast.Subscript):  # what is in it may do something, so only once
+                    holder, at = self._value(s.target.value, scope), self._value(s.target.slice, scope)
+                    self._put(holder, at, self._binary(s.op, holder[at], self._value(s.value, scope)))
+                else:
+                    self._assign(s.target, self._binary(s.op, self._value(s.target, scope), self._value(s.value, scope)), scope)
             case ast.If(): self._block(s.body if self._value(s.test, scope) else s.orelse, scope)
             case ast.While():
                 rounds, self.found = 0, ""
@@ -216,15 +224,22 @@ class Script:
                 self._block(s.orelse, scope)
             case ast.FunctionDef() if not s.decorator_list: scope.names[s.name] = self._function(s.args, s.body, scope)
             case ast.Return(): raise _Return(self._value(s.value, scope) if s.value else None)
-            case ast.Global() | ast.Nonlocal(): scope.shared.update(s.names)
+            case ast.Global(): scope.shared |= dict.fromkeys(s.names, self.top)
+            case ast.Nonlocal():
+                for name in s.names:
+                    if not scope.outer or not (holder := scope.outer.holding(name)):
+                        raise ScriptError(f"there is no {name}")
+                    scope.shared[name] = holder
             case ast.Break(): raise _Break
             case ast.Continue(): raise _Continue
             case ast.Pass(): pass
             case ast.Try() if not s.finalbody:
                 try:
                     self._block(s.body, scope)
-                except (ScriptError, ArithmeticError, LookupError, TypeError, ValueError, AttributeError):
+                except (ScriptError, ArithmeticError, LookupError, TypeError, ValueError, AttributeError) as e:
                     if s.handlers:
+                        if s.handlers[0].name:
+                            self._assign(ast.Name(s.handlers[0].name), str(e), scope)
                         self._block(s.handlers[0].body, scope)
                 else:
                     self._block(s.orelse, scope)
@@ -251,10 +266,7 @@ class Script:
     def _assign(self, target: ast.expr, value: Any, scope: _Scope) -> None:
         match target:
             case ast.Name():
-                if target.id in scope.shared and (holder := (scope.outer or scope).holding(target.id)):
-                    holder.names[target.id] = value
-                else:
-                    scope.names[target.id] = value
+                scope.shared.get(target.id, scope).names[target.id] = value
             case ast.Tuple() | ast.List():
                 values = list(self._each(value))
                 if len(values) != len(target.elts):
@@ -262,12 +274,14 @@ class Script:
                 for part, one in zip(target.elts, values):
                     self._assign(part, one, scope)
             case ast.Subscript():
-                holder = self._value(target.value, scope)
-                if not isinstance(holder, (list, dict)):
-                    raise ScriptError("only lists and dicts can be changed")
-                holder[self._value(target.slice, scope)] = value
-                self._sized(holder)
+                self._put(self._value(target.value, scope), self._value(target.slice, scope), value)
             case _: self._no(target)
+
+    def _put(self, holder: Any, at: Any, value: Any) -> None:
+        if not isinstance(holder, (list, dict)):
+            raise ScriptError("only lists and dicts can be changed")
+        holder[at] = value
+        self._sized(holder)
 
     def _function(self, args: ast.arguments, body: list[ast.stmt] | ast.expr, scope: _Scope) -> Callable[..., Any]:
         if args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs:
