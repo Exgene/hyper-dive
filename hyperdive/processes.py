@@ -31,6 +31,14 @@ class Process:
         return max(seen.st_atime, seen.st_mtime)
 
     @property
+    def listens(self) -> bool:
+        """It gets what is typed. Helpers that a program starts for itself do not."""
+        try:
+            return os.readlink(f"/proc/{self.pid}/fd/0").startswith(("/dev/pts/", "/dev/tty"))
+        except OSError:
+            return False
+
+    @property
     def files(self) -> list[Path]:
         """Those it was started with. The rest of its command line may hold secrets, and is not looked at further."""
         try:

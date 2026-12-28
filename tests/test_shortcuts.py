@@ -432,3 +432,14 @@ def test_a_search_goes_where_its_answer_can_be_read(project):
     _asked(window, hands, "which file is about water?", "run grep -rl water .\nlook", "find water\nlook", told=told)
     assert "could not read what it finds" in told[1] and "as text in these files, with the line: docs/growing.md:1" in told[2]
     assert tmux.places(tmux.client(window)).keys() == before.keys()
+
+
+@pytest.mark.parametrize("script, front", [
+    ("sleep 61 < /dev/null & exec sleep 60", "sleep 60"),    # a helper of its own, like the servers of an assistant
+    ("sleep 60; true", "sleep 60")])                         # started by a script, like the editor of git
+def test_the_program_that_gets_the_keys_is_in_front(project, script, front):
+    window, press, folder, start = project
+    start("sh", "-c", script)
+
+    def words(): return open(f"/proc/{place.front(window).process.pid}/cmdline").read().replace("\0", " ").strip()
+    assert until(lambda: words() == front) and not place.front(window).waits

@@ -49,7 +49,7 @@ def front(window: Window | None) -> Front | None:
         return None
     process = max(held, key=lambda p: p.used)  # one program can have several windows and tabs; then it is the one that was used last
     # A script, or a program like git, may have started another one that has the keyboard with it, such as an editor.
-    with_it = [p for p in below(process.pid) if p.group == (process.group or process.pid)]
+    with_it = [p for p in below(process.pid) if p.group == (process.group or process.pid) and p.listens]
     process = with_it[-1] if with_it else process
     return Front(process, (process, *below(process.pid)), (pane.directory if pane else None) or process.directory or Path.home(), bool(with_it))
 
