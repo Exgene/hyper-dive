@@ -200,13 +200,15 @@ def rules(cmd: Command, screen: Screen, tabs: Sequence[Tab] = (), goal: str = ""
             presses = [frozenset(key_names(one)) for one in cmd.arg.split()]
         except ValueError as e:
             return Verdict("deny", str(e))
-        if len(presses) != 1:
+        if len(presses) != 1 and not (is_terminal(screen.active) and shortcuts.only_moves(screen.active, cmd.arg)):
             if does := shortcuts.meaning(screen.active, cmd.arg):
                 return Verdict("ask", clean(does))
             if not is_terminal(screen.active):
                 return Verdict("deny", "press one key at a time here")
         keys = presses[0] if len(presses) == 1 else frozenset()
     if is_terminal(screen.active):
+        if cmd.verb == "key" and shortcuts.only_moves(screen.active, cmd.arg):
+            return Verdict("allow", "moves the cursor in the editor")
         if cmd.verb == "key" and (does := shortcuts.meaning(screen.active, cmd.arg)):
             return Verdict("ask", clean(does))
         return Verdict("ask", "input to a terminal can run programs")

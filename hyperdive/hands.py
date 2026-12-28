@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 from pathlib import Path
@@ -228,7 +229,7 @@ class DryHands:
     def to_file_name(self) -> None: pass
     def focus(self, address: str) -> None: pass
     def open(self, app: str, new: bool = False) -> apps.Opened | None: return None
-    def run(self, command: str, terminal: str) -> None: pass
+    def run(self, command: str, terminal: str, directory: Path | None = None, beside: Callable[[list[str], Path], None] | None = None) -> None: pass
     def workspace(self, target: str) -> None: pass
     def media(self, action: str) -> str: return ""
     def web(self, text: str) -> web.Page | None: return None
@@ -399,13 +400,18 @@ class RealHands(DryHands):
     def close_tab(self, tab: web.Tab) -> None:
         web.close(tab, lambda: self.key("ctrl+w"))
 
-    def run(self, command: str, terminal: str) -> None:
-        """Run it in a new terminal window that stays open, so the user sees what happened."""
+    def run(self, command: str, terminal: str, directory: Path | None = None, beside: Callable[[list[str], Path], None] | None = None) -> None:
+        """Run it in a new terminal window that stays open, so the user sees what happened. `beside` starts it in the terminal in front instead."""
+        directory = directory if directory and directory.is_dir() else Path.home()
         shell = os.environ.get("SHELL", "/bin/sh")
         # The command is never pasted into another command line. Unlike "$1", variables are written the same way in fish.
         # `env` sets them, as the environment of a terminal that is already running is not ours.
         after = 'eval "$HYPERDIVE_RUN"; exec env -u HYPERDIVE_RUN -u HYPERDIVE_SHELL "$HYPERDIVE_SHELL" -i'
-        self._start(apps.in_terminal(["env", f"HYPERDIVE_RUN={command}", f"HYPERDIVE_SHELL={shell}", shell, "-ic", after], terminal))
+        program = ["env", "-C", str(directory), f"HYPERDIVE_RUN={command}", f"HYPERDIVE_SHELL={shell}", shell, "-ic", after]
+        if beside:
+            beside(program, directory)
+        else:
+            self._start(apps.in_terminal(program, terminal))
 
     def _start(self, args: list[str], **extra: str) -> None:
         subprocess.Popen(args, env=without_keys(os.environ) | extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

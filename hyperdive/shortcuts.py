@@ -26,10 +26,12 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from . import tmux
+from . import editors, files, terminal, tmux
 from .hands import combo_of, key_names
+from .processes import below
 from .types import Window
 
+type Press = Callable[[list[str]], None]
 MOST, LONGEST = 130, 70  # keys, and characters of what one does
 
 
@@ -49,6 +51,12 @@ class Own:
     places: Callable[[], dict[str, str]] = dict              # what else it has open: how to name it for `go`, and what it is
     go: Callable[[str], None] | None = None                 # show one of them
     where: Callable[[str], str] = lambda text: ""            # a mark of where this text of ours stands; changes when it is entered
+    how: str = ""                                            # what else has to be known to use it
+    text: str = ""                                           # which file and version of it is there; another one after each edit
+    error: str = ""                                          # what it complained about last
+    send: Callable[[str, Press], None] | None = None         # type a command of its own; pasted, it would be text
+    read: Callable[[str], str] | None = None                 # the lines of what it has open that mention something, or those in front
+    run: Callable[[list[str], Path], None] | None = None     # start a program beside it
 
 
 def _config() -> Path:
@@ -71,7 +79,48 @@ def _tmux(window: Window) -> Own | None:
     shown = tmux.client(window)
     keys = _shortcuts((press, does, "") for press, does in tmux.bindings()) if shown else ()
     return Own("tmux", keys, True, tmux.state(shown), lambda: tmux.places(shown), lambda place: tmux.go(shown, place),
-               lambda text: tmux.where(shown, text)) if shown and keys else None
+               lambda text: tmux.where(shown, text), run=lambda command, directory: tmux.run(shown, command, directory)) if shown and keys else None
+
+
+EDITING = ("type with a text that begins with : / or ? gives it a command, such as type :e notes.md or type :%s/old/new/g, and then key enter. type with any other text writes it where the cursor is. "
+           "Its keys go with key, several in a row with a single command, such as key g g or key 5 G. To write, first use a key that starts it, such as key i or key o. read shows the text with line numbers, read WORDS the lines with these words. "
+           "Files are given as seen from its directory.")
+
+
+def _editor(window: Window) -> Own | None:
+    from .guard import is_terminal  # it needs this module itself
+    now = terminal.front(window) if is_terminal(window) else None
+    return (_neovim(now) or _vim(now)) if now else None
+
+
+def _neovim(now: terminal.Front) -> Own | None:
+    if not (socket := editors.socket(now)):
+        return None
+    if not (it := editors.neovim(socket)):
+        return Own("Neovim", (), state="a command that waits for its next key, or a message that waits for key enter. key esc gives it up")
+
+    def read(about: str) -> str:
+        if it.file and not it.kind and editors.private(Path(it.file)):
+            raise RuntimeError("this file is private: only you may read it, or git leaves it out")
+        return editors.parts(editors.neovim_text(socket), about, it.line)
+
+    def send(text: str, press: Press) -> None:
+        editors.neovim_send(socket, text)
+    return Own("Neovim", _shortcuts(iter(editors.neovim_keys(it))), state=it.told(), text="" if it.kind else f"{it.lines} lines, version {it.tick} of {it.file}", how=EDITING, error=it.error, read=read,
+               send=send)
+
+
+def _vim(now: terminal.Front) -> Own | None:
+    if not (program := next((p.name for p in now.all if p.name in {"vim", "vi", "vimx", "view"}), "")):
+        return None
+    opened = editors.vim_files(now)
+
+    def read(about: str) -> str:
+        if not opened or editors.private(opened[0]):
+            raise RuntimeError("it does not tell which file it shows" if not opened else "this file is private: only you may read it, or git leaves it out")
+        return editors.parts(opened[0].read_text(errors="replace"), about)
+    return Own("Vim", _shortcuts(iter(editors.vim_keys(program))), state=editors.vim_told(now, opened),
+               how=EDITING, read=read, send=editors.vim_send)
 
 
 def _ghostty(window: Window) -> Own | None:
@@ -190,39 +239,13 @@ def runs(name: str, window: Window) -> bool:
 
 def programs_in(window: Window) -> set[str]:
     """What runs in a terminal window, also inside tmux."""
-    parents: dict[int, list[tuple[int, str]]] = {}
-    for stat in Path("/proc").glob("[0-9]*/stat"):
-        try:
-            head, _, rest = stat.read_text().rpartition(")")
-        except OSError:  # it has just ended
-            continue
-        pid, _, name = head.partition(" (")
-        parents.setdefault(int(rest.split()[1]), []).append((int(pid), name))
-    found, waiting = set[str](), [window.pid]
-    while waiting:
-        for pid, name in parents.get(waiting.pop(), []):
-            found.add(name)
-            waiting.append(pid)
+    found = {p.name for p in below(window.pid)}
     return found | ({tmux.program(shown)} if (shown := tmux.client(window)) else set())
 
 
 def _in_front(window: Window) -> list[str]:
     """The program that has the keyboard on each terminal of this window. Never what it shows."""
-    parents: dict[int, list[tuple[int, str, bool]]] = {}
-    for stat in Path("/proc").glob("[0-9]*/stat"):
-        try:
-            head, _, rest = stat.read_text().rpartition(")")
-        except OSError:  # it has just ended
-            continue
-        pid, _, name = head.partition(" (")
-        facts = rest.split()  # state, parent, group, session, terminal, group in front
-        parents.setdefault(int(facts[1]), []).append((int(pid), name, facts[2] == facts[5] == pid))
-    found, waiting = list[str](), [window.pid]
-    while waiting:
-        for pid, name, front in parents.get(waiting.pop(), []):
-            found += [name] if front else []
-            waiting.append(pid)
-    return found
+    return [p.name for p in below(window.pid) if p.front]
 
 
 @dataclass(frozen=True)
@@ -265,7 +288,7 @@ def _described(window: Window) -> list[Own]:
     return found
 
 
-SOURCES: tuple[Callable[[Window], Own | None], ...] = (_tmux, _ghostty, _kitty, _vscode, _zed)  # the innermost program first
+SOURCES: tuple[Callable[[Window], Own | None], ...] = (_editor, _tmux, _ghostty, _kitty, _vscode, _zed)  # the innermost program first
 
 
 # --- For the rest of hyper-dive --------------------------------------------------------------------
@@ -273,7 +296,7 @@ SOURCES: tuple[Callable[[Window], Own | None], ...] = (_tmux, _ghostty, _kitty, 
 def of(window: Window | None) -> list[Own]:
     if not window:
         return []
-    return [own for own in (*_described(window), *(source(window) for source in SOURCES)) if own and own.keys]
+    return [own for own in (*_described(window), *(source(window) for source in SOURCES)) if own and (own.keys or own.state)]
 
 
 def told(window: Window | None) -> str:
@@ -281,8 +304,9 @@ def told(window: Window | None) -> str:
     parts = []
     for own in of(window):
         rest = "Its usual keys do not work, only these" if own.all_of_them else "The user has set these keys, which count more than the usual ones"
-        parts.append(f"KEYS OF {own.program}{f', which shows {own.state}' if own.state else ''}\n{rest}. "
-                     "Press several in a row with a single command, such as key ctrl+a c.\n"
+        parts.append(f"{'KEYS OF ' if own.keys else ''}{own.program}{f', which shows {own.state}' if own.state else ''}\n"
+                     + (f"{own.how}\n" if own.how else "")
+                     + (f"{rest}. Press several in a row with a single command, such as key ctrl+a c.\n" if own.keys else "")
                      + ("What is open there; one of these commands shows it here:\n" + "\n".join(f"go {name}    ({what})" for name, what in list(own.places().items())[:MOST]) + "\n" if own.go and own.places() else "")
                      + "\n".join(f"key {k.press}: {k.does[:LONGEST]}{f' (when {k.when[:LONGEST]})' if k.when else ''}" for k in own.keys[:MOST]))
     return "\n\n".join(parts)
@@ -302,7 +326,56 @@ def meaning(window: Window | None, press: str) -> str:
 
 
 def state(window: Window | None) -> str:
-    return "; ".join(own.state for own in of(window) if own.state)
+    return "; ".join(f"{own.program}: {own.state}" for own in of(window) if own.state)
+
+
+def inside(window: Window | None) -> str:
+    """What the program in front, if it can be given commands, shows."""
+    return next((f"{own.program}: {own.state}" for own in of(window) if own.send), "")
+
+
+def text(window: Window | None) -> str:
+    return next((own.text for own in of(window) if own.text), "")
+
+
+def error(window: Window | None) -> str:
+    return next((own.error for own in of(window) if own.error), "")
+
+
+def send(window: Window | None, text: str, press: Press) -> bool:
+    """Give the program in front a command of its own. False: this text is to be pasted like any other."""
+    keys = bool(editors.KEYS.fullmatch(text))
+    if not keys and text[:1] not in {":", "/", "?"} or not (now := terminal.front(window)) or now.waits:
+        return False
+    if own := next((own for own in of(window) if own.send), None):
+        if not keys and text[0] != ":" and "in insert mode" in own.state:
+            return False
+        own.send(text, press)
+        return True
+    if keys or not editors.COMMAND.match(text):
+        return False
+    press([combo_of(":")])  # whatever it is, a key is no pasted text. The rest can only go to where this has led
+    return False
+
+
+def only_moves(window: Window | None, press: str) -> bool:
+    """Whether this moves the cursor in an editor and does nothing else. Not if the user has given the key another meaning."""
+    return bool(editors.MOVES.fullmatch(press)) and any(own.send and "in normal mode" in own.state for own in of(window)) and not meaning(window, press)
+
+
+def takes_text(window: Window | None) -> bool:
+    """Whether a text can be written there now. In normal mode each letter would be a command."""
+    return not any(own.send and "in normal mode" in own.state for own in of(window))
+
+
+def read(window: Window | None, about: str) -> str:
+    if not (own := next((own for own in of(window) if own.read), None)):
+        raise RuntimeError("this window is not for reading")
+    return own.read(about)
+
+
+def runner(window: Window | None) -> Callable[[list[str], Path], None] | None:
+    return next((own.run for own in of(window) if own.run), None)
 
 
 def has(window: Window | None, place: str) -> bool:
