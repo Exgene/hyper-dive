@@ -76,6 +76,26 @@ def _bindings() -> Iterator[tuple[str, str]]:
             yield f"{ways[table]} {combo}".strip(), command
 
 
+@dataclass(frozen=True)
+class Pane:
+    """The part of it that has the keyboard."""
+    pid: int  # of its first program, mostly a shell
+    program: str
+    directory: Path
+
+
+def pane(shown: Client) -> Pane | None:
+    said = next(iter(_ask("display-message", "-p", "-t", f"={shown.session}:", "#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}")), "").split("\t")
+    return Pane(int(said[0]), said[1], Path(said[2])) if len(said) == 3 and said[0].isdigit() and said[2] else None
+
+
+def run(shown: Client, command: list[str], directory: Path) -> None:
+    """In a window (its tab) of its own, beside what is in front."""
+    done = subprocess.run(["tmux", "new-window", "-t", f"={shown.session}:", "-c", str(directory), *command], capture_output=True, text=True, timeout=3)
+    if done.returncode:
+        raise RuntimeError(done.stderr.strip() or "tmux opened no window")
+
+
 def state(shown: Client) -> str:
     """Which windows and panes there are. Never what is in them."""
     windows = _ask("list-windows", "-t", f"={shown.session}", "-F",

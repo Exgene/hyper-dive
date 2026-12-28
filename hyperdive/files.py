@@ -5,9 +5,12 @@ not. All of them take a whole path, so nothing has to be looked for in their lis
 """
 from __future__ import annotations
 
+import fnmatch
 import functools
+import glob
 import os
 import re
+import subprocess
 import time
 import unicodedata
 from collections import deque
@@ -17,6 +20,7 @@ from pathlib import Path
 from .screen import Element, Screen, clean
 from .types import Window
 
+FEW = 40  # files of a project, to name them all
 SECONDS, MOST = 1.0, 60_000  # for one search through the user's folders
 SKIPPED = {"node_modules", "__pycache__", "venv", "target", "site-packages"}
 ROWS = {"list item", "tree item", "table cell"}
@@ -119,6 +123,59 @@ def _files(top: Path) -> list[Path]:
         except OSError:
             continue
     return found
+
+
+def _of_project(directory: Path) -> list[Path]:
+    """What git knows of or would add, so without what it was told to leave out. Empty if this is no project."""
+    try:
+        done = subprocess.run(["git", "-C", str(directory), "ls-files", "-z", "--cached", "--others", "--exclude-standard"], capture_output=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [directory / os.fsdecode(name) for name in done.stdout.split(b"\0") if name] if done.returncode == 0 else []
+
+
+def listed(directory: Path) -> list[str]:
+    """What is in a small project, or else the names in the directory, folders with a slash."""
+    if known := [p for p in _of_project(directory) if not any(part.startswith(".") for part in p.relative_to(directory).parts)]:
+        if len(known) <= FEW:
+            return sorted((str(p.relative_to(directory)) for p in known), key=str.casefold)
+        names = {p.relative_to(directory).parts for p in known}
+        return sorted({n[0] + "/" * (len(n) > 1) for n in names if not n[0].startswith(".")}, key=str.casefold)
+    try:
+        return sorted((e.name + "/" * e.is_dir() for e in os.scandir(directory) if not e.name.startswith(".")), key=str.casefold)
+    except OSError:
+        return []
+
+
+def look_for(said: str, directory: Path, most: int = 20) -> list[Path]:
+    """Files whose name or folders have these words, the best and nearest first. "read me" is README.md, too."""
+    wanted, joined = words(said), "".join(sorted(words(said), key=said.casefold().find))
+    if not wanted:
+        return []
+    ranked = []
+    for path in _of_project(directory) or _files(directory):
+        name, stem = path.name.casefold(), "".join(c for c in path.stem.casefold() if c.isalnum())
+        inside = path.relative_to(directory)
+        if name == said.strip().casefold() or stem == joined:
+            rank = 0
+        elif joined in "".join(c for c in name if c.isalnum()) or wanted <= words(path.name) or glob.has_magic(said) and fnmatch.fnmatch(name, said.strip().casefold()):
+            rank = 1
+        elif wanted <= words(str(inside)):
+            rank = 2
+        else:
+            continue
+        ranked.append((rank, len(inside.parts), str(inside).casefold(), path))
+    return [path for *_, path in sorted(ranked)[:most]]
+
+
+def mentioning(said: str, directory: Path, most: int = 20) -> list[str]:
+    """Where a text stands in the files of a project, as file:line, the first place in each. Not what it says there."""
+    try:
+        done = subprocess.run(["git", "-C", str(directory), "grep", "-n", "-I", "-i", "-F", "-m1", "--untracked", "-z", "-e", said], capture_output=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    rows = (line.split("\0") for line in done.stdout.decode(errors="replace").splitlines())
+    return [f"{row[0]}:{row[1]}" for row in rows if len(row) > 2][:most] if done.returncode == 0 else []
 
 
 def to_save(asked: str) -> Path:
