@@ -2,4 +2,12 @@
 # Start hyper-dive with the key from api-key.file (never printed) and optional local.env.
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
 [ -f local.env ] && set -- --env-file local.env hyperdive "$@" || set -- hyperdive "$@"
+# A hotkey does not get what the shell adds to PATH, and this is where uv installs itself.
+PATH="$PATH:${XDG_BIN_HOME:-$HOME/.local/bin}:${CARGO_HOME:-$HOME/.cargo}/bin"
+export PATH
+if ! command -v uv >/dev/null; then
+    echo "uv was not found in $PATH"
+    command -v notify-send >/dev/null && notify-send "hyper-dive cannot start" "uv was not found. Install it, or add it to PATH."
+    exit 1
+fi
 exec uv run -q --env-file api-key.file "$@"
