@@ -62,10 +62,17 @@ A change counts at once. The files are only read, never run or changed. An app w
 opens in your terminal. If you name an app, that one opens. To use another terminal, add `terminal = "kitty"` to
 `~/.config/hyper-dive/config.toml`.
 
+## Files in a terminal
+
+"Open the readme", "go to line 5" or "replace red with yellow and save it" work in the Neovim or Vim that is in front, with your own
+keys, plugins included. "Here" and "the current directory" are where the program in front is: the editor, the tmux pane or the shell.
+What an editor shows is read only if you ask about it, and never from files that only you may read or that git ignores.
+A command that needs a terminal of its own gets a new tmux tab in the same directory, or a new window if you do not use tmux.
+
 ## Your own shortcuts
 
 Many people change the keys of their programs, and then the usual ones do something else. hyper-dive looks up yours in the
-program in front, each time, so a change counts at once. It knows where to look for tmux, Ghostty, kitty, Zed, and VS Code
+program in front, each time, so a change counts at once. It knows where to look for Neovim, Vim, tmux, Ghostty, kitty, Zed, and VS Code
 and the editors made from it. In a terminal it asks before it presses one, and says what the key does.
 
 Another program takes no code if its keys are listed one to a line, in a file or by a command. Describe it in

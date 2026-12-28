@@ -18,6 +18,7 @@ ARITY = {
     "web": 1, "tab": 1, "read": 0,                                 # pages and tabs of the user's browser
     "go": 1,                                            # something else that is open in the program in front, or in a terminal
     "file": 1,                                          # in a file dialog: open or save, and which
+    "find": 1,                                          # files by their name
     "run": 1,                                           # a command in a visible terminal
     "say": 1, "ask": 1, "done": 0, "look": 0,
     "note": 1, "pick": 1, "picked": 1,                  # only for errands
@@ -25,7 +26,7 @@ ARITY = {
 WINDOW_VERBS = {"focus", "move", "place", "float", "fullscreen", "close"}
 CLICKS = {"click", "double", "right"}
 BY_NUMBER = CLICKS | {"set", "hover", "drag"}  # these name an element of the latest look
-READ_ONLY = {"say", "ask", "note", "pick", "picked", "done", "look", "see", "wait", "read"}
+READ_ONLY = {"say", "ask", "note", "pick", "picked", "done", "look", "see", "wait", "read", "find"}
 TAB = re.compile(r"t[1-9][0-9]{0,2}")
 WORKSPACE = re.compile(r"[1-9][0-9]{0,2}|next|previous|last|empty|special")
 
@@ -157,7 +158,8 @@ def parse_line(line: str) -> Command | None:
     if verb == "type" and not arg.strip(' "“”'):  # it would only wipe what is selected
         raise CommandError("type needs text")
     if verb == "key":
-        arg = re.sub(r"\breturn\b", "enter", " ".join(re.sub(r"(?<=\w)\s*\+\s*(?=\S)", "+", arg).split()).lower())
+        arg = re.sub(r"(?i)\breturn\b", "enter", " ".join(re.sub(r"(?<=\w)\s*\+\s*(?=\S)", "+", arg).split()))
+        arg = " ".join(k if re.fullmatch("[0-9]*[a-z]*[A-Z]{1,2}", k) else k.lower() for k in arg.split())  # in a terminal, G is another key than g
     if verb == "open":
         arg = " ".join(arg.split())
     if verb == "scroll":

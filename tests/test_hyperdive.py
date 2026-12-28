@@ -38,7 +38,7 @@ class Hands(DryHands):
     def type(self, text, terminal=False): self.log.append(("type", text))
     def key(self, combo): self.log.append(("key", combo))
     def open(self, app, new=False): self.log.append(("open", app, "new") if new else ("open", app))
-    def run(self, command, terminal): self.log.append(("run", command, terminal))
+    def run(self, command, terminal, directory=None, beside=None): self.log.append(("run", command, terminal))
     def media(self, action):
         self.log.append(("media", action))
         return f"{action}: confirmed"

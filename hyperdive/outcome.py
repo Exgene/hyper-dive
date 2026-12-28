@@ -339,7 +339,7 @@ class Review:
 
 
 def facts_of(goal: str, reply: str, outcomes: Sequence[Outcome], player: str, screen: Screen,
-             at_first: str = "", text: str = "", copies: str = "", notes: str | None = None) -> str:
+             at_first: str = "", text: str = "", copies: str = "", notes: str | None = None, inside: str = "") -> str:
     """With notes, even without any in them, it was an errand of many steps, and all of them count."""
     lines, letters, spoken = (14, 300, 300) if notes is None else (40, 200, 900)
     window = screen.active
@@ -355,6 +355,8 @@ def facts_of(goal: str, reply: str, outcomes: Sequence[Outcome], player: str, sc
         *(guard.clean(str(o), letters) for o in told[-lines:]), *([] if told else ["nothing was done"]),
         f"Music or video player: {guard.clean(player, 300) or 'none'}",
         f"Window in front: “{guard.clean(window.title)}” ({guard.clean(window.app)})" if window else "No window in front",
+        # Otherwise “Neovim is open” is taken for a claim about another window than the terminal.
+        *([f"This window is a terminal, and in front in it now is {guard.clean(inside, 300)}"] if inside else []),
         *([copies] if copies else []),
         *(f"Workspace shown: {w.name}" for w in screen.workspaces if w.current),
         *(f"{e.role} “{guard.clean(e.name)}” is {', '.join(e.states)}" for e in marked),

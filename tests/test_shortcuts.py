@@ -9,10 +9,10 @@ import time
 
 import pytest
 
-from hyperdive.agent import Agent
+from hyperdive.agent import Agent, in_terminal
 from hyperdive.hands import DryHands
 from hyperdive.outcome import Senses
-from hyperdive import guard, heard, shortcuts, tmux
+from hyperdive import files, guard, heard, shortcuts, terminal as place, tmux
 from hyperdive.commands import parse_line
 from hyperdive.screen import Screen
 from hyperdive.types import ProviderError, Window
@@ -283,3 +283,152 @@ def test_a_command_runs_in_the_shell_of_the_user(shell, monkeypatch, tmp_path):
     hands.run(f"echo 'it is $5' > {tmp_path}/out", "")
     subprocess.run(started[0], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, env=os.environ | {"HOME": str(tmp_path)})
     assert (tmp_path / "out").read_text() == "it is $5\n"
+
+
+# --- Editors, and where the terminal is ---------------------------------------------------------------
+
+MAPS = 'let mapleader = " "\nnnoremap <leader>sf :let g:found = 1<CR>\nnnoremap <C-K> <C-W>k\ninoremap jk <Esc>\nset hidden\n'
+
+
+@pytest.fixture
+def project(terminal, tmp_path, monkeypatch):
+    """A project that the first pane is in, with things of the user's own beside it."""
+    window, press = terminal
+    folder = tmp_path / "work" / "tulips"
+    (folder / "docs").mkdir(parents=True)
+    (folder / "README.md").write_text("# Tulips\nred one\nold two\nold three\n")
+    (folder / "docs" / "growing.md").write_text("water\n")
+    (folder / "secret.env").write_text("KEY=1\n")
+    (folder / "private.txt").write_text("mine\n")
+    (folder / "private.txt").chmod(0o600)
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    (folder / ".gitignore").write_text("*.env\n")
+    (tmp_path / "README.md").write_text("the wrong one\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    for name in ("vimrc", "nvim/init.vim"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(MAPS)
+    (tmp_path / ".vimrc").write_text(MAPS)
+
+    def start(*command):
+        given = [f"{k}={v}" for k, v in {"HOME": tmp_path, "XDG_CONFIG_HOME": tmp_path, "XDG_RUNTIME_DIR": tmp_path, "TERM": "xterm-256color"}.items()]
+        subprocess.run(["tmux", "new-window", "-t", "work:", "-c", str(folder), "env", *given, *command], check=True)
+        assert until(lambda: (now := place.front(window)) and now.directory == folder)
+    return window, press, folder, start
+
+
+class Typing(DryHands):
+    """Presses real keys in that tmux."""
+    dry = False
+    CODES = {"enter": b"\r", "esc": b"\x1b", "space": b" ", "shift+;": b":", "shift+5": b"%", "ctrl+k": b"\x0b"}
+
+    def __init__(self, press): self.press, self.log, self.ran = press, [], []
+
+    def key(self, combo):
+        self.log.append(combo)
+        for one in combo.split():
+            self.press(self.CODES.get(one) or (one[-1].upper() if one.startswith("shift+") and one[-1].isalpha() else one.removeprefix("shift+")).encode())
+
+    def press_all(self, combos):
+        for one in combos:
+            self.key(one)
+
+    def type(self, text, terminal=False): self.press(b"\x1b[200~" + text.encode() + b"\x1b[201~")
+    def run(self, command, terminal, directory=None, beside=None): beside(["sh", "-c", f"{command}; sleep 60"], directory) if beside else self.ran.append(command)
+
+
+def _asked(window, hands, goal, *plans, told=None):
+    """One request, with these plans in turn."""
+    waiting, seen = list(plans), told if told is not None else []
+
+    class Model:
+        async def stream(self, messages):
+            seen.append(messages[-1].content)
+            yield waiting.pop(0) if waiting else "done ok"
+
+        async def judge(self, state, questions): return [0.0] * len(questions)
+
+    async def yes(*_): return True
+
+    def see(): return Screen([window], [])
+    senses = replace(Senses.of(see), running=shortcuts.running)
+    run = Agent(Model(), Model(), hands, lambda *_: None, yes, yes, see=see, active=lambda: "0x1", never=True, senses=senses)
+    return asyncio.run(asyncio.wait_for(run.run(goal), 40)), "\n".join(run.history)
+
+
+def _open_in(name, project):
+    if not shutil.which(name):
+        pytest.skip(f"needs {name}")
+    window, press, folder, start = project
+    start(name)
+    assert until(lambda: shortcuts.inside(window))
+    return window, press, folder
+
+
+def test_neovim_tells_its_keys_and_files_and_does_what_it_is_told(project):
+    window, press, folder = _open_in("nvim", project)
+    said, hands = shortcuts.told(window), Typing(press)
+    assert "key space s f: :let g:found = 1" in said and "key ctrl+k:" in said and "key j k: <Esc> (when in insert mode)" in said
+    assert shortcuts.meaning(window, "space s f")
+    ask = {k: guard.rules(parse_line(f"key {k}"), Screen([window], []), []).action for k in ("5 shift+g", "g g", "j", "d d", "ctrl+k", "space s f", "enter")}
+    assert ask == {"5 shift+g": "allow", "g g": "allow", "j": "allow", "d d": "ask", "ctrl+k": "ask", "space s f": "ask", "enter": "ask"}
+    told = []
+    _, done = _asked(window, hands, "open the readme in the current directory", "find read me\nlook", "type :e README.md\nkey enter\nlook", told=told)
+    assert f"{folder.name}: this is what" in told[0] and "nvim has the keyboard" in told[0] and "In it: docs/growing.md, private.txt, README.md" in told[0]
+    assert files.mentioning("red ONE", folder) == ["README.md:2"] and not files.mentioning("KEY=1", folder)  # git leaves that one out
+    assert "tulips: README.md" in told[1] and "wrong" not in told[1]
+    assert "the file" in shortcuts.inside(window) and "tulips/README.md" in shortcuts.inside(window) and "worked" not in done.split("type :e")[0]
+    press(b"i")  # and there, j is a letter; a command must not end up in the file, whatever mode it is in
+    assert until(lambda: "insert mode" in shortcuts.inside(window))
+    assert guard.rules(parse_line("key j"), Screen([window], []), []).action == "ask"
+    _asked(window, hands, "replace old by new and save", "type :%s/old/new/g\nkey enter\ntype :w\nkey enter\nlook", "read new\nlook", told=told)
+    assert (folder / "README.md").read_text() == "# Tulips\nred one\nnew two\nnew three\n"
+    assert "3: new two" in told[-1]
+    _, done = _asked(window, hands, "open the file nothing", "type :nosuchcommand\nkey enter\nlook")
+    assert "did not work" in done and "E492" in done
+    _asked(window, hands, "go to the end and write bye", "key G o\nlook", "type bye\nkey esc\nlook")
+    assert until(lambda: shortcuts.read(window, "bye").endswith("5: bye"))
+
+
+def test_an_editor_never_reads_out_what_is_private(project):
+    window, press, folder = _open_in("nvim", project)
+    for name in ("private.txt", "secret.env"):
+        shortcuts.send(window, f":e {name}", None), press(b"\r")
+        assert until(lambda: name in shortcuts.inside(window))
+        with pytest.raises(RuntimeError, match="private"):
+            shortcuts.read(window, "")
+
+
+def test_vim_is_used_the_same_way(project):
+    window, press, folder = _open_in("vim", project)
+    said = shortcuts.told(window)
+    assert "key space s f: :let g:found = 1" in said and "no file yet" in said
+    press(b"i")
+    _, done = _asked(window, Typing(press), "open the readme here and change old to new", "type :e README.md\nkey enter\ntype :%s/old/new/g\nkey enter\ntype :w\nkey enter\nlook")
+    assert until(lambda: "new two" in (folder / "README.md").read_text())
+    assert "README.md" in shortcuts.inside(window) and "2: red one" in shortcuts.read(window, "red")
+
+
+def test_a_shell_says_where_it_is_and_a_command_runs_beside_it(project):
+    window, press, folder, start = project
+    start("sh")
+    told, hands, before = [], Typing(press), len(tmux.places(tmux.client(window)))
+    _asked(window, hands, "count the files here", "run ls > counted\nlook", told=told)
+    assert "sh has the keyboard, a shell that takes commands" in told[0]
+    assert until(lambda: (folder / "counted").exists()) and not hands.ran  # in a tab of its own, in the same place
+    assert len(tmux.places(tmux.client(window))) == before + 1
+
+
+def test_a_capital_is_a_key_of_its_own_only_in_a_terminal():
+    assert [in_terminal(parse_line(f"key {k}").arg) for k in ("G", "gg", "ZZ", "5G", "ciw", "Ctrl+S C", "Enter", "up", "F5")] == ["shift+g", "g g", "shift+z shift+z", "5 shift+g", "c i w", "ctrl+s shift+c", "enter", "up", "f5"]
+
+
+def test_a_search_goes_where_its_answer_can_be_read(project):
+    window, press, folder, start = project
+    start("sh")
+    told, hands, before = [], Typing(press), tmux.places(tmux.client(window))
+    _asked(window, hands, "which file is about water?", "run grep -rl water .\nlook", "find water\nlook", told=told)
+    assert "could not read what it finds" in told[1] and "as text in these files, with the line: docs/growing.md:1" in told[2]
+    assert tmux.places(tmux.client(window)).keys() == before.keys()

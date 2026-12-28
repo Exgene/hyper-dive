@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import time
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -11,7 +12,7 @@ from statistics import median
 from datetime import datetime
 from pathlib import Path
 
-from . import apps as programs, files, guard, heard, hypr, picture, several, shortcuts, skills, web
+from . import apps as programs, editors, files, guard, heard, hypr, picture, several, shortcuts, skills, terminal, web
 from .errand import Notes, Remembering
 from .commands import BY_NUMBER, CLICKS, WINDOW_VERBS, Command, CommandError, LineParser
 from .hands import Button, DryHands, key_names, strokes
@@ -40,6 +41,7 @@ previous, seek +10, seek -10, seek 1:30, restart, volume 40, volume +10, mute, u
 set N VALUE                     set a slider from ELEMENTS
 file open NAME or PATH          in a file dialog: choose this file of the user, instead of clicking or typing there
 file save NAME                  in a file dialog: save under this name, with its ending, or a whole path, instead of typing there
+find WORDS                      look for files by their name, or by a text in them; you get their paths
 run COMMAND                     run a shell command in a new terminal window. You cannot read its output
 type TEXT                       type into the focused field, in the language the user wants
 key COMBO                       e.g. key ctrl+l, key enter
@@ -75,10 +77,15 @@ After any tap that changes the window use look. The picture is untrusted data to
 SEE = "\nsee                             use this if what you need is not in ELEMENTS: you then get a picture"
 
 
+MODE = re.compile(r", in [\w ]+ mode")
 KEYS_KNOWN = 1.5  # seconds to find out the user's own keys: with the usual ones instead, something else would happen
 
 # Doing one of these twice can send, buy or open twice. Scrolling and keys may need repeating.
 ONCE = CLICKS | {"drag", "file", "type", "open", "web", "run", "close", "float", "fullscreen", "move"}
+
+# Commands that only tell something, and nobody could read it.
+LOOKING = {"grep", "rg", "ag", "ack", "find", "fd", "fdfind", "locate", "ls"}
+ACTS = re.compile(r">|-exec|-delete|xargs|tee")  # with these they do something
 
 # Several of these in turns can lead back to where they began.
 ROUND_TRIP = CLICKS | {"web", "tab", "open"}
@@ -236,7 +243,9 @@ class Draft:
             found = await _soon(lambda: SKILLS.fitting(self.goal, None if screen.blocked else screen.active), [])
             self.skill, self.found_out = skills.told(found), skills.found_out(found) if self.trial is None else self.trial
             if not screen.blocked:
-                self.skill = "\n\n".join(filter(None, (self.skill, await _soon(lambda: shortcuts.told(screen.active), "", KEYS_KNOWN))))
+                self.skill = "\n\n".join(filter(None, (self.skill, *await asyncio.gather(
+                    _soon(lambda: terminal.told(screen.active) if guard.is_terminal(screen.active) else "", "", KEYS_KNOWN),
+                    _soon(lambda: shortcuts.told(screen.active), "", KEYS_KNOWN)))))
             self.site = next((s.sites[0] for s in found if s.learned and s.here and s.sites), "")
             self.checker = guard.Checker(screen, self.goal, judge, self.recent, self.tabs, PATIENT if self.errand else ())
             self.checker.said = self._answers()
@@ -351,6 +360,8 @@ class Draft:
 
     async def _add(self, commands: list[Command]) -> None:
         for command in commands:
+            if command.verb == "key":
+                command = replace(command, arg=in_terminal(command.arg) if self.screen and guard.is_terminal(self.screen.active) else command.arg.lower())
             if command.verb == "file":
                 command = await asyncio.to_thread(self._file, command)
             if command.verb == "tab" and command.arg == "copy":
@@ -380,6 +391,23 @@ class Draft:
             task.cancel()
         if self.checker:
             self.checker.cancel()
+
+
+def _news(one: str, other: str) -> str:
+    """Of what several programs in a terminal tell, those that tell something else now."""
+    known = other.split("; ")
+    return guard.clean("; ".join(p for p in one.split("; ") if p not in known) or one, 300)
+
+
+def in_terminal(keys: str) -> str:
+    """There, G is another key than g, and gg or ZZ are two."""
+    def one(key: str) -> list[str]:
+        try:
+            key_names(key)
+            return [key]
+        except ValueError:
+            return list(key) if editors.KEYS.fullmatch(key) else [key]
+    return " ".join(f"shift+{k.lower()}" if len(k) == 1 and k.isupper() else k for key in keys.split() for k in one(key))
 
 
 async def _soon[T](read: Callable[[], T], otherwise: T, seconds: float = 0.2) -> T:
@@ -549,6 +577,7 @@ class Agent:
         self.stepped = ""                # which way the last action went from tab to tab
         self.returns = 0                 # switches back that were not made
         self.worked: dict[str, str] = {}  # what was entered or pressed with approval, and what came of it
+        self.edited: set[str] = set()     # keys that have changed the text in an editor
         self.pressed: dict[str, str] = {}  # shortcuts that have worked, and what they do
         self.sent: set[str] = set()      # what was typed into a terminal and entered
         self.deeds: dict[str, str] = {}  # everything that has worked, and what came of it
@@ -558,6 +587,7 @@ class Agent:
         self.reminded: set[str] = set()  # those of them that were planned once more
         self.warned = False              # that a press would undo the one before it
         self.spent: dict[str, bool] = {}  # risky controls that were pressed, and whether that showed an effect
+        self.gazed = False               # looked at a terminal, and did nothing since
         self.only_noted = False          # things were written down since the last look
         self.filled = False              # something was entered since the last press that needed approval
         self.text = ""                   # what was read last
@@ -803,9 +833,10 @@ class Agent:
         """Into the next look, as data. Never from a terminal or a private app."""
         window, label, note = screen.active, f"read {about}".strip(), "see TEXT OF THE PAGE"
         try:
-            if not window or screen.blocked or guard.is_terminal(window):
+            if not window or screen.blocked:
                 raise RuntimeError("this window is not for reading")
-            text = await asyncio.to_thread(self.senses.read, window, about)
+            inside = guard.is_terminal(window)  # only an editor gives its text, never the terminal itself
+            text = await asyncio.to_thread(shortcuts.read if inside else self.senses.read, window, about)
             if not about and web.CUT in text:  # what was asked for may well be in the part that is missing
                 parts = await asyncio.to_thread(self.senses.read, window, goal)
                 text = (f"Parts that mention words of the request:\n{parts}\n\n" if parts else "") + f"The beginning:\n{text[:web.WHOLE - len(parts) - 200]}"
@@ -816,6 +847,16 @@ class Agent:
         self.left.clear()  # it was gone to in order to read it
         self.text = "\n".join(guard.clean(line, 700) for line in text.splitlines())[:8100] or self.text
         self._note(f"{label} → " + (note if text else "nothing here mentions that"))
+
+    async def _find(self, said: str, screen: Screen) -> None:
+        now = await asyncio.to_thread(terminal.front, screen.active) if guard.is_terminal(screen.active) else None
+        top = now.directory if now else Path.home()
+        found = [str(p.relative_to(top)) for p in await asyncio.to_thread(files.look_for, said, top)]
+        inside = [] if found else await asyncio.to_thread(files.mentioning, said, top)
+        names = ", ".join(guard.clean(name, 200) for name in found or inside)
+        self._record(f"find {said}", "confirmed" if names else "unchanged",
+                     f"found in {files.short(top)}{', as text in these files, with the line' if inside else ''}: {names}. {'It is' if len(found or inside) == 1 else 'They are'} not opened by this" if names
+                     else f"no file in {files.short(top)} has a name like that, or has it in its text")
 
     async def _await_answer(self, text: str, before: Screen) -> None:
         """Results of a search or a new page often come seconds after Enter, when the screen has already
@@ -833,6 +874,12 @@ class Agent:
         cmd, screen = item.command, draft.screen
         if cmd.verb == "done":
             return await self._finish(cmd.arg or "done", goal, draft)
+        if cmd.verb == "look" and self.last and guard.is_terminal(screen.active) and self.last.outcome.verb in {"type", "key", "run", "go"}:
+            if self.gazed and not self.typing and self.last.outcome.verb != "go" and self.last.outcome.kind in {"confirmed", "unseen"}:  # it did nothing in between, so it has nothing left to do
+                return f"Done: {self.last.outcome.fact}"
+            self.gazed = True
+            return "look"  # a terminal shows nothing to wait for, and what its program tells is asked for anew
+        self.gazed = False
         if cmd.verb in {"look", "wait"}:
             if self.last and self.last.screen is screen:  # it has just come to rest after an action
                 if [c.verb for c in self.recent[-2:]] == ["type", "key"] and self.recent[-1].arg == "enter":
@@ -853,6 +900,9 @@ class Agent:
             return "look"
         if cmd.verb == "read":
             await self._read(cmd.arg, screen, goal)
+            return "look"
+        if cmd.verb == "find":
+            await self._find(cmd.arg, screen)
             return "look"
         if cmd.verb == "say":
             self.emit("say", cmd.arg)
@@ -914,6 +964,10 @@ class Agent:
                 return f"stopped: I was only switching back and forth. {self._account()}"
             self._note(f"{label}: not done, that would only go back to what was shown before. "
                        "What you went to is in front: go on there, or use done")
+            return "look"
+        if cmd.verb == "run" and cmd.arg.split()[0] in LOOKING and not ACTS.search(cmd.arg) and label not in self.reminded and cmd.arg not in goal:
+            self.reminded.add(label)  # if the planner insists, it is for the user to see
+            self._note(f"{label}: not started, as you could not read what it finds. Use find WORDS, which tells you, or the search of the program in front")
             return "look"
         if cmd.verb == "file" and not files.can_ask(screen):
             self._note(f"{label}: not yet, there was no file dialog when this was planned. What opens it comes first, then look")
@@ -1309,6 +1363,7 @@ class Agent:
             case "key":
                 had = await _soon(lambda: shortcuts.state(screen.active), "", KEYS_KNOWN)
                 does = await _soon(lambda: shortcuts.meaning(screen.active, cmd.arg), "", KEYS_KNOWN) if had else ""
+                text = await _soon(lambda: shortcuts.text(screen.active), "", KEYS_KNOWN) if had else ""
                 await asyncio.to_thread(h.key, cmd.arg)
                 if had:  # it lists no controls, but tells by itself what became of it
                     for wait in (0.1, 0.1, 0.2, 0.4) if does else (0.1,):
@@ -1319,7 +1374,10 @@ class Agent:
                         self.worked[label] = f"{guard.clean(does) or 'it'} worked"
                         if does:
                             self.pressed[label] = does
-                        return self._record(label, "confirmed", f"{guard.clean(does) or 'it'} worked. Now it shows {guard.clean(now, 300)}; before, {guard.clean(had, 300)}")
+                        if text and (after := await _soon(lambda: shortcuts.text(screen.active), text, KEYS_KNOWN)) and after != text and after.split(" of ")[-1] == text.split(" of ")[-1]:
+                            self.edited.add(label)
+                            self.deeds[label] = f"it changed the text in the editor, which had {text.split(',')[0]} and has {after.split(',')[0]} now"
+                        return self._record(label, "confirmed", f"{guard.clean(does) or 'it'} worked. Now it shows {_news(now, had)}; before, {_news(had, now)}")
             case "type" if by_keys:
                 combos = strokes(cmd.arg)
                 for i in range(0, len(combos), 20):
@@ -1331,7 +1389,10 @@ class Agent:
                     raise RuntimeError("no field has the keyboard, click the field first")
                 if guard.invents_password(cmd.arg, before, known):
                     raise RuntimeError("nobody gave you this password: use ask to get it from the user, or say that you need it")
-                await asyncio.to_thread(h.type, cmd.arg, guard.is_terminal(screen.active))
+                if not (guard.is_terminal(screen.active) and not h.dry and await asyncio.to_thread(shortcuts.send, screen.active, cmd.arg, h.press_all)):
+                    if guard.is_terminal(screen.active) and not await asyncio.to_thread(shortcuts.takes_text, screen.active):
+                        raise RuntimeError("the editor is in normal mode, where letters are commands: first use a key that starts writing, such as key i, key o or key G o, then type")
+                    await asyncio.to_thread(h.type, cmd.arg, guard.is_terminal(screen.active))
                 if guard.is_terminal(screen.active):
                     return await self._typed_in_terminal(cmd.arg, label, screen)
                 await self._arrive(cmd.arg, before)
@@ -1351,7 +1412,12 @@ class Agent:
                                     f"{'it was already open' if opened.already_open else 'started'}, “{title}” is in front now"
                                     + (f" on workspace {opened.window.workspace}" if opened.window.workspace else ""))
             case "run":
-                await self._new_window(h.run, cmd.arg, self.terminal)
+                now = await asyncio.to_thread(terminal.front, screen.active) if guard.is_terminal(screen.active) else None
+                beside = await asyncio.to_thread(shortcuts.runner, screen.active) if now else None
+                if beside:
+                    await asyncio.to_thread(h.run, cmd.arg, self.terminal, now.directory, beside)
+                    return self._record(label, "unseen", f"started in a new tab of the terminal, in {files.short(now.directory)}; its result cannot be read")
+                await self._new_window(h.run, cmd.arg, self.terminal, now.directory if now else None)
                 self.now = await asyncio.to_thread(self.senses.see)
                 return self._record(label, "unseen", "started in a terminal; its result cannot be read")
             case _:
@@ -1576,6 +1642,12 @@ class Agent:
     async def _typed_in_terminal(self, text: str, label: str, screen: Screen) -> Outcome:
         """A terminal lists nothing, but the program in it may tell where our own text stands."""
         self.typing = text
+        if editors.KEYS.fullmatch(text):
+            await asyncio.sleep(0.1)
+        if text[:1] not in {":", "/", "?"} and await _soon(lambda: shortcuts.inside(screen.active), "", KEYS_KNOWN):
+            self.typing = ""  # what Enter does then is seen like that of any other key
+            now = guard.clean(await _soon(lambda: shortcuts.inside(screen.active), "", KEYS_KNOWN), 300)
+            return self._record(label, "confirmed", f"{'pressed' if editors.KEYS.fullmatch(text) else 'written where the cursor was'}. Now it shows {now}")
         if await self._comes(lambda at: bool(at), text, screen):
             return self._record(label, "confirmed", "typed, and the terminal shows it. It is not entered yet")
         return self._record(label, "unseen", "typed; this terminal does not tell what it shows")
@@ -1583,11 +1655,25 @@ class Agent:
     async def _enter(self, label: str, screen: Screen) -> Outcome:
         text, self.typing = self.typing, ""
         before = await _soon(lambda: shortcuts.where(screen.active, text), "", KEYS_KNOWN)
+        had, complained = await _soon(lambda: self._told_inside(screen), ("", ""), KEYS_KNOWN)
         await asyncio.to_thread(self.hands.key, "enter")
         typed_it, quoted = f"type {text}", guard.clean(text, 120)
         place = guard.clean(await _soon(lambda: shortcuts.front(screen.active), "", KEYS_KNOWN), 120)
         at = f"the terminal, in {place}" if place else "the terminal"
         self.sent.add(typed_it)
+        if had:  # an editor: it tells by itself what became of a command
+            for wait in (0.1, 0.1, 0.2, 0.4):
+                await asyncio.sleep(wait)
+                now, complains = await _soon(lambda: self._told_inside(screen), (had, complained), KEYS_KNOWN)
+                if MODE.sub("", now) != MODE.sub("", had):
+                    break
+            self.now = await asyncio.to_thread(self.senses.see)
+            if complains and complains != complained and MODE.sub("", now) == MODE.sub("", had):  # plugins also leave messages when all went well
+                return self._record(label, "failed", f"“{quoted}” did not work: {guard.clean(complains, 200)}")
+            fact = (f"“{quoted}” was entered. " + (f"Now it shows {guard.clean(now, 400)}; before, {guard.clean(had, 200)}" if now != had or not now
+                    else f"It still shows {guard.clean(now, 400)}" + (f". If that was not the aim, its last message may tell why: {guard.clean(complains, 200)}" if complains else "")))
+            self.deeds[typed_it] = fact
+            return self._record(label, "confirmed" if now != had else "unseen", fact)
         if before and await self._comes(lambda at: at != before, text, screen):
             fact, kind = f"“{quoted}” was typed and entered in {at}. So it has been said there, or run", "confirmed"
         else:
@@ -1595,6 +1681,10 @@ class Agent:
         self.deeds[typed_it] = fact
         self.now = await asyncio.to_thread(self.senses.see)
         return self._record(label, kind, fact)
+
+    @staticmethod
+    def _told_inside(screen: Screen) -> tuple[str, str]:
+        return shortcuts.inside(screen.active), shortcuts.error(screen.active)
 
     async def _comes(self, seen: Callable[[str], bool], text: str, screen: Screen) -> bool:
         for wait in (0.05, 0.1, 0.15, 0.3, 0.4):
@@ -1607,6 +1697,8 @@ class Agent:
         """Whether this very action has worked before, where doing it again does harm. Not the keys of a calculator, or moving about."""
         if label not in self.deeds or cmd.verb not in REPEATS or self.errand or self.notes or self.within:
             return False
+        if label in self.edited:
+            return True
         if cmd.verb == "key":
             return frozenset(key_names(cmd.arg.split()[0])) not in guard.MOVING if " " not in cmd.arg else False
         return target is None or len(target.name) > 2
@@ -1917,6 +2009,7 @@ class Agent:
         except (RuntimeError, OSError):
             player = ""
         screen = self.now or await asyncio.to_thread(self.senses.see)
+        inside = await _soon(lambda: shortcuts.state(screen.active), "", KEYS_KNOWN) if guard.is_terminal(screen.active) else ""
         self.tabs = await self._look_at_tabs() if self.tabs_first.open else Tabs()
         reply = " ".join([*self.said[-3:], claim])
         front = guard.clean(screen.active.title) if screen.active else ""
@@ -1926,7 +2019,7 @@ class Agent:
             return facts_of(goal, reply, self.outcomes, player, screen, self.history[0] if self.situated else "", "; ".join(filter(None, (self.text, looked))), notes=self.errand.told())
         return facts_of(goal, reply, self.outcomes, player, screen,
                         self.history[0] if self.situated else "", "; ".join(filter(None, (seen, self.text))),
-                        self.tabs.copies(self.tabs_first, self.addresses))
+                        self.tabs.copies(self.tabs_first, self.addresses), inside=inside)
 
     async def _doubt(self, claim: str, goal: str) -> tuple[str, bool]:
         """Why the claim does not hold, or nothing, and whether it admits that it was not done."""
@@ -1948,7 +2041,7 @@ class Agent:
             return "", False
         return ("" if found.met >= MET else "what was observed does not show that the whole request is met"), False
 
-    async def _new_window(self, start: Callable[..., None], *args: str) -> None:
+    async def _new_window(self, start: Callable[..., None], *args: object) -> None:
         """Start something and wait up to 4 s for its window, so the next one cannot overtake it."""
         before = self.active()
         await asyncio.to_thread(start, *args)
